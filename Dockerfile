@@ -176,9 +176,9 @@ ARG OXICLOUD_VERSION=""
 # self-reports via `oxicloud --version` and the value stamped into
 # the OpenAPI / AsyncAPI spec `info.version` fields.
 LABEL org.opencontainers.image.title="OxiNimbus" \
-      org.opencontainers.image.description="Ultra-fast, secure & lightweight self-hosted cloud storage built in Rust" \
-      org.opencontainers.image.url="https://github.com/commonblue1914/OxiCloud" \
-      org.opencontainers.image.source="https://github.com/commonblue1914/OxiCloud" \
+      org.opencontainers.image.description="Self-hosted cloud for files, calendars, contacts and office editing, written in Rust. A fork of OxiCloud." \
+      org.opencontainers.image.url="https://github.com/commonblue1914/OxiNimbus" \
+      org.opencontainers.image.source="https://github.com/commonblue1914/OxiNimbus" \
       org.opencontainers.image.version="${OXICLOUD_VERSION}" \
       org.opencontainers.image.licenses="MIT"
 
