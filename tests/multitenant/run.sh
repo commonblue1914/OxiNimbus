@@ -10,8 +10,9 @@
 # that Hurl cannot express between them. Synthetic data only; everything
 # it creates is dropped or deleted on the next run.
 #
-# Needs: a built `target/debug/oxicloud` and `target/debug/fake-tika`
-# (cargo build --features dev --bin oxicloud --bin fake-tika), hurl, psql,
+# Needs: a built `target/debug/oxicloud`, `target/debug/fake-tika` and
+# `target/debug/fake-clamd` (cargo build --features dev --bin oxicloud
+# --bin fake-tika --bin fake-clamd), hurl, psql,
 # b3sum, and a PostgreSQL 15+ superuser connection to create the
 # roles and the database:
 #   OXI_MT_PG_ADMIN_URL   default postgres://oxicloud_test:oxicloud_test@127.0.0.1:5433/postgres
@@ -52,7 +53,8 @@ rm -rf "$WORK" && mkdir -p "$WORK/storage"
 # start_server [NAME=value …]: the server under test, with extra settings.
 SERVER_PID=
 TIKA_PID=
-trap 'kill $SERVER_PID $TIKA_PID 2>/dev/null || true' EXIT
+CLAMD_PID=
+trap 'kill $SERVER_PID $TIKA_PID $CLAMD_PID 2>/dev/null || true' EXIT
 # It finds its locales relative to the repository root.
 start_server() {
 cd "$ROOT"
@@ -495,6 +497,60 @@ for needle in 'Content-index drain failed' 'OCR backfill failed' \
   if grep -q "$needle" "$WORK/server.log"; then echo "server log: $needle"; exit 1; fi
 done
 echo "   ok: backfill read B's picture; Tika saw 4 files in all"
+
+echo "── 95 virus scan during the upload, per tenant (M3 phase C)"
+# A stand-in clamd that logs each scan (src/bin/fake-clamd.rs);
+# tests/antivirus/real-clamav.sh checks the same client against ClamAV.
+CLAMD_BIN="$ROOT/target/debug/fake-clamd"
+test -x "$CLAMD_BIN" || { echo "build it: cargo build --features dev --bin fake-clamd"; exit 1; }
+CLAMD_PORT=${MT_CLAMD_PORT:-8198}
+CLAMD_LOG="$WORK/fake-clamd.log"
+start_clamd() {
+  FAKE_CLAMD_PORT=$CLAMD_PORT FAKE_CLAMD_LOG="$CLAMD_LOG" "$CLAMD_BIN" >>"$WORK/fake-clamd.out" 2>&1 &
+  CLAMD_PID=$!
+  for _ in $(seq 1 50); do (exec 3<>"/dev/tcp/127.0.0.1/$CLAMD_PORT") 2>/dev/null && return; sleep 0.1; done
+  echo "fake-clamd did not start"; exit 1
+}
+start_clamd
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server OXICLOUD_ANTIVIRUS_SCANNER=clamav OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET="tcp://127.0.0.1:$CLAMD_PORT"
+hurl --test "${VARS[@]}" 95_antivirus.hurl
+AV_HASH=$(b3sum --no-names "$HERE/fixtures/av-infected.txt")
+# Held, released and deleted items are rows of the tenant they came in
+# through: A's two, B's one (after B turned scanning on), none elsewhere.
+db_sql -c "SELECT string_agg(door || ':' || state, ',' ORDER BY door)
+             FROM storage.quarantined_uploads WHERE tenant_id = '$TENANT_A'" | grep -qx 'rest_upload:released,webdav:deleted'
+db_sql -c "SELECT string_agg(file_name || ':' || state, ',')
+             FROM storage.quarantined_uploads WHERE tenant_id = '$TENANT_B'" | grep -qx 'av-b.txt:held'
+db_sql -c "SELECT count(*) FROM storage.quarantined_uploads
+            WHERE tenant_id NOT IN ('$TENANT_A', '$TENANT_B')" | grep -qx 0
+# B's held item keeps its content alive in B's namespace: one reference
+# from the quarantine, one from the file B stored while scanning was off.
+# (Per-reference counts live on the manifest; a blob row counts manifests.)
+db_sql -c "SELECT ref_count FROM storage.chunk_manifests WHERE tenant_id = '$TENANT_B' AND file_hash = '$AV_HASH'" | grep -qx 2
+test -f "$WORK/storage/.tenants/$TENANT_B/.blobs/${AV_HASH:0:2}/$AV_HASH.blob"
+# A's released bytes back two files (the delivered one and av-again.txt)
+# and no quarantine row any more.
+db_sql -c "SELECT ref_count FROM storage.chunk_manifests WHERE tenant_id = '$TENANT_A' AND file_hash = '$AV_HASH'" | grep -qx 2
+# The scanner saw A's three scanned uploads and B's one after it turned
+# scanning on: B's upload while off was never sent, nor A's after the
+# release (allowed bytes are not scanned again).
+test "$(wc -l < "$CLAMD_LOG")" -eq 4
+test "$(grep -c ' infected$' "$CLAMD_LOG")" -eq 3
+for needle in 'tenancy.antivirus_setting_set' 'antivirus.upload_quarantined' \
+              'antivirus.quarantine_released' 'antivirus.quarantine_deleted'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: quarantine rows, references and scans are per tenant; decisions audited"
+
+echo "── 96 scanner down: A refuses (503), B (scanning off) is unaffected"
+kill $CLAMD_PID; wait $CLAMD_PID 2>/dev/null || true
+hurl --test "${VARS[@]}" 96_antivirus_outage.hurl
+grep -Eq 'antivirus.upload_refused.*scanner_unreachable' "$WORK/server.log" \
+  || { echo "missing audit line: antivirus.upload_refused scanner_unreachable"; exit 1; }
+db_sql -c "SELECT count(*) FROM storage.files WHERE name = 'av-outage.txt' AND tenant_id = '$TENANT_A'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM storage.files WHERE name = 'av-outage.txt' AND tenant_id = '$TENANT_B'" | grep -qx 1
+echo "   ok: nothing stored in A; B stored as usual"
 
 echo "── server log: no panics, no blob access without a tenant"
 # (`! grep` would never fail the script: `set -e` ignores a negated command.)

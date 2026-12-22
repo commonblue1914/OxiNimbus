@@ -1,0 +1,19 @@
+Plain filler line 000 of the partly scanned test file.
+Plain filler line 001 of the partly scanned test file.
+Plain filler line 002 of the partly scanned test file.
+Plain filler line 003 of the partly scanned test file.
+Plain filler line 004 of the partly scanned test file.
+Plain filler line 005 of the partly scanned test file.
+Plain filler line 006 of the partly scanned test file.
+Plain filler line 007 of the partly scanned test file.
+Plain filler line 008 of the partly scanned test file.
+Plain filler line 009 of the partly scanned test file.
+Plain filler line 010 of the partly scanned test file.
+Plain filler line 011 of the partly scanned test file.
+Plain filler line 012 of the partly scanned test file.
+Plain filler line 013 of the partly scanned test file.
+Plain filler line 014 of the partly scanned test file.
+Plain filler line 015 of the partly scanned test file.
+Plain filler line 016 of the partly scanned test file.
+xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+OXI-AV-TEST-INFECTED (after the first 1000 bytes: never sent to the scanner)

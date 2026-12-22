@@ -1404,3 +1404,98 @@ impl FileUploadUseCase for FileUploadService {
         Ok(dto)
     }
 }
+
+/// Delivery of a released quarantined upload. Each method consumes the
+/// reference it is given on every path, like the upload doors do, and
+/// holds the delivering user to the same permission and quota rules as
+/// a fresh upload: the release happens later than the upload did, and
+/// the user may have lost access or room in between.
+#[async_trait::async_trait]
+impl crate::application::ports::antivirus_ports::QuarantineDeliveryPort for FileUploadService {
+    async fn deliver_new_file(
+        &self,
+        as_user: Uuid,
+        folder_id: Option<Uuid>,
+        name: String,
+        content_type: String,
+        blob_hash: String,
+        size: u64,
+    ) -> Result<Uuid, DomainError> {
+        if let Some(folder) = folder_id {
+            let Some(authz) = &self.authorization else {
+                self.file_write.release_uncommitted_blob(&blob_hash).await;
+                return Err(DomainError::internal_error(
+                    "FileUpload",
+                    "quarantine delivery called without authorization engine wired",
+                ));
+            };
+            if let Err(e) = authz
+                .require(
+                    Subject::User(as_user),
+                    Permission::Create,
+                    Resource::Folder(folder),
+                )
+                .await
+            {
+                self.file_write.release_uncommitted_blob(&blob_hash).await;
+                return Err(e);
+            }
+        }
+        if let Some(quota) = self.quota_service() {
+            let mut check = quota.check_storage_quota(as_user, size).await;
+            if check.is_ok()
+                && let Some(folder) = folder_id
+            {
+                check = quota.check_drive_quota_by_folder(folder, size).await;
+            }
+            if let Err(e) = check {
+                self.file_write.release_uncommitted_blob(&blob_hash).await;
+                return Err(e);
+            }
+        }
+        // Rename on a name clash: a release never replaces a file that was
+        // saved under the same name while the upload waited for review.
+        let (dto, _) = self
+            .save_new_file_resolving(
+                name,
+                folder_id.map(|f| f.to_string()),
+                content_type,
+                StoredBlob {
+                    hash: blob_hash,
+                    size,
+                    is_new_blob: false,
+                },
+                as_user,
+                None,
+                ConflictPolicy::Rename,
+            )
+            .await?;
+        Uuid::parse_str(&dto.id).map_err(|_| {
+            DomainError::internal_error("FileUpload", "stored file has a malformed id")
+        })
+    }
+
+    async fn deliver_new_version(
+        &self,
+        as_user: Uuid,
+        file_id: Uuid,
+        blob_hash: String,
+        size: u64,
+    ) -> Result<Uuid, DomainError> {
+        // Unconditional: the old content stays as a version when versions
+        // are on, exactly like an upload without a precondition.
+        self.update_file_content_by_id_with_perms(
+            as_user,
+            &file_id.to_string(),
+            StoredBlob {
+                hash: blob_hash,
+                size,
+                is_new_blob: false,
+            },
+            None,
+            None,
+        )
+        .await?;
+        Ok(file_id)
+    }
+}

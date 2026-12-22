@@ -697,7 +697,10 @@ impl AppServiceFactory {
             crate::infrastructure::scheduler::PgJobStoreProvider::new(maintenance_pool.clone()),
         );
 
+        let upload_scan = self.create_upload_scan_service(db_pool, &blob_handler)?;
+
         Ok(CoreServices {
+            upload_scan,
             auth_failure_backoff: Arc::new(
                 crate::interfaces::middleware::rate_limit::AuthFailureBackoff::new(
                     self.config.auth.rate_limit.auth_failure_max_requests,
@@ -725,6 +728,60 @@ impl AppServiceFactory {
             active_backend_name,
             blob_cache: cache_handle,
         })
+    }
+
+    /// The upload gate (virus scan, M3 phase C). Always built: without a
+    /// scanner (`OXICLOUD_ANTIVIRUS_SCANNER=none`, the default) it admits
+    /// every upload without reading anything. A scanner setting this
+    /// server cannot use stops the start-up rather than scan nothing.
+    fn create_upload_scan_service(
+        &self,
+        db_pool: &Arc<PgPool>,
+        blob_handler: &Arc<BlobHandler>,
+    ) -> Result<
+        Arc<crate::application::services::upload_scan_service::UploadScanService>,
+        DomainError,
+    > {
+        use crate::application::services::tenant_switch_service::{
+            TenantSwitchKind, TenantSwitchService,
+        };
+        use crate::application::services::upload_scan_service::{ScanLimits, UploadScanService};
+        let av = &self.config.antivirus;
+        let scanner = crate::infrastructure::services::antivirus::scanner_from_config(av)
+            .map_err(|e| DomainError::internal_error("Antivirus", e))?;
+        if scanner.is_some() {
+            tracing::info!(
+                "🦠 Upload virus scan: {} (timeout {} s, first {} bytes of each file, {} at once); each organization's switch decides",
+                av.scanner.as_str(),
+                av.scan_timeout_secs,
+                av.max_scan_size,
+                av.workers,
+            );
+        }
+        let switch = Arc::new(TenantSwitchService::new(
+            TenantSwitchKind::Antivirus,
+            Arc::new(
+                crate::infrastructure::repositories::pg::antivirus_setting_pg_repository::AntivirusSettingPgRepository::new(
+                    db_pool.clone(),
+                ),
+            ),
+            av.configured(),
+        ));
+        Ok(Arc::new(UploadScanService::new(
+            scanner,
+            switch,
+            Arc::new(
+                crate::infrastructure::repositories::pg::quarantine_pg_repository::QuarantinePgRepository::new(
+                    db_pool.clone(),
+                ),
+            ),
+            blob_handler.clone(),
+            ScanLimits {
+                timeout: std::time::Duration::from_secs(av.scan_timeout_secs),
+                max_scan_size: av.max_scan_size,
+                workers: av.workers,
+            },
+        )))
     }
 
     /// Initializes the repository services (blob-storage model).
@@ -963,6 +1020,7 @@ impl AppServiceFactory {
                 repos.file_read_repository.clone(),
                 storage_usage.clone(),
                 authz.clone(),
+                core.upload_scan.clone(),
                 self.config.storage.max_upload_size as u64,
                 self.config.storage.chunk_max_bytes as u64,
             ),
@@ -1713,7 +1771,7 @@ impl AppServiceFactory {
 
     /// The OCR extractor (Apache Tika), when the server runs one
     /// (`OXICLOUD_CONTENT_EXTRACTOR=tika`). Each tenant's switch is read
-    /// through its own `OcrSettingService` on the maintenance pool.
+    /// through its own `TenantSwitchService` on the maintenance pool.
     fn create_ocr_extractor(
         &self,
         maintenance_pool: &Arc<PgPool>,
@@ -1741,7 +1799,8 @@ impl AppServiceFactory {
             crate::infrastructure::services::search_index::content_index_worker::OcrExtractor {
                 tika,
                 setting: Arc::new(
-                    crate::application::services::ocr_setting_service::OcrSettingService::new(
+                    crate::application::services::tenant_switch_service::TenantSwitchService::new(
+                        crate::application::services::tenant_switch_service::TenantSwitchKind::Ocr,
                         Arc::new(
                             crate::infrastructure::repositories::pg::ocr_setting_pg_repository::OcrSettingPgRepository::new(
                                 maintenance_pool.clone(),
@@ -3495,6 +3554,7 @@ impl AppServiceFactory {
                     file_read: app_state.repositories.file_read_repository.clone(),
                     content_cache: app_state.core.file_content_cache.clone(),
                     lifecycle: app_state.core.file_lifecycle.clone(),
+                    upload_scan: app_state.core.upload_scan.clone(),
                 });
             // Adapter clone: `PgAclEngine` implements the narrow
             // `CollabAuthzGate` trait in `pg_acl_engine.rs`. The
@@ -4449,6 +4509,10 @@ impl AppServiceFactory {
 /// Container for core services
 #[derive(Clone)]
 pub struct CoreServices {
+    /// The upload gate every door's new bytes pass before they become a
+    /// file's content (virus scan, M3 phase C). See
+    /// `interfaces::upload_ingest::admit`.
+    pub upload_scan: Arc<crate::application::services::upload_scan_service::UploadScanService>,
     /// Backs off any DAV client failing auth in a loop — `/webdav`,
     /// `/caldav`, `/carddav` and `/remote.php/dav` alike. On `core`
     /// rather than beside the NextCloud services because the behaviour is
@@ -5328,6 +5392,9 @@ struct FileBlobDocContentWriter {
     >,
     content_cache: Arc<crate::infrastructure::services::file_content_cache::FileContentCache>,
     lifecycle: Arc<crate::application::services::file_lifecycle_service::FileLifecycleService>,
+    /// Virus-scan gate. A flush is a write like any other: its bytes are
+    /// scanned before the file row is swapped to them.
+    upload_scan: Arc<crate::application::services::upload_scan_service::UploadScanService>,
 }
 
 #[async_trait::async_trait]
@@ -5358,6 +5425,46 @@ impl crate::application::ports::collab_ports::DocContentWriter for FileBlobDocCo
             .store_from_stream(source, Some("text/markdown".to_string()))
             .await?;
         let blob_hash = dedup_result.hash().to_string();
+
+        // 1b. Virus scan before the row points at the new bytes. On a
+        //     refusal the gate has already moved the reference into
+        //     quarantine or released it; the error reaches the actor,
+        //     which keeps the text in its CRDT and tries again on the
+        //     next tick.
+        {
+            use crate::application::ports::antivirus_ports::{
+                ScanContext, UploadDoor, UploadTarget,
+            };
+            let blob = crate::application::ports::file_ports::StoredBlob {
+                hash: blob_hash.clone(),
+                size: dedup_result.size(),
+                is_new_blob: !dedup_result.was_deduplicated(),
+            };
+            // The name is only shown to an administrator reviewing a
+            // quarantined flush, so it is read only when scanning is on.
+            let file_name = if self.upload_scan.is_required().await {
+                self.file_read
+                    .get_file(&file_id_str)
+                    .await
+                    .map(|f| f.name().to_string())
+                    .unwrap_or_else(|_| file_id_str.clone())
+            } else {
+                file_id_str.clone()
+            };
+            self.upload_scan
+                .admit(
+                    &blob,
+                    &ScanContext {
+                        door: UploadDoor::Collab,
+                        uploader: Some(caller_id),
+                        deliver_as: Some(caller_id),
+                        file_name,
+                        content_type: "text/markdown".to_string(),
+                        target: UploadTarget::File(file_id),
+                    },
+                )
+                .await?;
+        }
 
         // 2. Swap the file's blob reference. `None` for `modified_at`
         //    lets the repo stamp `NOW()`.

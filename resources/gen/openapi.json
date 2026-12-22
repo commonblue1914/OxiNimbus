@@ -4529,6 +4529,172 @@
         }
       }
     },
+    "/api/admin/tenant/antivirus": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_antivirus_setting",
+        "responses": {
+          "200": {
+            "description": "This organization's virus-scanning switch (the default for the server's mode if never set), and whether the server has a scanner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AntivirusSettingDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_antivirus_setting",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAntivirusSettingDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Switch set. On: every upload is scanned before it is stored, and refused while the scanner cannot answer. Off: uploads are stored unscanned; the quarantine stays as it is",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AntivirusSettingDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/antivirus/partly-scanned": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "list_partly_scanned_files",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many files (1–200, default 50).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Skip this many files first.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live files whose content was stored after only its first part passed the scan (larger than OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE), newest scan first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PartlyScannedFileDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      }
+    },
     "/api/admin/tenant/link-policy": {
       "get": {
         "tags": [
@@ -4705,6 +4871,221 @@
           },
           "403": {
             "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/quarantine": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "list_quarantine",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "description": "Only items in this state: `held`, `releasing`, `released` or `deleted`.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many items (1–200, default 50).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "description": "Skip this many items first.",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "This organization's quarantined uploads, newest first",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/QuarantineItemDto"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown state or malformed query",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/quarantine/{id}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "delete_quarantined_upload",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Quarantined upload id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted: its content is given back to the store"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "No such held upload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/quarantine/{id}/release": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "release_quarantined_upload",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Quarantined upload id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Released: delivered where it was going, as the user it was going as (a new file is renamed on a name clash; an existing file gets it as a new version). The same bytes now pass the scan in this organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QuarantineItemDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "404": {
+            "description": "No such held upload",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It could not be delivered (the folder or file is gone, the user lost access or has no room); it stays held",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -11460,6 +11841,16 @@
               }
             }
           },
+          "403": {
+            "description": "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Target folder/file not found or not accessible",
             "content": {
@@ -11492,6 +11883,16 @@
           },
           "429": {
             "description": "Rate limited",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -11844,8 +12245,28 @@
               }
             }
           },
+          "403": {
+            "description": "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "409": {
             "description": "A file with this name and different content already exists in the folder",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -12063,6 +12484,16 @@
               }
             }
           },
+          "403": {
+            "description": "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "File not found or caller lacks Update permission",
             "content": {
@@ -12075,6 +12506,16 @@
           },
           "412": {
             "description": "Concurrent modification: expected_hash / If-Match no longer matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -17434,6 +17875,16 @@
               }
             }
           },
+          "403": {
+            "description": "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "No upload-only link with this token here",
             "content": {
@@ -17466,6 +17917,16 @@
           },
           "429": {
             "description": "Too many uploads from this address through this link"
+          },
+          "503": {
+            "description": "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           },
           "507": {
             "description": "No room: the link's caps or the storage quotas behind it",
@@ -18949,13 +19410,23 @@
             "description": "Offset, in headers"
           },
           "404": {
-            "description": "No such upload for this caller"
+            "description": "No such upload for this caller (also: the completion this request retried found the file infected, which ends the upload)"
           },
           "410": {
             "description": "The upload has expired"
           },
           "412": {
             "description": "Unsupported `Tus-Resumable`"
+          },
+          "503": {
+            "description": "Every byte arrived but the file could not be scanned for viruses yet (`ScannerUnavailable`, with `Retry-After`); ask again later",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -18976,7 +19447,7 @@
           "uploads"
         ],
         "summary": "Append bytes to a resumable upload.",
-        "description": "tus 1.0.0 append. `Content-Type: application/offset+octet-stream`, `Upload-Offset` equal to the upload's current offset, optional `Upload-Checksum: <alg> <base64>` (sha1, sha256, md5, blake3). The request that delivers the last byte stores the file and answers with `X-OxiCloud-File-Id`. A completion refused with 409/412/507 keeps the bytes: retry with an empty PATCH, optionally with `X-OxiCloud-On-Conflict` or `X-OxiCloud-On-Stale`.",
+        "description": "tus 1.0.0 append. `Content-Type: application/offset+octet-stream`, `Upload-Offset` equal to the upload's current offset, optional `Upload-Checksum: <alg> <base64>` (sha1, sha256, md5, blake3). The request that delivers the last byte stores the file and answers with `X-OxiCloud-File-Id`. A completion refused with 409/412/503/507 keeps the bytes: retry with an empty PATCH, optionally with `X-OxiCloud-On-Conflict` or `X-OxiCloud-On-Stale`. One refused with 403 `ContentQuarantined` (the virus scanner flagged it) ends the upload; the file is held for the organization's administrators.",
         "operationId": "tus_patch",
         "parameters": [
           {
@@ -19001,6 +19472,16 @@
           },
           "400": {
             "description": "Malformed request, or the body ended early",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The virus scanner flagged the file at completion (`ContentQuarantined`); the upload is ended and the file held for review",
             "content": {
               "application/json": {
                 "schema": {
@@ -19081,6 +19562,16 @@
           },
           "460": {
             "description": "`Upload-Checksum` does not match the body",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The virus scanner could not be reached at completion (`ScannerUnavailable`, with `Retry-After`); the bytes are kept, retry with an empty PATCH",
             "content": {
               "application/json": {
                 "schema": {
@@ -19376,6 +19867,16 @@
               }
             }
           },
+          "403": {
+            "description": "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
             "description": "Upload session not found",
             "content": {
@@ -19388,6 +19889,16 @@
           },
           "500": {
             "description": "Assembly, hashing, or file creation failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored",
             "content": {
               "application/json": {
                 "schema": {
@@ -19994,9 +20505,27 @@
           }
         }
       },
+      "AntivirusSettingDto": {
+        "type": "object",
+        "description": "Whether this organization's uploads are scanned for viruses.",
+        "required": [
+          "enabled",
+          "available"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether the server has a virus scanner\n(`OXICLOUD_ANTIVIRUS_SCANNER=clamav` or `icap`). Without one,\n`enabled` is kept but nothing is scanned."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "The organization's own switch. Off by default on a multi-tenant\nserver, on by default on a single-tenant one."
+          }
+        }
+      },
       "ApiErrorBody": {
         "type": "object",
-        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`.\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
+        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
         "required": [
           "status",
           "message",
@@ -25884,6 +26413,44 @@
           }
         }
       },
+      "PartlyScannedFileDto": {
+        "type": "object",
+        "description": "A live file whose content was published after only its first part\npassed the scan.",
+        "required": [
+          "file_id",
+          "name",
+          "size",
+          "scanned_bytes",
+          "scanner",
+          "scanned_at"
+        ],
+        "properties": {
+          "file_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "scanned_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "scanned_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many bytes from the start were scanned.",
+            "minimum": 0
+          },
+          "scanner": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "PasswordAuthDto": {
         "type": "object",
         "description": "Password-login block within [`AuthDto`]. Mirrors the policy\n`AuthApplicationService::is_password_login_allowed()` — composes\n`OXICLOUD_AUTH_METHODS` with the AuthZ cross-check (an OIDC-master\ndeployment turns password login off even when the env list carries\n`password`). FE login page uses this to decide whether to render\nthe password form at all.",
@@ -26580,6 +27147,126 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "QuarantineItemDto": {
+        "type": "object",
+        "description": "An upload the scanner refused, kept for the organization's\nadministrators to release or delete.",
+        "required": [
+          "id",
+          "file_name",
+          "size",
+          "content_type",
+          "content_hash",
+          "door",
+          "target_kind",
+          "threat",
+          "scanner",
+          "partial",
+          "attempts",
+          "quarantined_at",
+          "last_seen_at",
+          "state"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many times the same sender tried to send it to the same place."
+          },
+          "content_hash": {
+            "type": "string",
+            "description": "BLAKE3 of the content (same key as `FileDto.content_hash`)."
+          },
+          "content_type": {
+            "type": "string"
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The administrator who released or deleted it."
+          },
+          "deliver_as": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Whose permissions a release delivers with (the uploader, or the\ncreator of the upload link it came through)."
+          },
+          "door": {
+            "type": "string",
+            "description": "The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,\n`tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,\n`delta`, `collab` or `external_mount`."
+          },
+          "file_name": {
+            "type": "string",
+            "description": "The name it was uploaded under."
+          },
+          "id": {
+            "type": "string"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "partial": {
+            "type": "boolean",
+            "description": "Only the first part of the content was scanned\n(larger than `OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE`)."
+          },
+          "quarantined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "released_file_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The file a release delivered (a new file, or the file that got it\nas a new version)."
+          },
+          "scanner": {
+            "type": "string",
+            "description": "`clamav` or `icap`."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "state": {
+            "type": "string",
+            "description": "`held`, `releasing`, `released` or `deleted`."
+          },
+          "target_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The folder or file; absent for `elsewhere`."
+          },
+          "target_kind": {
+            "type": "string",
+            "description": "`folder` (a new file), `file` (a new version of that file) or\n`elsewhere` (an external folder: a release only allows the bytes)."
+          },
+          "threat": {
+            "type": "string",
+            "description": "What the scanner reported."
+          },
+          "uploader_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who sent it; absent for an anonymous upload-link visitor."
           }
         }
       },
@@ -27870,6 +28557,19 @@
             }
           }
         }
+      },
+      "SetAntivirusSettingDto": {
+        "type": "object",
+        "description": "Turn virus scanning on or off for the caller's organization.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
       },
       "SetOcrSettingDto": {
         "type": "object",

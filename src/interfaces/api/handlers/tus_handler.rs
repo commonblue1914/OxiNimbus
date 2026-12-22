@@ -16,6 +16,9 @@
 //!
 //! Design, status codes and headers: `docs/architecture/resumable-uploads.md`.
 
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget as ScanTarget};
+use crate::application::ports::resumable_upload_ports::UploadTarget as ResumableTarget;
+use crate::domain::errors::ErrorKind;
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -595,8 +598,12 @@ async fn complete(
         if let (Some((alg, expected)), Some(tee)) = (&declared, &tee) {
             let computed = upload_ingest::finalize_checksum_tee(tee).unwrap_or_default();
             if !computed.eq_ignore_ascii_case(expected) {
-                svc.reject_completion_checksum(&ticket, ingested.stored(), alg.as_str())
-                    .await;
+                svc.reject_completion_checksum(
+                    &ticket,
+                    ingested.reference_to_discard(),
+                    alg.as_str(),
+                )
+                .await;
                 return Err(refuse(
                     StatusCode::from_u16(CHECKSUM_MISMATCH).unwrap_or(StatusCode::BAD_REQUEST),
                     "The uploaded content does not match the checksum declared in Upload-Metadata; the upload was discarded",
@@ -604,7 +611,32 @@ async fn complete(
                 ));
             }
         }
-        svc.finish_completion(ticket, ingested.stored(), &actor)
+        // Virus scan (M3 phase C). Infected: the upload is discarded (its
+        // content is held in quarantine) and the client gets 403. Not
+        // scannable: the claim is let go and the parts kept, so the
+        // client's retry (HEAD or the PATCH again) completes it.
+        let scan_target = match ticket.record.target {
+            ResumableTarget::Folder(folder) => ScanTarget::Folder(Some(folder)),
+            ResumableTarget::File(file) => ScanTarget::File(file),
+        };
+        let admitted = match upload_ingest::admit(
+            &state.core.upload_scan,
+            ingested,
+            upload_ingest::UploadOrigin::user(UploadDoor::Tus, caller_id, scan_target),
+        )
+        .await
+        {
+            Ok(admitted) => admitted,
+            Err(e) => {
+                if e.error_type == ErrorKind::ContentQuarantined.wire_name() {
+                    svc.reject_completion_quarantined(&ticket).await;
+                } else {
+                    svc.abort_completion(&ticket).await;
+                }
+                return Err(tus(e.into_response()));
+            }
+        };
+        svc.finish_completion(ticket, admitted.stored(), &actor)
             .await
             .map(Some)
             .map_err(tus_error)
@@ -794,9 +826,10 @@ upload was created in, gets anything but 404.",
     params(("id" = String, Path, description = "Upload id")),
     responses(
         (status = 200, description = "Offset, in headers"),
-        (status = 404, description = "No such upload for this caller"),
+        (status = 404, description = "No such upload for this caller (also: the completion this request retried found the file infected, which ends the upload)"),
         (status = 410, description = "The upload has expired"),
         (status = 412, description = "Unsupported `Tus-Resumable`"),
+        (status = 503, description = "Every byte arrived but the file could not be scanned for viruses yet (`ScannerUnavailable`, with `Retry-After`); ask again later", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "uploads",
 )]
@@ -822,17 +855,32 @@ pub async fn tus_head(
         Err(e) => return tus_error(e),
     };
     // Every byte arrived but the file was never written (the completing
-    // request died): finish now. A refusal (409/412/507) is not this
+    // request died): finish now. A refusal (409/412/503/507) is not this
     // request's failure; the offset is still the answer, and the client
-    // learns the reason from the PATCH it sends next.
+    // learns the reason from the PATCH it sends next. Two answers differ,
+    // because a client that reads offset == length as "done" (tus-js-client
+    // does) would report a file that was never stored:
+    // * the completion could not run now (503: the virus scanner is down):
+    //   that 503, with its Retry-After; tus clients retry a 5xx;
+    // * the refusal ENDED the upload (the scanner flagged the file):
+    //   the 404 an ended upload gets.
     let mut done = None;
-    if record.state == UploadState::Active
-        && record.is_fully_received()
-        && let Ok(d) = complete(&state, &svc, &auth_user, id).await
-    {
-        done = d;
-        if let Ok(r) = svc.status(auth_user.id, id).await {
-            record = r;
+    if record.state == UploadState::Active && record.is_fully_received() {
+        match complete(&state, &svc, &auth_user, id).await {
+            Ok(d) => {
+                done = d;
+                if let Ok(r) = svc.status(auth_user.id, id).await {
+                    record = r;
+                }
+            }
+            Err(refused) if refused.status() == StatusCode::SERVICE_UNAVAILABLE => {
+                return refused;
+            }
+            Err(_) => {
+                if let Err(e) = svc.status(auth_user.id, id).await {
+                    return tus_error(e);
+                }
+            }
         }
     }
     let mut resp = tus(StatusCode::OK.into_response());
@@ -855,13 +903,16 @@ pub async fn tus_head(
     description = "tus 1.0.0 append. `Content-Type: application/offset+octet-stream`, \
 `Upload-Offset` equal to the upload's current offset, optional `Upload-Checksum: <alg> <base64>` \
 (sha1, sha256, md5, blake3). The request that delivers the last byte stores the file and answers \
-with `X-OxiCloud-File-Id`. A completion refused with 409/412/507 keeps the bytes: retry with an \
-empty PATCH, optionally with `X-OxiCloud-On-Conflict` or `X-OxiCloud-On-Stale`.",
+with `X-OxiCloud-File-Id`. A completion refused with 409/412/503/507 keeps the bytes: retry with an \
+empty PATCH, optionally with `X-OxiCloud-On-Conflict` or `X-OxiCloud-On-Stale`. One refused with \
+403 `ContentQuarantined` (the virus scanner flagged it) ends the upload; the file is held for the \
+organization's administrators.",
     params(("id" = String, Path, description = "Upload id")),
     request_body(content_type = "application/offset+octet-stream", description = "The next bytes of the upload"),
     responses(
         (status = 204, description = "Bytes stored; new offset in `Upload-Offset`"),
         (status = 400, description = "Malformed request, or the body ended early", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The virus scanner flagged the file at completion (`ContentQuarantined`); the upload is ended and the file held for review", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "No such upload for this caller", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "`Upload-Offset` mismatch, or the name is taken at completion", body = crate::interfaces::errors::ApiErrorBody),
         (status = 410, description = "The upload has expired", body = crate::interfaces::errors::ApiErrorBody),
@@ -870,6 +921,7 @@ empty PATCH, optionally with `X-OxiCloud-On-Conflict` or `X-OxiCloud-On-Stale`."
         (status = 415, description = "Wrong `Content-Type`", body = crate::interfaces::errors::ApiErrorBody),
         (status = 423, description = "Another request is completing this upload", body = crate::interfaces::errors::ApiErrorBody),
         (status = 460, description = "`Upload-Checksum` does not match the body", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "The virus scanner could not be reached at completion (`ScannerUnavailable`, with `Retry-After`); the bytes are kept, retry with an empty PATCH", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Quota exceeded at completion", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "uploads",

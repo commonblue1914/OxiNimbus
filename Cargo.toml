@@ -390,6 +390,16 @@ path = "src/bin/dpop-hurl-helper.rs"
 required-features = ["test_utils"]
 
 [[bin]]
+name = "fake-clamd"
+path = "src/bin/fake-clamd.rs"
+# Test-suite stand-in for clamd (virus scan, M3 phase C): logs what is sent
+# to it so the multi-tenant gate can prove an organization with scanning
+# off sends nothing and only the first part of a large file is sent, and
+# can be stopped to prove an outage refuses uploads. Same no-ship-in-release
+# status as the hurl helpers.
+required-features = ["test_utils"]
+
+[[bin]]
 name = "fake-tika"
 path = "src/bin/fake-tika.rs"
 # Test-suite stand-in for an Apache Tika server (OCR, M3 phase B): logs

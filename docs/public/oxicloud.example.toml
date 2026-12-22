@@ -81,6 +81,13 @@ enable_video_thumbnails = true
 # turns it on for itself. See docs/architecture/content-extraction.md.
 # content_extractor = "tika"
 # tika_url = "http://tika:9998"
+# Virus-scan add-on: check every upload with ClamAV (or an ICAP server)
+# before it is stored; infected uploads are refused and quarantined for an
+# admin. Off by default; each organization then turns it on for itself.
+# See docs/architecture/virus-scanning.md.
+# antivirus_scanner = "clamav"
+# antivirus_clamav_socket = "tcp://clamav:3310"
+# antivirus_max_scan_size = "100MB"
 
 [integrations.smtp]
 host = "smtp.example.org"

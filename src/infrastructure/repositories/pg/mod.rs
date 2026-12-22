@@ -1,4 +1,5 @@
 mod address_book_pg_repository;
+pub mod antivirus_setting_pg_repository;
 mod app_password_pg_repository;
 pub mod blob_reference_sources;
 mod calendar_event_pg_repository;
@@ -27,6 +28,7 @@ mod opaque_pg_repository;
 pub mod owner_departure_pg_repository;
 pub mod pg_error;
 pub mod playlist_pg_repository;
+pub mod quarantine_pg_repository;
 mod recent_changes_pg_repository;
 mod recent_items_pg_repository;
 pub mod resumable_upload_pg_repository;

@@ -31,6 +31,7 @@ const MANIFEST_ALIAS: &str = "cnt_m";
 const DERIVED_ALIAS: &str = "cnt_d";
 const ATTACHED_ALIAS: &str = "cnt_a";
 const VERSIONS_ALIAS: &str = "cnt_v";
+const QUARANTINE_ALIAS: &str = "cnt_q";
 
 /// Fragment for [`FilesReferenceSource`], as a free function so the SQL
 /// shape can be tested without constructing a pool — it is a property of
@@ -206,6 +207,50 @@ fn versions_exists_sql(level: RefLevel, outer_hash_expr: &str) -> Option<String>
     }
 }
 
+/// Fragment for [`QuarantineReferenceSource`].
+///
+/// A held (or releasing) quarantined upload's `blob_hash` names exactly
+/// what a file's would have — the row took the upload's reference over —
+/// so it contributes at the same levels and with the same legacy guard as
+/// [`files_ref_sql`]. Released and deleted rows hold nothing.
+fn quarantine_ref_sql(level: RefLevel, outer_hash_expr: &str) -> Option<String> {
+    let q = QUARANTINE_ALIAS;
+    match level {
+        RefLevel::Chunk => Some(format!(
+            "(SELECT COUNT(*) FROM storage.quarantined_uploads {q}
+               WHERE {q}.blob_hash = {outer_hash_expr}
+                 AND {q}.state IN ('held', 'releasing')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM storage.chunk_manifests {MANIFEST_ALIAS}
+                      WHERE {MANIFEST_ALIAS}.file_hash = {q}.blob_hash
+                 ))"
+        )),
+        RefLevel::Manifest => Some(format!(
+            "(SELECT COUNT(*) FROM storage.quarantined_uploads {q}
+               WHERE {q}.blob_hash = {outer_hash_expr}
+                 AND {q}.state IN ('held', 'releasing'))"
+        )),
+    }
+}
+
+/// Short-circuiting existence form of [`quarantine_ref_sql`].
+fn quarantine_exists_sql(level: RefLevel, outer_hash_expr: &str) -> Option<String> {
+    let q = QUARANTINE_ALIAS;
+    match level {
+        RefLevel::Chunk => Some(format!(
+            "EXISTS (SELECT 1 FROM storage.quarantined_uploads {q} \
+             WHERE {q}.blob_hash = {outer_hash_expr} \
+             AND {q}.state IN ('held', 'releasing') \
+             AND NOT EXISTS (SELECT 1 FROM storage.chunk_manifests {MANIFEST_ALIAS} \
+             WHERE {MANIFEST_ALIAS}.file_hash = {q}.blob_hash))"
+        )),
+        RefLevel::Manifest => Some(format!(
+            "EXISTS (SELECT 1 FROM storage.quarantined_uploads {q} \
+             WHERE {q}.blob_hash = {outer_hash_expr} AND {q}.state IN ('held', 'releasing'))"
+        )),
+    }
+}
+
 /// Every built-in blob-reference source, in one place.
 ///
 /// THE definition of "what references a blob". `BlobHandler::new` uses it
@@ -227,7 +272,10 @@ pub fn built_in_registry(pool: Arc<PgPool>) -> BlobReferenceRegistry {
     // Same rule again, and the one with the most at stake: a version is the
     // ONLY thing keeping its content alive, so a reap predicate that did
     // not know this table would delete restorable history on its first run.
-    registry.register(Arc::new(FileVersionsReferenceSource::new(pool)));
+    registry.register(Arc::new(FileVersionsReferenceSource::new(pool.clone())));
+    // Same rule: a held quarantined upload is the ONLY thing keeping its
+    // content, the evidence an administrator reviews, alive.
+    registry.register(Arc::new(QuarantineReferenceSource::new(pool)));
     registry
 }
 
@@ -380,6 +428,84 @@ impl BlobReferenceSource for FileVersionsReferenceSource {
         .fetch_all(self.pool.as_ref())
         .await
         .map_err(|e| DomainError::internal_error("BlobRefSource", format!("versions page: {e}")))?;
+        let next = rows
+            .last()
+            .map(|r| r.get::<Uuid, _>("id").as_bytes().to_vec())
+            .filter(|_| rows.len() == limit);
+        let hashes = rows
+            .iter()
+            .map(|r| r.get::<String, _>("blob_hash"))
+            .collect();
+        Ok((hashes, next))
+    }
+}
+
+// ─── storage.quarantined_uploads ─────────────────────────────────────────
+
+/// References held by `storage.quarantined_uploads.blob_hash` while an
+/// infected upload waits for an administrator. See
+/// `docs/architecture/virus-scanning.md`.
+pub struct QuarantineReferenceSource {
+    pool: Arc<PgPool>,
+}
+
+impl QuarantineReferenceSource {
+    pub fn new(pool: Arc<PgPool>) -> Self {
+        Self { pool }
+    }
+}
+
+#[async_trait]
+impl BlobReferenceSource for QuarantineReferenceSource {
+    fn source_name(&self) -> &'static str {
+        "quarantined_uploads"
+    }
+
+    fn ref_count_sql(&self, level: RefLevel, outer_hash_expr: &str) -> Option<String> {
+        quarantine_ref_sql(level, outer_hash_expr)
+    }
+
+    fn ref_exists_sql(&self, level: RefLevel, outer_hash_expr: &str) -> Option<String> {
+        quarantine_exists_sql(level, outer_hash_expr)
+    }
+
+    async fn count_references(&self, blob_hash: &str) -> Result<u64, DomainError> {
+        let n: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM storage.quarantined_uploads
+              WHERE blob_hash = $1 AND state IN ('held', 'releasing')",
+        )
+        .bind(blob_hash)
+        .fetch_one(self.pool.as_ref())
+        .await
+        .map_err(|e| {
+            DomainError::internal_error("BlobRefSource", format!("quarantine count: {e}"))
+        })?;
+        Ok(n.max(0) as u64)
+    }
+
+    async fn list_referenced_blobs(
+        &self,
+        cursor: Option<Vec<u8>>,
+        limit: usize,
+    ) -> Result<(Vec<String>, Option<Vec<u8>>), DomainError> {
+        let after: Option<Uuid> = match cursor {
+            Some(bytes) => Some(decode_uuid_cursor(&bytes)?),
+            None => None,
+        };
+        let rows = sqlx::query(
+            "SELECT id, blob_hash FROM storage.quarantined_uploads
+              WHERE state IN ('held', 'releasing')
+                AND ($1::uuid IS NULL OR id > $1)
+              ORDER BY id
+              LIMIT $2",
+        )
+        .bind(after)
+        .bind(limit as i64)
+        .fetch_all(self.pool.as_ref())
+        .await
+        .map_err(|e| {
+            DomainError::internal_error("BlobRefSource", format!("quarantine page: {e}"))
+        })?;
         let next = rows
             .last()
             .map(|r| r.get::<Uuid, _>("id").as_bytes().to_vec())

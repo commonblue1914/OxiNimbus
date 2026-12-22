@@ -1,3 +1,4 @@
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -463,10 +464,12 @@ fn drop_error_response(err: DropError) -> Response {
         (status = 201, body = DropReceiptDto, description = "File received"),
         (status = 400, description = "No file part, or a file name that cannot be stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "The link has a password: POST /api/s/{token}/verify first", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "No upload-only link with this token here", body = crate::interfaces::errors::ApiErrorBody),
         (status = 410, description = "Link expired", body = crate::interfaces::errors::ApiErrorBody),
         (status = 413, description = "File larger than the link accepts", body = crate::interfaces::errors::ApiErrorBody),
         (status = 429, description = "Too many uploads from this address through this link"),
+        (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "No room: the link's caps or the storage quotas behind it", body = crate::interfaces::errors::ApiErrorBody),
     ),
     // Public: the token in the path is the capability.
@@ -537,12 +540,34 @@ pub async fn upload_to_drop(
             upload_ingest::discard_ingested(dedup, &ingested).await;
             return drop_error_response(e);
         }
+        // Virus scan (M3 phase C). An anonymous visitor's upload: a
+        // release delivers it into the drop's folder as the link's
+        // creator, as the drop itself would have.
+        let size = ingested.size;
+        let admitted = match upload_ingest::admit(
+            &state.core.upload_scan,
+            ingested,
+            upload_ingest::UploadOrigin {
+                door: UploadDoor::Drop,
+                uploader: None,
+                deliver_as: Some(ticket.acting_user),
+                target: UploadTarget::Folder(Some(ticket.folder_id)),
+            },
+        )
+        .await
+        {
+            Ok(admitted) => admitted,
+            Err(e) => {
+                drops.release(&ticket, size).await;
+                return e.into_response();
+            }
+        };
         return match drops
             .store(
                 &ticket,
                 filename,
-                ingested.content_type.clone(),
-                ingested.stored(),
+                admitted.content_type.clone(),
+                admitted.stored(),
             )
             .await
         {

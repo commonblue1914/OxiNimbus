@@ -3825,10 +3825,137 @@ impl Default for ContentSearchConfig {
 impl ContentSearchConfig {
     /// Whether Tika serves this server: content search on and the `tika`
     /// extractor chosen. Each organization still decides for itself
-    /// whether its files go to it (`OcrSettingService`).
+    /// whether its files go to it (`TenantSwitchService`).
     pub fn tika_configured(&self, search_enabled: bool) -> bool {
         search_enabled && self.enabled && self.extractor == ContentExtractorKind::Tika
     }
+}
+
+/// Virus scanning of uploads (M3 phase C). Off until the operator names a
+/// scanner; each organization then decides whether its uploads use it
+/// (`TenantSwitchService`, `PUT /api/admin/tenant/antivirus`). Defaults
+/// are OpenCloud v9.1.1's antivirus service's. Design:
+/// `docs/architecture/virus-scanning.md`.
+#[derive(Debug, Clone)]
+pub struct AntivirusConfig {
+    /// Which scanner checks new content: `none` (the default: no
+    /// scanning), `clamav` (a clamd daemon) or `icap` (any ICAP server:
+    /// c-icap with ClamAV, commercial gateways). OpenCloud's
+    /// `ANTIVIRUS_SCANNER_TYPE`, whose service is off until it is added
+    /// to the server's services.
+    /// Env: `OXICLOUD_ANTIVIRUS_SCANNER`.
+    pub scanner: AntivirusScannerKind,
+    /// Where clamd listens: a socket path, `unix:///path` or
+    /// `tcp://host:port`. Default `/run/clamav/clamd.ctl`, as OpenCloud's
+    /// `ANTIVIRUS_CLAMAV_SOCKET`.
+    /// Env: `OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET`.
+    pub clamav_socket: String,
+    /// The ICAP server. Default `icap://127.0.0.1:1344`, as OpenCloud's
+    /// `ANTIVIRUS_ICAP_URL`. Receives file contents in plaintext: keep it
+    /// on the same host or a private network.
+    /// Env: `OXICLOUD_ANTIVIRUS_ICAP_URL`.
+    pub icap_url: String,
+    /// The ICAP service name. Default `avscan`, as OpenCloud's
+    /// `ANTIVIRUS_ICAP_SERVICE`.
+    /// Env: `OXICLOUD_ANTIVIRUS_ICAP_SERVICE`.
+    pub icap_service: String,
+    /// How long one scan may take before the upload is refused (503,
+    /// nothing stored). Default 300 s, OpenCloud's
+    /// `ANTIVIRUS_CLAMAV_SCAN_TIMEOUT` / `ANTIVIRUS_ICAP_SCAN_TIMEOUT`.
+    /// `0` is refused and falls back to the default.
+    /// Env: `OXICLOUD_ANTIVIRUS_SCAN_TIMEOUT_SECS`.
+    pub scan_timeout_secs: u64,
+    /// Only this many leading bytes of a file are scanned; a larger file
+    /// is published after its first part passed, and marked as partly
+    /// scanned. Default 100 MB (100,000,000 bytes), OpenCloud's
+    /// `ANTIVIRUS_MAX_SCAN_SIZE` with mode `partial`. Takes `100MB`,
+    /// `100MiB` or a plain byte count; `0` scans whole files. Keep it at or
+    /// below clamd's `StreamMaxLength` (25M in a stock clamd.conf), or
+    /// every larger upload is refused.
+    /// Env: `OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE`.
+    pub max_scan_size: u64,
+    /// Scans run at once, across all organizations; further uploads wait
+    /// their turn within the scan timeout. Default 10, OpenCloud's
+    /// `ANTIVIRUS_WORKERS`.
+    /// Env: `OXICLOUD_ANTIVIRUS_WORKERS`.
+    pub workers: usize,
+}
+
+/// The virus scanner a server talks to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AntivirusScannerKind {
+    None,
+    Clamav,
+    Icap,
+}
+
+impl AntivirusScannerKind {
+    /// `none`, `clamav` or `icap`, case-insensitive; anything else is `None`.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "none" | "" => Some(Self::None),
+            "clamav" => Some(Self::Clamav),
+            "icap" => Some(Self::Icap),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Clamav => "clamav",
+            Self::Icap => "icap",
+        }
+    }
+}
+
+impl Default for AntivirusConfig {
+    fn default() -> Self {
+        Self {
+            scanner: AntivirusScannerKind::None,
+            clamav_socket: "/run/clamav/clamd.ctl".to_owned(),
+            icap_url: "icap://127.0.0.1:1344".to_owned(),
+            icap_service: "avscan".to_owned(),
+            scan_timeout_secs: 300,
+            max_scan_size: 100_000_000,
+            workers: 10,
+        }
+    }
+}
+
+impl AntivirusConfig {
+    /// Whether the server has a scanner. Each organization still decides
+    /// for itself whether its uploads must pass it (`TenantSwitchService`).
+    pub fn configured(&self) -> bool {
+        self.scanner != AntivirusScannerKind::None
+    }
+}
+
+/// A byte size as OpenCloud writes it (go-humanize): a plain count, or a
+/// number with a decimal (`KB`, `MB`, `GB`, `TB`; also `K`, `M`, …) or
+/// binary (`KiB`, `MiB`, `GiB`, `TiB`; also `Ki`, `Mi`, …) unit,
+/// case-insensitive, with or without a space. `None` if it is not one.
+pub fn parse_byte_size(value: &str) -> Option<u64> {
+    let v = value.trim();
+    let split = v
+        .find(|c: char| !(c.is_ascii_digit() || c == '.'))
+        .unwrap_or(v.len());
+    let (number, unit) = v.split_at(split);
+    let number: f64 = number.parse().ok()?;
+    let multiplier: f64 = match unit.trim().to_ascii_lowercase().as_str() {
+        "" | "b" => 1.0,
+        "k" | "kb" => 1e3,
+        "m" | "mb" => 1e6,
+        "g" | "gb" => 1e9,
+        "t" | "tb" => 1e12,
+        "ki" | "kib" => 1024.0,
+        "mi" | "mib" => 1024.0 * 1024.0,
+        "gi" | "gib" => 1024.0 * 1024.0 * 1024.0,
+        "ti" | "tib" => 1024.0 * 1024.0 * 1024.0 * 1024.0,
+        _ => return None,
+    };
+    let bytes = number * multiplier;
+    (bytes.is_finite() && bytes >= 0.0 && bytes < u64::MAX as f64).then_some(bytes as u64)
 }
 
 /// Search-results cache configuration — the per-user results-page cache
@@ -4090,6 +4217,8 @@ pub struct AppConfig {
     pub i18n: I18nConfig,
     /// Content-search configuration (embedded full-text index)
     pub content_search: ContentSearchConfig,
+    /// Virus scanning of uploads. See [`AntivirusConfig`].
+    pub antivirus: AntivirusConfig,
     /// Search-results cache configuration (byte-bounded moka cache)
     pub search_cache: SearchCacheConfig,
     /// WASM plugin runtime configuration
@@ -4251,6 +4380,7 @@ impl Default for AppConfig {
             magic_link: MagicLinkConfig::default(),
             i18n: I18nConfig::default(),
             content_search: ContentSearchConfig::default(),
+            antivirus: AntivirusConfig::default(),
             search_cache: SearchCacheConfig::default(),
             plugins: PluginConfig::default(),
             faces: FacesConfig::default(),
@@ -5357,6 +5487,54 @@ impl AppConfig {
             config.content_search.tika_timeout_secs = val;
         }
 
+        // Virus scanning (M3 phase C)
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_SCANNER") {
+            match AntivirusScannerKind::parse(&v) {
+                Some(kind) => config.antivirus.scanner = kind,
+                // Fail loud, not open: an operator who asked for a scanner
+                // and misspelt it must not get a server that scans nothing
+                // while believing it scans everything.
+                None => {
+                    panic!("OXICLOUD_ANTIVIRUS_SCANNER={v:?} is not `none`, `clamav` or `icap`")
+                }
+            }
+        }
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET")
+            && !v.trim().is_empty()
+        {
+            config.antivirus.clamav_socket = v.trim().to_owned();
+        }
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_ICAP_URL")
+            && !v.trim().is_empty()
+        {
+            config.antivirus.icap_url = v.trim().to_owned();
+        }
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_ICAP_SERVICE")
+            && !v.trim().is_empty()
+        {
+            config.antivirus.icap_service = v.trim().trim_matches('/').to_owned();
+        }
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_SCAN_TIMEOUT_SECS").map(|v| v.parse::<u64>())
+            && let Ok(val) = v
+            && val > 0
+        {
+            config.antivirus.scan_timeout_secs = val;
+        }
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE") {
+            match parse_byte_size(&v) {
+                Some(bytes) => config.antivirus.max_scan_size = bytes,
+                None => panic!(
+                    "OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE={v:?} is not a size (e.g. 100MB, 100MiB, 104857600)"
+                ),
+            }
+        }
+        if let Ok(v) = env::var("OXICLOUD_ANTIVIRUS_WORKERS").map(|v| v.parse::<usize>())
+            && let Ok(val) = v
+            && val > 0
+        {
+            config.antivirus.workers = val;
+        }
+
         // Search-results cache (byte-bounded)
         if let Ok(v) = env::var("OXICLOUD_SEARCH_CACHE_MAX_BYTES").map(|v| v.parse::<u64>())
             && let Ok(val) = v
@@ -6178,6 +6356,28 @@ static TEST_ENV_GUARD: std::sync::Mutex<()> = std::sync::Mutex::new(());
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// M3 phase C: the scan size is written the way OpenCloud's
+    /// `ANTIVIRUS_MAX_SCAN_SIZE` is (go-humanize), so a value copied from
+    /// an OpenCloud deployment means the same number of bytes here. The
+    /// default "100MB" is decimal, which also keeps it under a clamd
+    /// `StreamMaxLength 100M` (binary).
+    #[test]
+    fn byte_sizes_parse_like_opencloud() {
+        assert_eq!(parse_byte_size("100MB"), Some(100_000_000));
+        assert_eq!(parse_byte_size("100 mb"), Some(100_000_000));
+        assert_eq!(parse_byte_size("100MiB"), Some(104_857_600));
+        assert_eq!(parse_byte_size("25M"), Some(25_000_000));
+        assert_eq!(parse_byte_size("2GB"), Some(2_000_000_000));
+        assert_eq!(parse_byte_size("1.5KiB"), Some(1536));
+        assert_eq!(parse_byte_size("104857600"), Some(104_857_600));
+        assert_eq!(parse_byte_size("0"), Some(0));
+        assert_eq!(parse_byte_size("ten MB"), None);
+        assert_eq!(parse_byte_size("10 parsecs"), None);
+        assert_eq!(parse_byte_size(""), None);
+        assert_eq!(AntivirusConfig::default().max_scan_size, 100_000_000);
+        assert!(!AntivirusConfig::default().configured());
+    }
 
     /// M2 phase E: the file sync surfaces are the operator's choice in
     /// multi-tenant mode; the ones that still keep an index or a worker

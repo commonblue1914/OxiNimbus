@@ -278,7 +278,9 @@ impl ShareDropService {
         Ok(())
     }
 
-    async fn release(&self, ticket: &DropTicket, size: u64) {
+    /// Give back a [`Self::reserve`]d slot of a file that will not be
+    /// stored after all (the virus scan refused it).
+    pub async fn release(&self, ticket: &DropTicket, size: u64) {
         if let Err(e) = self.drops.release(ticket.share_id, size).await {
             // The link under-reports its remaining room until its owner
             // raises the cap: the safe direction, but worth knowing.

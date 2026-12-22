@@ -893,17 +893,30 @@ impl ResumableUploadService {
         blob: StoredBlob,
         algorithm: &str,
     ) {
-        let id = ticket.record.id;
         self.uploads.discard_blob(&blob.hash).await;
         tracing::info!(
             target: "audit",
             event = "tus.completion_rejected",
             reason = "checksum_mismatch",
             caller_id = %ticket.record.user_id,
-            upload_id = %id,
+            upload_id = %ticket.record.id,
             algorithm = algorithm,
             "👮🏻‍♂️ resumable upload discarded: its content does not match the checksum its creator declared",
         );
+        self.discard_claimed(ticket).await;
+    }
+
+    /// The virus scan refused the assembled content as infected (M3 phase
+    /// C): the content is held in quarantine (the scan took its
+    /// reference), so the upload and its parts are of no further use.
+    /// The refusal itself was audited by the scan.
+    pub async fn reject_completion_quarantined(&self, ticket: &CompletionTicket) {
+        self.discard_claimed(ticket).await;
+    }
+
+    /// Remove a claimed upload and its parts.
+    async fn discard_claimed(&self, ticket: &CompletionTicket) {
+        let id = ticket.record.id;
         match self.repo.delete_claimed(id, ticket.claimed_at).await {
             Ok(true) => {
                 if let Err(e) = self.parts.remove_upload(id).await {

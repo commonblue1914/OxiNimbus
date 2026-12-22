@@ -327,6 +327,34 @@ that tenant's files, and Tika's text is cached per tenant like the
 built-in extractor's. Turning it on queues the tenant's existing files
 once. Details: [Content Extraction and OCR](/architecture/content-extraction).
 
+## Virus scanning (M3 phase C)
+
+Scanning uploads is a server add-on (`OXICLOUD_ANTIVIRUS_SCANNER=clamav`
+or `icap`) with a per-tenant switch on top: `GET`/`PUT
+/api/admin/tenant/antivirus`, any administrator of the tenant, stored in
+`storage.tenant_antivirus_settings` under row-level security. Off for
+every tenant until its administrators turn it on; a single-tenant install
+defaults to on. The gate reads the switch inside the uploading request's
+tenant scope, so one tenant's setting never scans or refuses another's
+uploads.
+
+- The quarantine (`storage.quarantined_uploads`), the allow decisions a
+  release makes and the partly-scanned records
+  (`storage.partly_scanned_content`) are rows of the tenant, under
+  row-level security; `GET /api/admin/tenant/quarantine` lists only the
+  caller's tenant, and another tenant's item id answers 404 to release
+  and delete.
+- A held item's content stays in the tenant's own blob namespace, with
+  its reference counted there. Releasing content allows those bytes in
+  that tenant only: the same bytes uploaded to another tenant that scans
+  are scanned and refused there.
+- The scanner and its workers (`OXICLOUD_ANTIVIRUS_WORKERS`) are shared by
+  the whole server: a scanner outage refuses uploads (503) in every tenant
+  that has scanning on and in none that has it off.
+
+Details: [Virus Scanning of Uploads](/architecture/virus-scanning). Gate
+steps 95–96 cover it against `fake-clamd`.
+
 ## Tenant administration
 
 `/api/platform/tenants` (default tenant, Owner role, admin scope):
@@ -372,4 +400,6 @@ at `/api/admin/tenant/link-policy`.
 | An abandoned chunked upload of one tenant removed, another tenant's current one kept | `tests/multitenant/72_chunk_session_expiry.hurl` + disk checks in `run.sh`; unit test in `nextcloud_chunked_upload_service.rs` |
 | `/webdav/` listing every drive at its root: each tenant's own drives only, the same drive name in two tenants kept apart, app passwords valid after a restart | `tests/multitenant/71_webdav_drive_root.hurl` |
 | Search on two tenants with the same words in names and content: each sees only its own files, names, snippets, counts and suggestions; another tenant's file id is never a hit | `tests/multitenant/80_search.hurl` + index checks in `run.sh`; unit tests in `tantivy_content_index.rs` |
+| OCR: off by default, only the tenant that turned it on sends pictures to Tika, its text found only there; a Tika outage queues the scan again; turning it on later reads the tenant's earlier pictures | `tests/multitenant/90_ocr_switch.hurl` to `94_ocr_backfill.hurl` against `fake-tika` + log checks in `run.sh` |
+| Virus scanning: off by default, one tenant's switch scans and refuses only its own uploads; quarantine rows, references and blob namespace per tenant; another tenant's item 404s; a release allows the bytes in that tenant only; a scanner outage refuses only where scanning is on | `tests/multitenant/95_antivirus.hurl`, `96_antivirus_outage.hurl` against `fake-clamd` + DB, disk, scan-log and audit checks in `run.sh` |
 | Context rules, routing, hostname parsing, allowlist | unit tests in `tenant_context.rs`, `tenant_routed_blob_backend.rs`, `tenant_ports.rs`, `middleware/tenant.rs` |

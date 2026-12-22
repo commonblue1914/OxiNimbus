@@ -17,6 +17,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use utoipa::ToSchema;
 
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
 use crate::application::ports::chunked_upload_ports::ChecksumAlg;
 use crate::application::ports::chunked_upload_ports::ChunkedUploadPort;
 use crate::application::ports::chunked_upload_ports::DEFAULT_CHUNK_SIZE;
@@ -27,7 +28,7 @@ use crate::common::di::AppState;
 use crate::domain::services::authorization::{Permission, Subject};
 use crate::interfaces::errors::AppError;
 use crate::interfaces::middleware::auth::AuthUser;
-use crate::interfaces::upload_ingest::{self, stream_body_to_path};
+use crate::interfaces::upload_ingest::{self, UploadOrigin, stream_body_to_path};
 
 /// Request body for creating an upload session
 #[derive(Debug, Deserialize, ToSchema)]
@@ -485,13 +486,33 @@ impl ChunkedUploadHandler {
             }
         };
 
-        let size = ingested.size;
+        // ── Virus scan (M3 phase C) ─────────────────────────────────
+        // A refusal keeps the session: an unscannable upload can be
+        // completed again, and an infected one expires with its session.
+        let target = UploadTarget::Folder(
+            parts
+                .folder_id
+                .as_deref()
+                .and_then(|f| uuid::Uuid::parse_str(f).ok()),
+        );
+        let admitted = match upload_ingest::admit(
+            &state.core.upload_scan,
+            ingested,
+            UploadOrigin::user(UploadDoor::RestChunked, auth_user.id, target),
+        )
+        .await
+        {
+            Ok(admitted) => admitted,
+            Err(e) => return e.into_response(),
+        };
+
+        let size = admitted.size;
         match upload_service
             .upload_file_streaming_with_perms(
                 parts.filename.clone(),
                 parts.folder_id.clone(),
-                ingested.content_type.clone(),
-                ingested.stored(),
+                admitted.content_type.clone(),
+                admitted.stored(),
                 auth_user.id,
                 source_modified_at,
             )
@@ -787,8 +808,10 @@ pub async fn get_upload_status(
     responses(
         (status = 201, description = "File assembled and created", body = CompleteUploadResponse),
         (status = 400, description = "Unknown `checksumalg` or final-checksum mismatch", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Upload session not found", body = crate::interfaces::errors::ApiErrorBody),
         (status = 500, description = "Assembly, hashing, or file creation failed", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "uploads",
 )]

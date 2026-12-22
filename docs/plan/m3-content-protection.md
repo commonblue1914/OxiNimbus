@@ -1,7 +1,8 @@
 # Multi-tenant fork — M3 plan (content protection and OCR)
 
-Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phase A in progress on
-branch `claude/project-thread-3kyeia`, uncommitted.
+Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A and B merged;
+phase C built on `main` 0b7cc95 (branch `claude/project-thread-3kyeia`),
+not yet merged.
 Inputs: [`multi-tenant-m2.md`](multi-tenant-m2.md),
 [`../architecture/multi-tenancy.md`](../architecture/multi-tenancy.md),
 project handoff § M3.
@@ -58,9 +59,9 @@ Sources: docs.opencloud.eu service pages for `search`, `antivirus`,
 | Steps after upload | `POSTPROCESSING_STEPS=[]` (none) | none | none unless the organization enables a policy |
 | Step retry | 5 s base, doubling, 14 retries, then abort (file kept, not reachable) | – | same |
 | Virus scanner | `clamav` or `icap`; scan timeout 5 min; 10 workers | – | clamd and ICAP adapters, same defaults |
-| Max scan size | 100 MB, mode `partial` (only the first 100 MB scanned) | – | to decide in phase C (fail-closed DLP vs partial scan) |
-| Infected file | `delete` | – | to decide in phase C (delete vs quarantine) |
-| Scanner unreachable | abort: file kept, not published | – | same (fail closed) |
+| Max scan size | 100 MB, mode `partial` (only the first 100 MB scanned) | – | same: first 100 MB scanned, file marked partly scanned (decided 2026-12-18) |
+| Infected file | `delete` | – | **quarantine** for administrators to release or delete (decided 2026-12-18) |
+| Scanner unreachable | abort: file kept, not published | – | upload refused (503 + `Retry-After`), nothing stored: fail closed, decided 2026-12-21 with scanning during the upload |
 | Policy engine | OPA / Rego; a missing rule denies | – | native rules in Rust, no OPA |
 | Secure-view share role | exists; not in `GRAPH_AVAILABLE_ROLES` by default | – | off until an administrator enables it |
 
@@ -196,17 +197,100 @@ exists.
 
 ### C — Scan before publish
 
-- Only for organizations that enabled a policy. New bytes from every door
-  (REST, tus, WebDAV, Nextcloud, drops, version restore, later WOPI) are
-  held as `processing` until the required steps pass. An overwrite keeps
-  serving the previous clean content until the new one passes.
-- States `processing`, `clean`, `quarantined`, `failed`, visible in the API.
-- Scanner adapters: ICAP (RFC 3507; covers ClamAV through c-icap and
-  commercial DLP gateways) and clamd.
-- Retry and backoff as OpenCloud; scanner down = files stay held.
-- Quarantine: organization administrators can release or delete, audited.
-- Evidence: allow, deny, outage, retry, oversize, encrypted or unreadable
-  input, and every write door held.
+Planned as OpenCloud does it: new bytes held as `processing` after the
+upload, published once the scan passes. Built instead as **scanning during
+the upload**, as Nextcloud's `files_antivirus` does (decided by Coleman,
+2026-12-21): the scan runs between "bytes stored in the chunk store" and
+"bytes become a file's content", and the request waits for it.
+
+Why not a `processing` state:
+
+- An async state breaks sync clients either way. Serving the old content
+  under the new metadata corrupts their view; a new file missing from
+  `PROPFIND` after a `201` makes the Nextcloud client delete its local
+  copy.
+- With only clean content ever reaching `storage.files`, no read door
+  (download, ranges, WebDAV and Nextcloud `GET`, links, ZIP, WOPI,
+  thumbnails, previews, search, metadata jobs) needs a new check. A held
+  state would have needed a gate on every one of them.
+- Nextcloud users (the customer target) already know the answer an
+  infected upload gets there: `403`.
+
+The cost: an upload waits for its scan (bounded by the 5 min timeout), and
+a scanner outage refuses uploads instead of queueing them. The client
+still has its file and retries on `503`.
+
+Decisions (Coleman, cards):
+
+- 2026-12-18: an infected upload is **quarantined** for the organization's
+  administrators to release or delete, audited (OpenCloud deletes it).
+- 2026-12-18: a file over the scan size has its first 100 MB scanned and
+  is then published, recorded as partly scanned (OpenCloud `partial`).
+- 2026-12-21: scan during the upload; infected = `403` and held; scanner
+  down or timeout = `503` + `Retry-After`, nothing stored.
+
+**Result (built 2026-12-21 on main 0b7cc95, not yet merged).** Design:
+`docs/architecture/virus-scanning.md`.
+
+- Settings: `OXICLOUD_ANTIVIRUS_SCANNER=none|clamav|icap` (default
+  `none`), `_CLAMAV_SOCKET`, `_ICAP_URL`, `_ICAP_SERVICE`,
+  `_SCAN_TIMEOUT_SECS`, `_MAX_SCAN_SIZE`, `_WORKERS`, all with OpenCloud's
+  defaults; in `example.env`, the config-file table and the example TOML.
+- Per-organization switch `GET`/`PUT /api/admin/tenant/antivirus`, the
+  same `TenantSwitchService` as OCR (the OCR switch port was generalised,
+  not copied). Off by default in multi-tenant mode, on by default on a
+  single-tenant install.
+- Twelve doors call the gate: REST upload, replace and chunked; tus;
+  WebDAV `PUT`/`PATCH`; Nextcloud `PUT`/`PATCH` and chunked `MOVE`;
+  upload-only drops; WOPI PutFile; delta commit; the collaborative
+  editor's save; external mounts (staged in the chunk store, scanned,
+  then copied).
+- Quarantine: table `storage.quarantined_uploads` (held, releasing,
+  released, deleted), a registered blob reference source so the garbage
+  collector keeps held content; admin list, release (delivers as the
+  original user to the original folder or file, renamed on a clash, and
+  allows those bytes in the organization), delete. Partly scanned files:
+  `storage.partly_scanned_content` and an admin list. Migration
+  `20261221000000_upload_virus_scan.sql`.
+- Errors: `ContentQuarantined` (403) and `ScannerUnavailable` (503,
+  `Retry-After: 30`) in every door's API docs.
+- No new crate: clamd `INSTREAM` and ICAP `RESPMOD` clients are in-tree.
+  Compose `antivirus` profile with `clamav/clamav:1.5` and
+  `StreamMaxLength 100M`; ClamAV is GPL-2.0 and runs as its own service.
+- Checks: `cargo fmt`, `clippy -D warnings` clean; frontend
+  `npm run check` and Vitest 1,209; unit 1,847; integration 2,019
+  (including the Docker-backed tests); Hurl API 180 files / 4,639
+  requests, with section 9 against `fake-clamd`: all twelve doors refused
+  and held, repeats counted, release to folder, file, drop inbox and
+  mount, a release whose folder is gone kept held (409), delete, the
+  partial scan (only the first bytes sent), the switch off, the outage on
+  REST, WebDAV and tus and the tus upload completing once the scanner is
+  back; multi-tenant gate passes (23 files, 560 requests) with steps
+  95–96: per-tenant switch, quarantine rows, references and blob
+  namespace, cross-tenant 404, outage only where scanning is on.
+  `tests/antivirus/real-clamav.sh` passes against `clamav/clamav:1.5`
+  (ClamAV 1.5.5): EICAR refused on REST and WebDAV and named
+  `Eicar-Test-Signature`, a 120 MB file stored after its first
+  100,000,000 bytes passed, whole-file scanning past `StreamMaxLength`
+  refused with 503. The gate's OCR search steps (91, 93, 94) now wait
+  1.5 s for the index searcher to reload: step 91 failed once in three
+  runs without it.
+
+Follow-ups (not built):
+
+- The collaborative editor retries a refused save on every flush, so one
+  document can leave several held items (one per distinct content).
+  No API test drives the collab door; its gate is covered by review only.
+- A release into a folder that went to the trash lands there (the
+  shared insert does not look at the trash flag).
+- Pre-existing, seen while wiring the doors: the REST chunked completion's
+  `mtime` refusal after ingest and some WOPI error paths do not give the
+  ingested reference back, so that content's count stays one too high and
+  it is never collected (wasted space, no bytes lost).
+- The ICAP client is tested against an in-process server only, not a real
+  c-icap.
+- Content stored while an organization had scanning off is not scanned
+  when it turns scanning on (no backfill); a re-scan job fits with D's.
 
 ### D — DLP rules and sensitivity labels
 
@@ -245,9 +329,9 @@ exists.
 
 ## Open choices (asked when the phase starts)
 
-- C: an infected upload is deleted (OpenCloud default) or quarantined.
-- C: a file over the scan size limit is scanned in part (OpenCloud) or held
-  for review (fail closed).
+- C (decided 2026-12-18): an infected upload is quarantined, not deleted.
+- C (decided 2026-12-18): a file over the scan size limit is scanned in
+  part (OpenCloud).
 - F: which PDF page renderer.
 
 ## Working rules

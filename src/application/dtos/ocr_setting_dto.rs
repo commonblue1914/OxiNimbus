@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
-use crate::application::services::ocr_setting_service::OcrSettingView;
+use crate::application::services::tenant_switch_service::TenantSwitchView;
 
 /// Whether this organization's files go to the server's OCR extractor.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
@@ -16,8 +16,8 @@ pub struct OcrSettingDto {
     pub available: bool,
 }
 
-impl From<OcrSettingView> for OcrSettingDto {
-    fn from(v: OcrSettingView) -> Self {
+impl From<TenantSwitchView> for OcrSettingDto {
+    fn from(v: TenantSwitchView) -> Self {
         Self {
             enabled: v.enabled,
             available: v.available,

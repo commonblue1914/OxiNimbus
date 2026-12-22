@@ -3,7 +3,7 @@
 //! * `GET /api/admin/tenant/ocr` — the switch, and whether the server has OCR.
 //! * `PUT /api/admin/tenant/ocr` — turn it on or off.
 //!
-//! Thin: authenticate, parse, call `OcrSettingService`, which owns the
+//! Thin: authenticate, parse, call `TenantSwitchService`, which owns the
 //! admin check. The `/api/admin` nest declares the role and scope
 //! (`routes.rs`); the service is authoritative. Admitted on every
 //! tenant's hostnames (`middleware::tenant`): the switch is the tenant's
@@ -14,7 +14,7 @@ use std::sync::Arc;
 use axum::{Json, extract::State};
 
 use crate::application::dtos::ocr_setting_dto::{OcrSettingDto, SetOcrSettingDto};
-use crate::application::services::ocr_setting_service::OcrSettingService;
+use crate::application::services::tenant_switch_service::{TenantSwitchKind, TenantSwitchService};
 use crate::common::di::AppState;
 use crate::infrastructure::repositories::pg::ocr_setting_pg_repository::OcrSettingPgRepository;
 use crate::interfaces::api::policy_router::{GatedRouter, get, put};
@@ -30,14 +30,15 @@ pub fn admin_routes() -> GatedRouter<Arc<AppState>> {
 
 /// Built per request, as the tenant storage endpoint does: an admin
 /// toggle is rare, and the content-index worker keeps its own cached
-/// instance (stale for at most `ocr_setting_service::CACHE_TTL`).
-fn service(state: &AppState) -> Result<OcrSettingService, AppError> {
+/// instance (stale for at most `tenant_switch_service::CACHE_TTL`).
+fn service(state: &AppState) -> Result<TenantSwitchService, AppError> {
     let pool = state
         .db_pool
         .as_ref()
         .ok_or_else(|| AppError::internal_error("Database not available"))?;
     let config = &state.core.config;
-    Ok(OcrSettingService::new(
+    Ok(TenantSwitchService::new(
+        TenantSwitchKind::Ocr,
         Arc::new(OcrSettingPgRepository::new(pool.clone())),
         config
             .content_search

@@ -42,7 +42,7 @@ and scope); a change is logged as the audit event
 
 The switch is stored in `storage.tenant_ocr_settings` (one row per tenant,
 row-level security; no row means the mode's default). The worker reads it
-through `OcrSettingService::effective`, inside the tenant's scope, with a
+through `TenantSwitchService::effective`, inside the tenant's scope, with a
 15 s cache: turning it off stops new sends in every process within 15 s.
 
 ## Which files go to Tika

@@ -13,9 +13,13 @@ HTTP 200
 [Captures]
 b_token: jsonpath "$.access_token"
 
+# The delay covers the searcher's reload after the commit (see
+# 91_ocr_found.hurl).
 GET {{base_url}}/api/search?query=shared%20scan
 Host: {{b_host}}
 Authorization: Bearer {{b_token}}
+[Options]
+delay: 1500ms
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1

@@ -1113,6 +1113,13 @@ mod tests {
                  AND NOT EXISTS (
                      SELECT 1 FROM storage.chunk_manifests cnt_m
                       WHERE cnt_m.file_hash = cnt_v.blob_hash
+                 ))
+ + (SELECT COUNT(*) FROM storage.quarantined_uploads cnt_q
+               WHERE cnt_q.blob_hash = b.hash
+                 AND cnt_q.state IN ('held', 'releasing')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM storage.chunk_manifests cnt_m
+                      WHERE cnt_m.file_hash = cnt_q.blob_hash
                  )))::bigint AS actual_ref_count
    FROM storage.blobs b
   WHERE ($1::text IS NULL OR b.hash > $1)
@@ -1159,6 +1166,13 @@ mod tests {
                  AND NOT EXISTS (
                      SELECT 1 FROM storage.chunk_manifests cnt_m
                       WHERE cnt_m.file_hash = cnt_v.blob_hash
+                 ))
+ + (SELECT COUNT(*) FROM storage.quarantined_uploads cnt_q
+               WHERE cnt_q.blob_hash = b.hash
+                 AND cnt_q.state IN ('held', 'releasing')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM storage.chunk_manifests cnt_m
+                      WHERE cnt_m.file_hash = cnt_q.blob_hash
                  )))::bigint
           WHERE b.hash = $1
             AND b.ref_count <> ((SELECT COUNT(*) FROM storage.files cnt_f
@@ -1174,6 +1188,13 @@ mod tests {
                  AND NOT EXISTS (
                      SELECT 1 FROM storage.chunk_manifests cnt_m
                       WHERE cnt_m.file_hash = cnt_v.blob_hash
+                 ))
+ + (SELECT COUNT(*) FROM storage.quarantined_uploads cnt_q
+               WHERE cnt_q.blob_hash = b.hash
+                 AND cnt_q.state IN ('held', 'releasing')
+                 AND NOT EXISTS (
+                     SELECT 1 FROM storage.chunk_manifests cnt_m
+                      WHERE cnt_m.file_hash = cnt_q.blob_hash
                  )))::bigint"#;
         assert_eq!(sql, expected, "chunk repair statement changed:\n{sql}");
     }

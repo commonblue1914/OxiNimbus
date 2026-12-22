@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use super::{Completed, ResumableUploadService};
 use crate::application::ports::blob_storage_ports::BlobStorageBackend;
+use crate::application::ports::file_ports::StoredBlob;
 use crate::application::ports::resumable_upload_ports::{
     NewUpload, ResumableError, ResumableLimits, SaveKind, StalePolicy, UploadRecord, UploadState,
     UploadTarget,
@@ -43,6 +44,18 @@ use crate::infrastructure::services::resumable_uploads_expiry_service::{
 };
 use crate::integration_test_support::{ensure_clean_test_db, test_db_url};
 use crate::interfaces::upload_ingest;
+
+/// The ingest's reference handed straight to the service. These tests sit
+/// below the upload gate (the virus scan runs in the tus door, before
+/// `finish_completion`), so no scanner is wired here. A door cannot do
+/// this: `IngestedBlob` deliberately has no way to commit (`upload_ingest.rs`).
+fn unscanned(ingested: &upload_ingest::IngestedBlob) -> StoredBlob {
+    StoredBlob {
+        hash: ingested.hash.clone(),
+        size: ingested.size,
+        is_new_blob: ingested.is_new_blob,
+    }
+}
 
 const GIB: u64 = 1024 * 1024 * 1024;
 
@@ -278,7 +291,7 @@ impl Fx {
         .map_err(|e| panic!("ingest failed: {e:?}"))
         .unwrap();
         self.svc
-            .finish_completion(ticket, ingested.stored(), "tester")
+            .finish_completion(ticket, unscanned(&ingested), "tester")
             .await
             .map(Some)
     }
@@ -943,7 +956,7 @@ async fn a_long_completion_keeps_its_claim_and_is_not_taken_over() {
         .unwrap();
         let done = fx
             .svc
-            .finish_completion(ticket, ingested.stored(), "tester")
+            .finish_completion(ticket, unscanned(&ingested), "tester")
             .await
             .unwrap();
         assert_eq!(done.kind, SaveKind::Created);
@@ -1286,7 +1299,7 @@ async fn an_upload_that_fails_its_declared_checksum_is_discarded_whole() {
         .map_err(|e| panic!("ingest failed: {e:?}"))
         .unwrap();
         fx.svc
-            .reject_completion_checksum(&ticket, ingested.stored(), "sha1")
+            .reject_completion_checksum(&ticket, ingested.reference_to_discard(), "sha1")
             .await;
 
         assert!(fx.repo.find(id).await.unwrap().is_none());
