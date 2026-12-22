@@ -69,11 +69,13 @@ Plans and results of this work: [M2 file platform](docs/plan/multi-tenant-m2.md)
 
 ## Quick Start
 
-OxiNimbus doesn't publish Docker images or release binaries yet, so build it from this repository. The guides under [`docs/`](docs/) are inherited from OxiCloud: their Docker image and binary download steps install upstream OxiCloud, which doesn't include the changes above.
+OxiNimbus doesn't publish container images or release binaries yet, so build it from this repository. The guides under [`docs/`](docs/) are inherited from OxiCloud: their Docker image and binary download steps install upstream OxiCloud, which doesn't include the changes above.
 
-### Docker Compose
+OxiNimbus is built and tested with Podman first and Docker second. Both build the same OCI image from the same files, so pick whichever you have. The first start compiles the server from source: about an hour on 4 cores, and the compiler needs about 8 GB of memory. On Windows and macOS, give the Podman machine (or Docker Desktop) that much: `podman machine stop`, `podman machine set --memory 8192`, `podman machine start`. If the build stops with `rustc-LLVM ERROR: out of memory` while memory is free, the kernel's limit on memory maps is too low: run `sudo sysctl -w vm.max_map_count=1048576` (inside the Podman machine: `podman machine ssh sudo sysctl -w vm.max_map_count=1048576`) and build again ([why](docs/architecture/containers.md#build-memory)).
 
-Requires Docker with Compose v2. The first start compiles the server from source, which takes a while.
+### Podman (recommended)
+
+Requires Podman 4.9 or later and a Compose provider for `podman compose`: Podman Desktop on Windows and macOS sets one up, and on Linux install `podman-compose` (or `docker-compose`).
 
 ```bash
 git clone https://github.com/commonblue1914/OxiNimbus.git oxinimbus
@@ -82,10 +84,16 @@ cp example.env .env
 
 # If users will reach OxiNimbus through a domain or reverse proxy,
 # set OXICLOUD_BASE_URL in .env before the first login.
-docker compose up -d
+podman compose up -d
 ```
 
-Open `http://localhost:8086`.
+Open `http://localhost:8086`. After pulling new code, rebuild with `podman compose up -d --build`.
+
+**On a Linux server**, run it under systemd with [Quadlet](deploy/podman/README.md) instead: rootless, restarted if it fails, started at boot, with the database password kept in a Podman secret.
+
+### Docker
+
+Requires Docker with Compose v2. Same steps, with `docker compose up -d` in place of `podman compose up -d`.
 
 ### Run from source
 
@@ -96,7 +104,7 @@ git clone https://github.com/commonblue1914/OxiNimbus.git oxinimbus
 cd oxinimbus
 cp example.env .env
 
-# If PostgreSQL runs on your host instead of Docker, update both
+# If PostgreSQL runs on your host instead of in a container, update both
 # OXICLOUD_DB_CONNECTION_STRING and DATABASE_URL to use localhost:5432.
 cargo run
 ```
@@ -110,7 +118,7 @@ Add-ons run as their own services next to OxiNimbus; nothing of them is linked i
 1. **The server operator** starts the service and points OxiNimbus at it in `.env`.
 2. **Each organization's administrators** turn it on for their organization (through the admin API for now). On a single-organization install it is on as soon as the operator enables it; in multi-tenant mode each organization starts with it off.
 
-Both services read file contents in plaintext, so the Compose file keeps them on the internal network with no published port.
+Both services read file contents in plaintext, so the Compose file and the Quadlet units keep them on the internal network with no published port. The commands below use `podman compose`; with Docker, use `docker compose`. With Quadlet, copy the add-on's unit instead of using a profile ([steps](deploy/podman/README.md#add-ons)).
 
 ### OCR
 
@@ -121,7 +129,7 @@ Content search always reads plain text, code, PDFs with a text layer, Word, Exce
 OXICLOUD_CONTENT_EXTRACTOR=tika
 OXICLOUD_TIKA_URL=http://tika:9998
 
-docker compose --profile ocr up -d
+podman compose --profile ocr up -d
 ```
 
 Details: [content extraction and OCR](docs/architecture/content-extraction.md).
@@ -139,7 +147,7 @@ Every way in (web uploads, WebDAV, the Nextcloud client, resumable uploads, offi
 OXICLOUD_ANTIVIRUS_SCANNER=clamav
 OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET=tcp://clamav:3310
 
-docker compose --profile antivirus up -d
+podman compose --profile antivirus up -d
 ```
 
 The profile starts ClamAV (GPL-2.0, as a separate service) and keeps its signatures up to date; it needs about 1.5 GB of memory and a few minutes to load them on first start. For an existing ICAP server, set `OXICLOUD_ANTIVIRUS_SCANNER=icap` and `OXICLOUD_ANTIVIRUS_ICAP_URL` instead. Details: [virus scanning](docs/architecture/virus-scanning.md).
@@ -154,7 +162,7 @@ The profile starts ClamAV (GPL-2.0, as a separate service) and keeps its signatu
 | Sync and clients | WebDAV, CalDAV, CardDAV, Nextcloud desktop client, native OS clients, Thunderbird, DAVx5                               |
 | Security         | JWT auth, Argon2id, OIDC/SSO, shared links, quotas, admin/user roles, audit log, optional virus scanning               |
 | Integrations     | REST API and WOPI for Collabora or OnlyOffice                                                                          |
-| Operations       | Docker Compose, env-driven config, PostgreSQL backend                                                                  |
+| Operations       | OCI image for Podman (Compose or rootless Quadlet) and Docker Compose, env-driven config, PostgreSQL backend            |
 | Project tooling  | Architecture docs, Helm chart, Nix module                                                                              |
 
 ## Supported Clients
@@ -229,10 +237,10 @@ OxiNimbus follows OxiCloud's clean, hexagonal architecture so protocol handlers,
 - Frontend: SvelteKit (Svelte 5) + TypeScript
 - Database: PostgreSQL
 - Configuration: environment variables
-- Default deployment: Docker Compose
+- Default deployment: an OCI image run with Podman (Compose, or [Quadlet](deploy/podman/README.md) on a Linux server); Docker Compose works with the same files
 - Additional packaging: [Helm chart](charts/oxicloud) and [Nix module](tools/nix/module.nix)
 
-Architecture docs: [internal architecture](docs/architecture/index.md) · [multi-tenancy](docs/architecture/multi-tenancy.md) · [content extraction and OCR](docs/architecture/content-extraction.md) · [virus scanning](docs/architecture/virus-scanning.md) · [caching architecture](docs/architecture/caching.md) · [database transactions](docs/architecture/database-transactions.md) · [storage safety](docs/architecture/file-system-safety.md)
+Architecture docs: [internal architecture](docs/architecture/index.md) · [multi-tenancy](docs/architecture/multi-tenancy.md) · [content extraction and OCR](docs/architecture/content-extraction.md) · [virus scanning](docs/architecture/virus-scanning.md) · [containers](docs/architecture/containers.md) · [caching architecture](docs/architecture/caching.md) · [database transactions](docs/architecture/database-transactions.md) · [storage safety](docs/architecture/file-system-safety.md)
 
 ## Configuration and Integrations
 

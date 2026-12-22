@@ -1,0 +1,33 @@
+# OxiNimbus on Podman: PostgreSQL. Quadlet unit; see README.md.
+#
+# The password comes from the Podman secret `oxinimbus-db-password`, never
+# from a file on disk: create it before the first start (README.md, step 2).
+# PostgreSQL reads POSTGRES_* only when it initialises an empty volume, so
+# changing them later does not change the existing database.
+#
+# No PublishPort: only the OxiNimbus server reaches the database, over the
+# oxinimbus network. Keep the image tag in step with docker-compose.yml.
+
+[Unit]
+Description=OxiNimbus PostgreSQL
+
+[Container]
+ContainerName=oxinimbus-postgres
+Image=docker.io/library/postgres:18.2-alpine3.23
+Network=oxinimbus.network:alias=postgres
+Volume=oxinimbus-db.volume:/var/lib/postgresql
+Environment=POSTGRES_USER=postgres POSTGRES_DB=oxicloud
+Secret=oxinimbus-db-password,type=env,target=POSTGRES_PASSWORD
+HealthCmd=pg_isready -U postgres -d oxicloud
+HealthInterval=10s
+HealthTimeout=5s
+HealthRetries=5
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+# The first start pulls the image.
+TimeoutStartSec=300
+
+[Install]
+WantedBy=default.target

@@ -1,4 +1,18 @@
 # syntax=docker/dockerfile:1.7
+# OxiNimbus image: built with Podman first, Docker second.
+#
+#   podman build -t localhost/oxinimbus:local .    # OCI image (Podman's default)
+#   docker build -t localhost/oxinimbus:local .    # same image through BuildKit
+#
+# Both read this file under its Docker name (Podman looks for Containerfile,
+# then Dockerfile), and both honour .dockerignore. Keep it to instructions the
+# OCI image format carries, so a Podman build and a Docker build produce the
+# same image: no HEALTHCHECK, SHELL or ONBUILD (Podman drops them from OCI
+# images with a warning), and every image name fully qualified (Podman
+# refuses an ambiguous short name when it can't prompt). The health check
+# lives in the run definitions instead. docs/architecture/containers.md has
+# the reasons.
+#
 # Selects which builder stage assembles the runtime image. Defaults reproduce
 # the CI/release path exactly (the `builder` stage; binaries under
 # target/release). The e2e image build overrides these to
@@ -9,7 +23,7 @@ ARG BUILDER=builder
 ARG BIN_DIR=/app/target/release
 
 # ─── Stage 1: Shared build base (avoids duplicate apk install) ────────────────
-FROM rust:1.96-alpine3.24 AS base
+FROM docker.io/library/rust:1.96-alpine3.24 AS base
 # sqlx's postgres driver speaks the wire protocol in pure Rust (no pq-sys in
 # Cargo.lock) and TLS goes through rustls, so libpq headers are never needed at
 # build time. perl/make/gcc/musl-dev remain for the C builds of aws-lc-sys.
@@ -19,7 +33,7 @@ RUN apk --no-cache upgrade && \
 # ─── Stage 1b: Build the SvelteKit frontend (Vite) ───────────────────────────
 # Produces the SPA in /static-dist. `npm ci` is cached unless the lockfile
 # changes; the Rust build no longer bundles assets (see build.rs).
-FROM node:26.3.1-alpine3.24 AS frontend
+FROM docker.io/library/node:26.3.1-alpine3.24 AS frontend
 WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 # Cache mount for npm's package store: when the lockfile changes (busting the
@@ -29,8 +43,10 @@ RUN --mount=type=cache,target=/root/.npm npm ci
 COPY frontend/ ./
 COPY resources/themes/ /resources/themes/
 # VITE_E2E=1 keeps the test-only `data-testid` attributes in the build (set by
-# the e2e image build); unset for release images, which strip them entirely.
-ARG VITE_E2E
+# the e2e image build); empty for release images, which strip them entirely.
+# The empty default keeps `podman build` from warning about an unset ARG;
+# the build only checks for "1", so empty and unset behave the same.
+ARG VITE_E2E=""
 ENV VITE_E2E=${VITE_E2E}
 RUN npm run build
 
@@ -159,7 +175,7 @@ RUN mkdir -p /app/release && \
     cp "${BIN_DIR}/oxicloud" /app/release/
 
 # ─── Stage 4: Minimal runtime image ──────────────────────────────────────────
-FROM alpine:3.24.0
+FROM docker.io/library/alpine:3.24.0
 
 # Version arg — re-declared here because ARGs are scoped per-stage.
 # The runtime stage is a fresh alpine base and doesn't inherit the
@@ -197,11 +213,11 @@ RUN apk --no-cache upgrade && \
 # Single `oxicloud` binary — since v0.9.0 the operator toolbox lives
 # under `oxicloud <subcommand>` rather than as standalone helper bins:
 #
-#   docker run --rm <image> oxicloud opaque setup           # print OPAQUE ServerSetup
-#   docker exec <container> oxicloud migrate nfc-filenames --dry-run
+#   podman run --rm <image> oxicloud opaque setup           # print OPAQUE ServerSetup
+#   podman exec <container> oxicloud migrate nfc-filenames --dry-run
 #     # NFC-normalize storage.files.name (pre-June-2026 dbs; safe on new installs)
 #
-# Bare `oxicloud` (Docker CMD default) still starts the server — backwards
+# Bare `oxicloud` (the image CMD) still starts the server — backwards
 # compat preserved. See docs/plan/bundled-binary.md § 1b.
 COPY --from=app --chmod=755 /app/release/oxicloud /usr/local/bin/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
@@ -229,10 +245,12 @@ WORKDIR /app
 # Expose application port
 EXPOSE 8086
 
-# Liveness probe — verifies the HTTP server is up (no DB check, fast).
-# Docker / Compose / Swarm will mark the container unhealthy after 3 failures.
-HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-    CMD wget -qO- http://localhost:8086/health || exit 1
+# No HEALTHCHECK here: it is not part of the OCI image format, so Podman
+# drops it (with a warning) and only Docker-built images would carry it. The
+# run definitions declare it instead, the same way for both engines:
+# docker-compose.yml and deploy/podman/oxinimbus.container probe /ready.
+# For a bare `podman run` / `docker run`, pass
+#   --health-cmd 'wget -qO- http://127.0.0.1:8086/ready || exit 1'
 
 # Entrypoint fixes volume permissions then drops to oxicloud user.
 # The container starts as root so it can chown mounted volumes,
