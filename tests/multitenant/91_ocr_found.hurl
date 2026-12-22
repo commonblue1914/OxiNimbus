@@ -23,10 +23,16 @@ HTTP 200
 [Captures]
 b_token: jsonpath "$.access_token"
 
-# A's own scan.
+# A's own scan. The worker commits the index before it empties the
+# queue run.sh waited on, but the searcher picks a commit up a moment
+# later (Tantivy `ReloadPolicy::OnCommitWithDelay`), and an empty answer
+# would be cached for this user and query: the delay covers the reload.
+# Without it the gate failed once in three runs (2026-12-21).
 GET {{base_url}}/api/search?query=ocrquokka
 Host: {{a_host}}
 Authorization: Bearer {{a_token}}
+[Options]
+delay: 1500ms
 HTTP 200
 [Asserts]
 jsonpath "$.items" count == 1

@@ -1,0 +1,3 @@
+OxiNimbus virus-scan test file. It carries the fake-clamd test marker
+OXI-AV-TEST-INFECTED
+and nothing harmful: it is plain synthetic text.

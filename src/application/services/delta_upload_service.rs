@@ -34,11 +34,13 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::application::dtos::file_dto::FileDto;
+use crate::application::ports::antivirus_ports::{ScanContext, UploadDoor, UploadTarget};
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::file_ports::{FileUploadUseCase, StoredBlob};
 use crate::application::ports::storage_ports::{FileReadPort, StorageUsagePort};
 use crate::application::services::file_upload_service::FileUploadService;
 use crate::application::services::storage_usage_service::StorageUsageService;
+use crate::application::services::upload_scan_service::UploadScanService;
 use crate::common::errors::DomainError;
 use crate::common::mime_detect::{MAGIC_BYTES_LEN, refine_content_type};
 use crate::domain::services::authorization::{Permission, Resource, Subject};
@@ -181,6 +183,9 @@ pub struct DeltaUploadService {
     file_read: Arc<FileBlobReadRepository>,
     quota: Arc<StorageUsageService>,
     authz: Arc<PgAclEngine>,
+    /// Virus-scan gate: new content is scanned after its manifest is
+    /// attached and before any file row points at it.
+    upload_scan: Arc<UploadScanService>,
     /// Whole-file ceiling — same `max_upload_size` that bounds byte uploads.
     max_total_size: u64,
     /// Per-request ceiling for batched chunk downloads — same budget as
@@ -196,6 +201,7 @@ impl DeltaUploadService {
         file_read: Arc<FileBlobReadRepository>,
         quota: Arc<StorageUsageService>,
         authz: Arc<PgAclEngine>,
+        upload_scan: Arc<UploadScanService>,
         max_total_size: u64,
         max_download_batch: u64,
     ) -> Self {
@@ -205,6 +211,7 @@ impl DeltaUploadService {
             file_read,
             quota,
             authz,
+            upload_scan,
             max_total_size,
             max_download_batch,
         }
@@ -406,6 +413,10 @@ impl DeltaUploadService {
         // Mirrors the instant-upload endpoint: a reference bump, no chunk
         // work at all. Ownership is required — an existing-but-foreign
         // manifest must be earned through the pin + verify path below.
+        // No virus scan here: the bytes already sit in a drive the caller
+        // can write to, so they passed the gate when they arrived (or were
+        // stored before scanning was turned on). Quarantined content is
+        // referenced by no file row, so it can never take this path.
         if self
             .dedup
             .user_owns_blob_reference(&request.file_hash, &caller_id.to_string())
@@ -533,6 +544,34 @@ impl DeltaUploadService {
             size: attached.size(),
             is_new_blob: !attached.was_deduplicated(),
         };
+
+        // ── Virus scan before any file row points at the content ──
+        // The gate owns the reference `attach_manifest` just took when it
+        // refuses: it moves it into quarantine or releases it, so no
+        // release here on error.
+        let target = match &mode {
+            CommitMode::Create { folder_id, .. } => {
+                UploadTarget::Folder(Uuid::parse_str(folder_id).ok())
+            }
+            CommitMode::Update { file_id } => match Uuid::parse_str(file_id) {
+                Ok(id) => UploadTarget::File(id),
+                Err(_) => UploadTarget::Elsewhere,
+            },
+        };
+        self.upload_scan
+            .admit(
+                &blob,
+                &ScanContext {
+                    door: UploadDoor::Delta,
+                    uploader: Some(caller_id),
+                    deliver_as: Some(caller_id),
+                    file_name: display_name.clone(),
+                    content_type: content_type.clone(),
+                    target,
+                },
+            )
+            .await?;
+
         let file = self
             .register_row(
                 caller_id,

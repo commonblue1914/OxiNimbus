@@ -212,10 +212,12 @@ pub async fn delta_upload_chunks(
         (status = 201, description = "File created from the committed chunk sequence", body = crate::application::dtos::file_dto::FileDto),
         (status = 200, description = "Existing file's content replaced", body = crate::application::dtos::file_dto::FileDto),
         (status = 400, description = "Malformed request, or the declared file_hash does not match the chunk sequence", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Target folder/file not found or not accessible", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "Chunks not claimable — upload them and retry", body = DeltaStillMissingResponse),
         (status = 412, description = "Concurrent modification: expected_hash no longer matches", body = crate::interfaces::errors::ApiErrorBody),
         (status = 429, description = "Rate limited", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "delta-upload"

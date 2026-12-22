@@ -65,7 +65,10 @@ pub struct ErrorResponse<'a> {
 ///   * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,
 ///     `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,
 ///     `InternalError`, `TransientBackend`, `Timeout`,
-///     `PreconditionFailed`, `AccountDeactivated`.
+///     `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`
+///     (403: the virus scanner refused an upload; it is held for the
+///     organization's administrators), `ScannerUnavailable` (503 with
+///     `Retry-After`: the upload could not be scanned and was not stored).
 ///   * Handler-emitted literals: `PasswordLoginDisabled`,
 ///     `EmailNotVerified`, `RegistrationDisabled`,
 ///     `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -278,6 +281,12 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
         // `DAV:valid-sync-token` precondition — see
         // `AppError::invalid_sync_token`.
         ErrorKind::SyncTokenExpired => StatusCode::FORBIDDEN,
+        // As Nextcloud's files_antivirus: the upload is refused, and
+        // retrying the same bytes will not change that.
+        ErrorKind::ContentQuarantined => StatusCode::FORBIDDEN,
+        // Nothing was stored; the client keeps its file and sends it
+        // again after `Retry-After` (see `into_response`).
+        ErrorKind::ScannerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
     }
 }
 
@@ -343,6 +352,23 @@ impl IntoResponse for AppError {
         };
 
         let body = Json(&error_response);
+        if self.error_type == ErrorKind::ScannerUnavailable.wire_name() {
+            // The one 503 that knows when it is worth coming back: a
+            // scanner outage is usually a restart or a signature reload.
+            // Sync clients and tus clients honour it; nothing was stored.
+            return (
+                status,
+                [(
+                    axum::http::header::RETRY_AFTER,
+                    SCANNER_RETRY_AFTER_SECS.to_string(),
+                )],
+                body,
+            )
+                .into_response();
+        }
         (status, body).into_response()
     }
 }
+
+/// `Retry-After` on a refused upload whose content could not be scanned.
+pub const SCANNER_RETRY_AFTER_SECS: u64 = 30;

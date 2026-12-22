@@ -1,0 +1,2 @@
+OxiNimbus virus-scan test file for an external folder.
+OXI-AV-TEST-INFECTED (mount)

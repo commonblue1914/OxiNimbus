@@ -227,6 +227,9 @@ SERVER_PID=""
 
 WOPI_MOCK_PID=""
 
+# fake-clamd, for section 9 (virus scan pass).
+CLAMD_PID=""
+
 # Host directory the external-mount scenarios mount. Still under /tmp (a
 # per-user tmpfs on current systems, so writing there is fine) but a
 # DEDICATED tree, where `external_mounts_rest`/`_webdav` mounted `/tmp`
@@ -294,6 +297,10 @@ cleanup() {
     log "Stopping OxiCloud server (pid $SERVER_PID)..."
     kill "$SERVER_PID" 2>/dev/null || true
     wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$CLAMD_PID" ]]; then
+    kill "$CLAMD_PID" 2>/dev/null || true
+    wait "$CLAMD_PID" 2>/dev/null || true
   fi
   if [[ -n "$WOPI_MOCK_PID" ]]; then
     log "Stopping WOPI mock discovery (pid $WOPI_MOCK_PID)..."
@@ -603,6 +610,9 @@ HURL_FILES=( \
   # M3 phase B. Own user (removed at the end); leaves the default
   # tenant's OCR switch on, its single-tenant default.
   "$API_DIR/admin_tenant_ocr.hurl" \
+  # M3 phase C. This pass has no virus scanner: the switch reads on but
+  # unavailable, and nothing is refused. Creates and empties its own folder.
+  "$API_DIR/antivirus_no_scanner.hurl" \
   "$API_DIR/batch_folder_copy.hurl" \
   # derived_blob_copy and dedup_blob_cleanup share the dedup-test.jpg
   # fixture, whose hash governs their absolute `ref_count` assertions.
@@ -1046,6 +1056,87 @@ if selected auth_email_verified_required; then
   hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
     "$API_DIR/auth_email_verified_required.hurl" \
     || die "verified-email policy pass failed"
+fi
+
+# ── 9. Third server pass — virus scan during the upload (M3 phase C) ──
+# Needs a scanner, and the main pass must have none: with one, every
+# upload of the whole suite would be scanned (the switch is on by default
+# on a single-tenant server) and would depend on the scanner being up. So
+# the scanner gets its own pass, after the storage check (held uploads
+# keep their content, which that check would count).
+#
+# `fake-clamd` (src/bin/fake-clamd.rs) flags the marker
+# `OXI-AV-TEST-INFECTED` and logs each scan; it is stopped between
+# `antivirus_scanner_down` and `antivirus_scanner_back` to prove an outage
+# refuses uploads (503) and loses nothing. `OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE`
+# is 1 KB (1,000 bytes) so a small fixture can pass the "first part only"
+# case. OPAQUE is off for the reason given in section 8.
+#
+# Selector names: antivirus_scan, antivirus_scanner_down, antivirus_scanner_back.
+if selected antivirus_scan || selected antivirus_scanner_down || selected antivirus_scanner_back; then
+  CLAMD_BIN="$REPO_ROOT/target/$BUILD_TARGET/fake-clamd"
+  if [[ ! -x "$CLAMD_BIN" ]]; then
+    case "$BUILD_TARGET" in
+      debug)   cargo_build_logged "fake-clamd (debug)"             --features test_utils --bin fake-clamd || die "fake-clamd build failed" ;;
+      release) cargo_build_logged "fake-clamd (release)" --release --features test_utils --bin fake-clamd || die "fake-clamd build failed" ;;
+    esac
+  fi
+  CLAMD_PORT="${FAKE_CLAMD_PORT:-13310}"
+  CLAMD_LOG="$(mktemp "${TMPDIR:-/tmp}/fake-clamd.XXXXXX")"
+  start_fake_clamd() {
+    FAKE_CLAMD_PORT="$CLAMD_PORT" FAKE_CLAMD_LOG="$CLAMD_LOG" "$CLAMD_BIN" >/tmp/fake-clamd.out 2>&1 &
+    CLAMD_PID=$!
+    for _ in $(seq 1 50); do
+      (exec 3<>"/dev/tcp/127.0.0.1/$CLAMD_PORT") 2>/dev/null && return 0
+      sleep 0.1
+    done
+    die "fake-clamd did not start on port $CLAMD_PORT"
+  }
+  stop_fake_clamd() {
+    kill "$CLAMD_PID" 2>/dev/null || true
+    wait "$CLAMD_PID" 2>/dev/null || true
+    CLAMD_PID=""
+  }
+  start_fake_clamd
+
+  log "Restarting OxiCloud with a virus scanner (fake-clamd on $CLAMD_PORT)..."
+  if [[ -n "$SERVER_PID" ]]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  OXICLOUD_ANTIVIRUS_SCANNER=clamav \
+  OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET="tcp://127.0.0.1:$CLAMD_PORT" \
+  OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE=1KB \
+  OXICLOUD_AUTH_OPAQUE_MODE=off \
+    "$OXICLOUD_BIN" --config "$COMMON/server.env" &
+  SERVER_PID=$!
+  wait_for_http "$base_url/ready" 120
+  log "Server is ready with the virus scanner on."
+
+  MOUNT_AV_ROOT="$MOUNT_FIXTURE_ROOT/antivirus"
+  rm -rf "$MOUNT_AV_ROOT" && mkdir -p "$MOUNT_AV_ROOT"
+  hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
+    --variable "mount_av_root=$MOUNT_AV_ROOT" \
+    "$API_DIR/antivirus_scan.hurl" \
+    || die "virus scan pass failed"
+  # The partly scanned file: only its first 1,000 bytes reached the scanner.
+  TAIL_HEAD_HASH="$(head -c 1000 "$REPO_ROOT/tests/fixtures/av-tail.txt" | b3sum --no-names)"
+  grep -q "^1000 $TAIL_HEAD_HASH clean\$" "$CLAMD_LOG" \
+    || die "fake-clamd did not get exactly the first 1000 bytes of av-tail.txt"
+  # While scanning was off nothing was sent: the one infected body sent
+  # then would have logged as "infected" with its own length.
+  if grep -q "^42 " "$CLAMD_LOG"; then die "an upload was scanned while scanning was off"; fi
+
+  stop_fake_clamd
+  hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
+    "$API_DIR/antivirus_scanner_down.hurl" \
+    || die "scanner-down pass failed"
+  start_fake_clamd
+  hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
+    "$API_DIR/antivirus_scanner_back.hurl" \
+    || die "scanner-back pass failed"
+  stop_fake_clamd
+  rm -f "$CLAMD_LOG"
 fi
 
 if (( ${#SELECTORS[@]} > 0 )); then

@@ -8,7 +8,9 @@
 //!
 //! Reference: docs/config/wopi.md
 
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
 use crate::interfaces::middleware::auth::AuthUser;
+use crate::interfaces::upload_ingest::UploadOrigin;
 use axum::{
     Router,
     body::Body,
@@ -400,6 +402,22 @@ async fn put_file(
             return StatusCode::INTERNAL_SERVER_ERROR.into_response();
         }
     };
+    // ── Virus scan (M3 phase C) ──
+    // An office suite's save is new bytes like any other upload. A
+    // refusal answers with its own status (403 infected, 503 not
+    // scannable); the document stays open in the editor.
+    let target =
+        uuid::Uuid::parse_str(&file_id).map_or(UploadTarget::Elsewhere, UploadTarget::File);
+    let admitted = match crate::interfaces::upload_ingest::admit(
+        &state.app_state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(UploadDoor::Wopi, claims_sub_uuid, target),
+    )
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err(e) => return e.into_response(),
+    };
     let result = state
         .app_state
         .applications
@@ -407,7 +425,7 @@ async fn put_file(
         .update_file_streaming_with_perms(
             &file.path,
             drive_id,
-            ingested.stored(),
+            admitted.stored(),
             &content_type,
             None,
             claims_sub_uuid,

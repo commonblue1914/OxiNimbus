@@ -83,6 +83,18 @@ pub enum ErrorKind {
     /// sync. Maps to the uniform `DAV:valid-sync-token` 403
     /// (`AppError::invalid_sync_token`).
     SyncTokenExpired,
+    /// The virus scanner found a threat in new content: the upload is
+    /// refused and the content held for the organization's
+    /// administrators (`UploadScanService`). Maps to HTTP 403, as
+    /// Nextcloud's files_antivirus answers an infected upload.
+    ContentQuarantined,
+    /// New content could not be scanned (scanner down, timed out or
+    /// answered nonsense) while the organization requires scanning:
+    /// nothing was stored, and the same upload may well succeed shortly.
+    /// Maps to HTTP 503 with `Retry-After`. Transient, like
+    /// [`ErrorKind::TransientBackend`], but its own kind so the
+    /// response can tell a client when to come back.
+    ScannerUnavailable,
 }
 
 impl ErrorKind {
@@ -115,6 +127,8 @@ impl ErrorKind {
             ErrorKind::PreconditionFailed => "PreconditionFailed",
             ErrorKind::AccountDeactivated => "AccountDeactivated",
             ErrorKind::SyncTokenExpired => "SyncTokenExpired",
+            ErrorKind::ContentQuarantined => "ContentQuarantined",
+            ErrorKind::ScannerUnavailable => "ScannerUnavailable",
         }
     }
 
@@ -143,6 +157,8 @@ impl ErrorKind {
             // is the contract that `+page.svelte` branches against.
             ErrorKind::AccountDeactivated => "Account Deactivated",
             ErrorKind::SyncTokenExpired => "Sync Token Expired",
+            ErrorKind::ContentQuarantined => "Content Quarantined",
+            ErrorKind::ScannerUnavailable => "Scanner Unavailable",
         }
     }
 }
@@ -253,7 +269,22 @@ impl DomainError {
     /// whereas retrying a permanent fault burns attempts and, in the
     /// job engine, holds `migration_readonly` while it does.
     pub fn is_transient(&self) -> bool {
-        matches!(self.kind, ErrorKind::Timeout | ErrorKind::TransientBackend)
+        matches!(
+            self.kind,
+            ErrorKind::Timeout | ErrorKind::TransientBackend | ErrorKind::ScannerUnavailable
+        )
+    }
+
+    /// New content was found infected and is held for review. See
+    /// [`ErrorKind::ContentQuarantined`].
+    pub fn content_quarantined<S: Into<String>>(message: S) -> Self {
+        Self::new(ErrorKind::ContentQuarantined, "Upload", message)
+    }
+
+    /// New content could not be scanned. See
+    /// [`ErrorKind::ScannerUnavailable`].
+    pub fn scanner_unavailable<S: Into<String>>(message: S) -> Self {
+        Self::new(ErrorKind::ScannerUnavailable, "Upload", message)
     }
 
     /// Creates an internal error

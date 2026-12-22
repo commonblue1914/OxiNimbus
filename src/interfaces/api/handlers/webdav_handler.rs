@@ -25,6 +25,7 @@ use crate::application::adapters::webdav_adapter::{
 use crate::application::dtos::display_helpers::ResourceCategory;
 use crate::application::dtos::file_dto::FileDto;
 use crate::application::dtos::folder_dto::FolderDto;
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::file_ports::FileRetrievalUseCase;
 use crate::application::ports::file_ports::{FileManagementUseCase, FileUploadUseCase};
@@ -45,7 +46,7 @@ use crate::interfaces::api::handlers::sync_collection;
 use crate::interfaces::errors::AppError;
 use crate::interfaces::middleware::auth::AuthUser;
 use crate::interfaces::range_requests::{not_modified_response, range_response};
-use crate::interfaces::upload_ingest::{IngestedBlob, RangeSegment};
+use crate::interfaces::upload_ingest::{AdmittedBlob, RangeSegment, UploadOrigin};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -1987,6 +1988,9 @@ async fn handle_put(
     // `Update` inside `update_file_streaming`; this Read check is the
     // defence-in-depth existence-proof (see project_webdav_authz_second_audit).
     let mut existing: Option<FileDto> = None;
+    // The new file's folder, when the PUT creates one: where a release of
+    // quarantined content delivers it (M3 phase C).
+    let mut parent_folder: Option<Uuid> = None;
     if let Some(resolver) = &state.path_resolver {
         match resolver.resolve_path_in_drive(&path, drive_id).await {
             Ok(ResolvedResource::File(f)) => {
@@ -2034,6 +2038,7 @@ async fn handle_put(
                                     parent_path
                                 ))
                             })?;
+                        parent_folder = Some(folder_uuid);
                     } else {
                         return Err(AppError::conflict(format!(
                             "Parent path is a file, not a collection: {}",
@@ -2096,18 +2101,30 @@ async fn handle_put(
     )
     .await?;
 
+    // ── Virus scan (M3 phase C) ───────────────────────────────────────
+    let admitted = upload_ingest::admit(
+        &state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(
+            UploadDoor::WebDav,
+            user.id,
+            put_scan_target(existing.as_ref(), parent_folder),
+        ),
+    )
+    .await?;
+
     // ── Atomic store ──────────────────────────────────────────────────
     // `drive_id` was resolved above (existence-check block) and is
     // reused here — the same drive that scoped the resolver scopes the
     // write. Permissions and quotas are the service's, every write door
     // the same.
-    let content_type = ingested.content_type.clone();
+    let content_type = admitted.content_type.clone();
     let result = store_put(
         file_upload_service,
         target,
         &path,
         drive_id,
-        ingested.stored(),
+        admitted.stored(),
         &content_type,
         None,
         user.id,
@@ -2303,6 +2320,24 @@ fn if_header_has_entity_tag(header: &str) -> bool {
         .any(|c| matches!(c, IfCondition::EntityTag { .. }))
 }
 
+/// Where a PUT's content was going, for the virus scan's quarantine (a
+/// release delivers it there): the file it replaces, else the folder it is
+/// created in, else nowhere a release can name.
+pub(crate) fn put_scan_target(
+    existing: Option<&FileDto>,
+    parent_folder: Option<Uuid>,
+) -> UploadTarget {
+    match existing.and_then(|f| Uuid::parse_str(&f.id).ok()) {
+        Some(file_id) => UploadTarget::File(file_id),
+        None => parent_folder.map_or(UploadTarget::Elsewhere, |f| UploadTarget::Folder(Some(f))),
+    }
+}
+
+/// Where a PATCH's spliced content was going: the file it edits.
+pub(crate) fn patch_scan_target(file_id: &str) -> UploadTarget {
+    Uuid::parse_str(file_id).map_or(UploadTarget::Elsewhere, UploadTarget::File)
+}
+
 /// Store an ingested PUT body according to its [`PutTarget`].
 ///
 /// A conditional PUT is compare-and-write in ONE statement: the
@@ -2407,8 +2442,9 @@ pub(crate) async fn splice_patch_streams(
     Ok(((prefix_stream, start), (suffix_stream, suffix_len)))
 }
 
-/// Compare-and-swap write for a PATCH edit already spliced and ingested
-/// into the chunk store (`ingested`), keyed on `expected_hash` (the file's
+/// Compare-and-swap write for a PATCH edit already spliced, ingested
+/// into the chunk store and admitted by the virus scan (`ingested`), keyed
+/// on `expected_hash` (the file's
 /// pre-splice content hash). That closes the race between two concurrent
 /// PATCHes to disjoint ranges of the same file (see
 /// `FileBlobWritePort::swap_blob_hash`). Permissions and quotas are the
@@ -2419,7 +2455,7 @@ pub(crate) async fn cas_write_patch(
     upload_service: &FileUploadService,
     path: &str,
     drive_id: Uuid,
-    ingested: &IngestedBlob,
+    ingested: &AdmittedBlob,
     caller_id: Uuid,
     expected_hash: &str,
 ) -> Result<FileDto, AppError> {
@@ -2621,12 +2657,18 @@ async fn handle_patch(
     // race two concurrent PATCHes to disjoint ranges could otherwise hit
     // — each individually passing its own If-Match check against the
     // same stale snapshot, then blindly overwriting each other.
-    let new_size = ingested.size;
+    let admitted = upload_ingest::admit(
+        &state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(UploadDoor::WebDav, user.id, patch_scan_target(&file.id)),
+    )
+    .await?;
+    let new_size = admitted.size;
     let file_dto = cas_write_patch(
         file_upload_service,
         &path,
         drive_id,
-        &ingested,
+        &admitted,
         user.id,
         &file.content_hash,
     )

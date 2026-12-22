@@ -504,7 +504,10 @@ mod tests {
  + (SELECT COUNT(*) FROM storage.content_derived_blobs cnt_d WHERE cnt_d.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.file_attached_blobs cnt_a WHERE cnt_a.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.file_versions cnt_v
-               WHERE cnt_v.blob_hash = m.file_hash))::bigint AS actual_ref_count
+               WHERE cnt_v.blob_hash = m.file_hash)
+ + (SELECT COUNT(*) FROM storage.quarantined_uploads cnt_q
+               WHERE cnt_q.blob_hash = m.file_hash
+                 AND cnt_q.state IN ('held', 'releasing')))::bigint AS actual_ref_count
    FROM storage.chunk_manifests m
   WHERE ($1::text IS NULL OR m.file_hash > $1)
   ORDER BY m.file_hash
@@ -550,14 +553,20 @@ mod tests {
  + (SELECT COUNT(*) FROM storage.content_derived_blobs cnt_d WHERE cnt_d.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.file_attached_blobs cnt_a WHERE cnt_a.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.file_versions cnt_v
-               WHERE cnt_v.blob_hash = m.file_hash))::bigint
+               WHERE cnt_v.blob_hash = m.file_hash)
+ + (SELECT COUNT(*) FROM storage.quarantined_uploads cnt_q
+               WHERE cnt_q.blob_hash = m.file_hash
+                 AND cnt_q.state IN ('held', 'releasing')))::bigint
           WHERE m.file_hash = $1
             AND m.ref_count <> ((SELECT COUNT(*) FROM storage.files cnt_f
                WHERE cnt_f.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.content_derived_blobs cnt_d WHERE cnt_d.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.file_attached_blobs cnt_a WHERE cnt_a.blob_hash = m.file_hash)
  + (SELECT COUNT(*) FROM storage.file_versions cnt_v
-               WHERE cnt_v.blob_hash = m.file_hash))::bigint"#;
+               WHERE cnt_v.blob_hash = m.file_hash)
+ + (SELECT COUNT(*) FROM storage.quarantined_uploads cnt_q
+               WHERE cnt_q.blob_hash = m.file_hash
+                 AND cnt_q.state IN ('held', 'releasing')))::bigint"#;
         assert_eq!(sql, expected, "manifest repair statement changed:\n{sql}");
     }
 }

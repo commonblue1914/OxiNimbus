@@ -1,4 +1,5 @@
 pub mod address_book_dto;
+pub mod antivirus_dto;
 pub mod cursor;
 pub use cursor::{CursorListResponse, CursorQuery, PageCursor};
 pub mod app_password_dto;

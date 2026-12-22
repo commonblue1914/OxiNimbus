@@ -196,6 +196,23 @@ export type AdminUsersPageResponse = {
 };
 
 /**
+ * Whether this organization's uploads are scanned for viruses.
+ */
+export type AntivirusSettingDto = {
+    /**
+     * Whether the server has a virus scanner
+     * (`OXICLOUD_ANTIVIRUS_SCANNER=clamav` or `icap`). Without one,
+     * `enabled` is kept but nothing is scanned.
+     */
+    available: boolean;
+    /**
+     * The organization's own switch. Off by default on a multi-tenant
+     * server, on by default on a single-tenant one.
+     */
+    enabled: boolean;
+};
+
+/**
  * OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,
  * no borrowed lifetime (utoipa's `ToSchema` needs an owned type).
  * Published in `components.schemas` so the generated SDK and third-party
@@ -221,7 +238,10 @@ export type AdminUsersPageResponse = {
  * * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,
  * `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,
  * `InternalError`, `TransientBackend`, `Timeout`,
- * `PreconditionFailed`, `AccountDeactivated`.
+ * `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`
+ * (403: the virus scanner refused an upload; it is held for the
+ * organization's administrators), `ScannerUnavailable` (503 with
+ * `Retry-After`: the upload could not be scanned and was not stored).
  * * Handler-emitted literals: `PasswordLoginDisabled`,
  * `EmailNotVerified`, `RegistrationDisabled`,
  * `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -4656,6 +4676,22 @@ export type PaginationRequestDto = {
 };
 
 /**
+ * A live file whose content was published after only its first part
+ * passed the scan.
+ */
+export type PartlyScannedFileDto = {
+    file_id: string;
+    name: string;
+    scanned_at: string;
+    /**
+     * How many bytes from the start were scanned.
+     */
+    scanned_bytes: number;
+    scanner: string;
+    size: number;
+};
+
+/**
  * Password-login block within [`AuthDto`]. Mirrors the policy
  * `AuthApplicationService::is_password_login_allowed()` — composes
  * `OXICLOUD_AUTH_METHODS` with the AuthZ cross-check (an OIDC-master
@@ -5167,6 +5203,81 @@ export type PublicUserDto = {
      */
     role: UserRoleDto;
     username?: string | null;
+};
+
+/**
+ * An upload the scanner refused, kept for the organization's
+ * administrators to release or delete.
+ */
+export type QuarantineItemDto = {
+    /**
+     * How many times the same sender tried to send it to the same place.
+     */
+    attempts: number;
+    /**
+     * BLAKE3 of the content (same key as `FileDto.content_hash`).
+     */
+    content_hash: string;
+    content_type: string;
+    decided_at?: string | null;
+    /**
+     * The administrator who released or deleted it.
+     */
+    decided_by?: string | null;
+    /**
+     * Whose permissions a release delivers with (the uploader, or the
+     * creator of the upload link it came through).
+     */
+    deliver_as?: string | null;
+    /**
+     * The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,
+     * `tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,
+     * `delta`, `collab` or `external_mount`.
+     */
+    door: string;
+    /**
+     * The name it was uploaded under.
+     */
+    file_name: string;
+    id: string;
+    last_seen_at: string;
+    /**
+     * Only the first part of the content was scanned
+     * (larger than `OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE`).
+     */
+    partial: boolean;
+    quarantined_at: string;
+    /**
+     * The file a release delivered (a new file, or the file that got it
+     * as a new version).
+     */
+    released_file_id?: string | null;
+    /**
+     * `clamav` or `icap`.
+     */
+    scanner: string;
+    size: number;
+    /**
+     * `held`, `releasing`, `released` or `deleted`.
+     */
+    state: string;
+    /**
+     * The folder or file; absent for `elsewhere`.
+     */
+    target_id?: string | null;
+    /**
+     * `folder` (a new file), `file` (a new version of that file) or
+     * `elsewhere` (an external folder: a release only allows the bytes).
+     */
+    target_kind: string;
+    /**
+     * What the scanner reported.
+     */
+    threat: string;
+    /**
+     * Who sent it; absent for an anonymous upload-link visitor.
+     */
+    uploader_id?: string | null;
 };
 
 /**
@@ -6264,6 +6375,13 @@ export type SessionsPageDto = {
     limit: number;
     offset: number;
     sessions: Array<SessionSummaryDto>;
+};
+
+/**
+ * Turn virus scanning on or off for the caller's organization.
+ */
+export type SetAntivirusSettingDto = {
+    enabled: boolean;
 };
 
 /**
@@ -9788,6 +9906,102 @@ export type AcquireBackendWriteLockResponses = {
 
 export type AcquireBackendWriteLockResponse = AcquireBackendWriteLockResponses[keyof AcquireBackendWriteLockResponses];
 
+export type GetAntivirusSettingData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/antivirus';
+};
+
+export type GetAntivirusSettingErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetAntivirusSettingResponses = {
+    /**
+     * This organization's virus-scanning switch (the default for the server's mode if never set), and whether the server has a scanner
+     */
+    200: AntivirusSettingDto;
+};
+
+export type GetAntivirusSettingResponse = GetAntivirusSettingResponses[keyof GetAntivirusSettingResponses];
+
+export type SetAntivirusSettingData = {
+    body: SetAntivirusSettingDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/antivirus';
+};
+
+export type SetAntivirusSettingErrors = {
+    /**
+     * Malformed body
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type SetAntivirusSettingError = SetAntivirusSettingErrors[keyof SetAntivirusSettingErrors];
+
+export type SetAntivirusSettingResponses = {
+    /**
+     * Switch set. On: every upload is scanned before it is stored, and refused while the scanner cannot answer. Off: uploads are stored unscanned; the quarantine stays as it is
+     */
+    200: AntivirusSettingDto;
+};
+
+export type SetAntivirusSettingResponse = SetAntivirusSettingResponses[keyof SetAntivirusSettingResponses];
+
+export type ListPartlyScannedFilesData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * At most this many files (1–200, default 50).
+         */
+        limit?: number | null;
+        /**
+         * Skip this many files first.
+         */
+        offset?: number | null;
+    };
+    url: '/api/admin/tenant/antivirus/partly-scanned';
+};
+
+export type ListPartlyScannedFilesErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type ListPartlyScannedFilesResponses = {
+    /**
+     * Live files whose content was stored after only its first part passed the scan (larger than OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE), newest scan first
+     */
+    200: Array<PartlyScannedFileDto>;
+};
+
+export type ListPartlyScannedFilesResponse = ListPartlyScannedFilesResponses[keyof ListPartlyScannedFilesResponses];
+
 export type GetLinkPolicyData = {
     body?: never;
     path?: never;
@@ -9907,6 +10121,132 @@ export type SetOcrSettingResponses = {
 };
 
 export type SetOcrSettingResponse = SetOcrSettingResponses[keyof SetOcrSettingResponses];
+
+export type ListQuarantineData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Only items in this state: `held`, `releasing`, `released` or `deleted`.
+         */
+        state?: string | null;
+        /**
+         * At most this many items (1–200, default 50).
+         */
+        limit?: number | null;
+        /**
+         * Skip this many items first.
+         */
+        offset?: number | null;
+    };
+    url: '/api/admin/tenant/quarantine';
+};
+
+export type ListQuarantineErrors = {
+    /**
+     * Unknown state or malformed query
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type ListQuarantineError = ListQuarantineErrors[keyof ListQuarantineErrors];
+
+export type ListQuarantineResponses = {
+    /**
+     * This organization's quarantined uploads, newest first
+     */
+    200: Array<QuarantineItemDto>;
+};
+
+export type ListQuarantineResponse = ListQuarantineResponses[keyof ListQuarantineResponses];
+
+export type DeleteQuarantinedUploadData = {
+    body?: never;
+    path: {
+        /**
+         * Quarantined upload id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/admin/tenant/quarantine/{id}';
+};
+
+export type DeleteQuarantinedUploadErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * No such held upload
+     */
+    404: ApiErrorBody;
+};
+
+export type DeleteQuarantinedUploadError = DeleteQuarantinedUploadErrors[keyof DeleteQuarantinedUploadErrors];
+
+export type DeleteQuarantinedUploadResponses = {
+    /**
+     * Deleted: its content is given back to the store
+     */
+    204: void;
+};
+
+export type DeleteQuarantinedUploadResponse = DeleteQuarantinedUploadResponses[keyof DeleteQuarantinedUploadResponses];
+
+export type ReleaseQuarantinedUploadData = {
+    body?: never;
+    path: {
+        /**
+         * Quarantined upload id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/admin/tenant/quarantine/{id}/release';
+};
+
+export type ReleaseQuarantinedUploadErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * No such held upload
+     */
+    404: ApiErrorBody;
+    /**
+     * It could not be delivered (the folder or file is gone, the user lost access or has no room); it stays held
+     */
+    409: ApiErrorBody;
+};
+
+export type ReleaseQuarantinedUploadError = ReleaseQuarantinedUploadErrors[keyof ReleaseQuarantinedUploadErrors];
+
+export type ReleaseQuarantinedUploadResponses = {
+    /**
+     * Released: delivered where it was going, as the user it was going as (a new file is renamed on a name clash; an existing file gets it as a new version). The same bytes now pass the scan in this organization
+     */
+    200: QuarantineItemDto;
+};
+
+export type ReleaseQuarantinedUploadResponse = ReleaseQuarantinedUploadResponses[keyof ReleaseQuarantinedUploadResponses];
 
 export type GetOwnTenantStorageData = {
     body?: never;
@@ -13310,6 +13650,10 @@ export type DeltaCommitErrors = {
      */
     400: ApiErrorBody;
     /**
+     * The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators
+     */
+    403: ApiErrorBody;
+    /**
      * Target folder/file not found or not accessible
      */
     404: ApiErrorBody;
@@ -13325,6 +13669,10 @@ export type DeltaCommitErrors = {
      * Rate limited
      */
     429: ApiErrorBody;
+    /**
+     * The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored
+     */
+    503: ApiErrorBody;
     /**
      * Storage quota exceeded
      */
@@ -13508,9 +13856,17 @@ export type UploadFileWithThumbnailsErrors = {
      */
     400: ApiErrorBody;
     /**
+     * The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators
+     */
+    403: ApiErrorBody;
+    /**
      * A file with this name and different content already exists in the folder
      */
     409: ApiErrorBody;
+    /**
+     * The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored
+     */
+    503: ApiErrorBody;
     /**
      * Storage quota exceeded
      */
@@ -13626,6 +13982,10 @@ export type ReplaceFileContentErrors = {
      */
     400: ApiErrorBody;
     /**
+     * The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators
+     */
+    403: ApiErrorBody;
+    /**
      * File not found or caller lacks Update permission
      */
     404: ApiErrorBody;
@@ -13633,6 +13993,10 @@ export type ReplaceFileContentErrors = {
      * Concurrent modification: expected_hash / If-Match no longer matches
      */
     412: ApiErrorBody;
+    /**
+     * The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored
+     */
+    503: ApiErrorBody;
     /**
      * Storage quota exceeded
      */
@@ -16402,6 +16766,10 @@ export type UploadToDropErrors = {
      */
     401: ApiErrorBody;
     /**
+     * The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators
+     */
+    403: ApiErrorBody;
+    /**
      * No upload-only link with this token here
      */
     404: ApiErrorBody;
@@ -16417,6 +16785,10 @@ export type UploadToDropErrors = {
      * Too many uploads from this address through this link
      */
     429: unknown;
+    /**
+     * The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored
+     */
+    503: ApiErrorBody;
     /**
      * No room: the link's caps or the storage quotas behind it
      */
@@ -17196,7 +17568,7 @@ export type TusHeadData = {
 
 export type TusHeadErrors = {
     /**
-     * No such upload for this caller
+     * No such upload for this caller (also: the completion this request retried found the file infected, which ends the upload)
      */
     404: unknown;
     /**
@@ -17207,7 +17579,13 @@ export type TusHeadErrors = {
      * Unsupported `Tus-Resumable`
      */
     412: unknown;
+    /**
+     * Every byte arrived but the file could not be scanned for viruses yet (`ScannerUnavailable`, with `Retry-After`); ask again later
+     */
+    503: ApiErrorBody;
 };
+
+export type TusHeadError = TusHeadErrors[keyof TusHeadErrors];
 
 export type TusHeadResponses = {
     /**
@@ -17236,6 +17614,10 @@ export type TusPatchErrors = {
      * Malformed request, or the body ended early
      */
     400: ApiErrorBody;
+    /**
+     * The virus scanner flagged the file at completion (`ContentQuarantined`); the upload is ended and the file held for review
+     */
+    403: ApiErrorBody;
     /**
      * No such upload for this caller
      */
@@ -17268,6 +17650,10 @@ export type TusPatchErrors = {
      * `Upload-Checksum` does not match the body
      */
     460: ApiErrorBody;
+    /**
+     * The virus scanner could not be reached at completion (`ScannerUnavailable`, with `Retry-After`); the bytes are kept, retry with an empty PATCH
+     */
+    503: ApiErrorBody;
     /**
      * Quota exceeded at completion
      */
@@ -17420,6 +17806,10 @@ export type CompleteUploadErrors = {
      */
     400: ApiErrorBody;
     /**
+     * The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators
+     */
+    403: ApiErrorBody;
+    /**
      * Upload session not found
      */
     404: ApiErrorBody;
@@ -17427,6 +17817,10 @@ export type CompleteUploadErrors = {
      * Assembly, hashing, or file creation failed
      */
     500: ApiErrorBody;
+    /**
+     * The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored
+     */
+    503: ApiErrorBody;
 };
 
 export type CompleteUploadError = CompleteUploadErrors[keyof CompleteUploadErrors];

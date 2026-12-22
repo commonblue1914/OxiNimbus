@@ -38,7 +38,7 @@
 //! Single-tenant mode takes the same path with the default tenant.
 //!
 //! OCR (M3 phase B, optional): with `OXICLOUD_CONTENT_EXTRACTOR=tika` and
-//! the tenant's switch on (`OcrSettingService::effective`, read inside the
+//! the tenant's switch on (`TenantSwitchService::effective`, read inside the
 //! tenant's scope), files the built-in extractor cannot read go to an
 //! Apache Tika server: images and legacy formats always, PDFs and office
 //! documents only when the built-in extractor found no text in them. A
@@ -60,8 +60,8 @@ use sqlx::PgPool;
 use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
-use crate::application::ports::ocr_setting_ports::ocr_default_for_mode;
-use crate::application::services::ocr_setting_service::OcrSettingService;
+use crate::application::ports::tenant_switch_ports::switch_default_for_mode;
+use crate::application::services::tenant_switch_service::TenantSwitchService;
 use crate::common::tenant_context;
 use crate::domain::entities::tenant::TenantId;
 use crate::infrastructure::services::blob_handler::BlobHandler;
@@ -120,7 +120,7 @@ fn retry_delay_secs(attempts: i32) -> i64 {
 pub struct OcrExtractor {
     pub tika: TikaClient,
     /// Each tenant's switch, read inside its scope.
-    pub setting: Arc<OcrSettingService>,
+    pub setting: Arc<TenantSwitchService>,
 }
 
 pub struct ContentIndexWorker {
@@ -428,7 +428,7 @@ impl ContentIndexWorker {
     /// not been queued yet (OCR just turned on, or Tika newly configured).
     /// Platform scope to find them; each tenant's own scope to queue.
     async fn queue_ocr_backfills(&self) {
-        let default_on = ocr_default_for_mode(tenant_context::is_multi_tenant());
+        let default_on = switch_default_for_mode(tenant_context::is_multi_tenant());
         let due = sqlx::query_scalar::<_, Uuid>(
             "SELECT t.id FROM auth.tenants t
                LEFT JOIN storage.tenant_ocr_settings s ON s.tenant_id = t.id

@@ -16,6 +16,7 @@ use uuid::Uuid;
 use crate::application::adapters::webdav_adapter::{
     PropFindRequest, PropPatchOp, QualifiedName, WebDavAdapter, is_protected_property,
 };
+use crate::application::ports::antivirus_ports::UploadDoor;
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::favorites_ports::FavoritesUseCase;
 use crate::application::ports::file_ports::{FileManagementUseCase, FileRetrievalUseCase};
@@ -32,14 +33,14 @@ use crate::interfaces::api::handlers::dav_transfer::{self, DavSpot, Transfer};
 use crate::interfaces::api::handlers::webdav_handler::{
     PROPFIND_BATCH_SIZE, cas_write_patch, dead_props_for, enforce_native_lock, file_dead_props,
     files_dead_props_map, folder_dead_props, folders_dead_props_map, if_match_precondition_fails,
-    if_none_match_precondition_fails, mount_file_get_response, parse_update_range, put_target,
-    splice_patch_streams, store_put,
+    if_none_match_precondition_fails, mount_file_get_response, parse_update_range,
+    patch_scan_target, put_scan_target, put_target, splice_patch_streams, store_put,
 };
 use crate::interfaces::errors::AppError;
 use crate::interfaces::range_requests::{not_modified_response, range_response};
 use crate::interfaces::upload_ingest::{
-    PatchIngestBudget, conflicted_copy_put_response, ingest_body_to_cas, ingest_range_patch_to_cas,
-    on_stale_from_headers,
+    PatchIngestBudget, UploadOrigin, conflicted_copy_put_response, ingest_body_to_cas,
+    ingest_range_patch_to_cas, on_stale_from_headers,
 };
 
 /// Extension trait to map XML write errors to `String` concisely.
@@ -936,6 +937,9 @@ async fn handle_put(
     // Mirrors the plain WebDAV surface's `handle_put`: PUT to an existing
     // directory is 400, PUT under a missing parent is 409 (not the generic
     // 500 a downstream `NotFound` would otherwise surface as).
+    // The new file's folder, when the PUT creates one: where a release of
+    // quarantined content delivers it (M3 phase C).
+    let mut parent_folder: Option<Uuid> = None;
     if existing.is_none() {
         if state
             .applications
@@ -951,7 +955,7 @@ async fn handle_put(
             .map(|i| &internal_path[..i])
             .unwrap_or("");
         if !parent_path.is_empty() {
-            state
+            let parent = state
                 .applications
                 .folder_service
                 .get_folder_by_path(parent_path, chroot.drive_id)
@@ -959,6 +963,7 @@ async fn handle_put(
                 .map_err(|_| {
                     AppError::conflict(format!("Parent folder not found: {}", parent_path))
                 })?;
+            parent_folder = Uuid::parse_str(&parent.id).ok();
         }
     }
 
@@ -1000,7 +1005,18 @@ async fn handle_put(
         max_upload,
     )
     .await?;
-    let content_type = ingested.content_type.clone();
+    // ── Virus scan (M3 phase C) ──────────────────────────────────────
+    let admitted = crate::interfaces::upload_ingest::admit(
+        &state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(
+            UploadDoor::Nextcloud,
+            session.user.id,
+            put_scan_target(existing.as_ref(), parent_folder),
+        ),
+    )
+    .await?;
+    let content_type = admitted.content_type.clone();
 
     // Distinguish create (201) vs update (204) for the response status,
     // using the lookup already done above for the precondition check.
@@ -1021,7 +1037,7 @@ async fn handle_put(
         target,
         &internal_path,
         chroot.drive_id,
-        ingested.stored(),
+        admitted.stored(),
         &content_type,
         oc_mtime,
         session.user.id,
@@ -1240,12 +1256,22 @@ async fn handle_patch(
     // race two concurrent PATCHes to disjoint ranges could otherwise hit
     // — each individually passing its own If-Match check against the
     // same stale snapshot, then blindly overwriting each other.
-    let new_size = ingested.size;
+    let admitted = crate::interfaces::upload_ingest::admit(
+        &state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(
+            UploadDoor::Nextcloud,
+            session.user.id,
+            patch_scan_target(&file.id),
+        ),
+    )
+    .await?;
+    let new_size = admitted.size;
     let stored = cas_write_patch(
         upload_service,
         &internal_path,
         chroot.drive_id,
-        &ingested,
+        &admitted,
         session.user.id,
         &file.content_hash,
     )

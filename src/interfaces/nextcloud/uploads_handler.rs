@@ -7,6 +7,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::application::ports::file_ports::FileRetrievalUseCase;
+use crate::application::ports::folder_ports::FolderUseCase;
 use crate::application::ports::resumable_upload_ports::StalePolicy;
 use crate::common::di::AppState;
 use crate::common::mime_detect::filename_from_path;
@@ -15,16 +16,17 @@ use crate::common::mime_detect::filename_from_path;
 // `avatar_handler`'s had drifted on the apostrophe (`&apos;` vs
 // `&#39;`), so both now call the single escaper. The numeric form won —
 // see `escape_markup` for why.
+use crate::application::ports::antivirus_ports::UploadDoor;
 use crate::common::text::escape_markup as xml_escape;
 use crate::interfaces::api::handlers::tus_handler::is_tus;
 use crate::interfaces::api::handlers::webdav_handler::{
-    enforce_native_lock, put_target, store_put,
+    enforce_native_lock, put_scan_target, put_target, store_put,
 };
 use crate::interfaces::errors::AppError;
 use crate::interfaces::nextcloud::tus_handler;
 use crate::interfaces::nextcloud::webdav_handler::with_nc_write_headers;
 use crate::interfaces::upload_ingest::{
-    ingest_stream_to_cas, stream_body_to_path, stream_from_files,
+    UploadOrigin, admit, ingest_stream_to_cas, stream_body_to_path, stream_from_files,
 };
 
 /// Per-chunk quota gate (D4 / project_drive_quota_timing).
@@ -587,7 +589,48 @@ async fn handle_assemble(
         None,
     )
     .await?;
-    let content_type = ingested.content_type.clone();
+
+    // ── Virus scan (M3 phase C) ──────────────────────────────────────
+    // The new file's folder is looked up only when the scan may need it
+    // (a release delivers there).
+    let parent_folder = if existing.is_none() && state.core.upload_scan.is_required().await {
+        let parent_path = internal_path
+            .rfind('/')
+            .map(|i| &internal_path[..i])
+            .unwrap_or("");
+        state
+            .applications
+            .folder_service
+            .get_folder_by_path(parent_path, drive_id)
+            .await
+            .ok()
+            .and_then(|f| Uuid::parse_str(&f.id).ok())
+    } else {
+        None
+    };
+    let admitted = match admit(
+        &state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(
+            UploadDoor::NextcloudChunked,
+            user.id,
+            put_scan_target(existing.as_ref(), parent_folder),
+        ),
+    )
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err(e) => {
+            // Infected: the parts are of no further use (the content is
+            // held in quarantine). Unscannable: keep them, so the client's
+            // retry of this MOVE needs no new upload.
+            if e.error_type == crate::domain::errors::ErrorKind::ContentQuarantined.wire_name() {
+                let _ = nc.chunked_uploads.cleanup(&user.username, upload_id).await;
+            }
+            return Err(e);
+        }
+    };
+    let content_type = admitted.content_type.clone();
 
     // AuthZ audit #12 (2026-07-12): the previous shape branched on
     // file existence — `update_file_streaming_with_perms` on the
@@ -613,7 +656,7 @@ async fn handle_assemble(
         target,
         &internal_path,
         drive_id,
-        ingested.stored(),
+        admitted.stored(),
         &content_type,
         oc_mtime,
         user.id,

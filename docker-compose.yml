@@ -107,6 +107,34 @@ services:
     networks:
       - oxicloud
 
+  # Optional virus-scan add-on (M3): a ClamAV daemon that checks every
+  # upload before it is stored. Off unless started with the profile:
+  #     docker compose --profile antivirus up -d
+  # and turned on in `.env`:
+  #     OXICLOUD_ANTIVIRUS_SCANNER=clamav
+  #     OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET=tcp://clamav:3310
+  # ClamAV is GPL-2.0 and runs as its own service; nothing of it is linked
+  # into OxiNimbus. The image ships signatures and `freshclam` keeps them
+  # current (it needs outbound HTTPS to database.clamav.net); the volume
+  # keeps them across restarts. clamd takes a few minutes and about
+  # 1.5 GB of memory to load them; until it answers, uploads of the
+  # organizations that turned scanning on are refused with 503, never
+  # stored unscanned. It reads file contents in plaintext, so it has no
+  # `ports:` mapping. `StreamMaxLength` is raised from clamd's 25M so the
+  # first 100 MB of a file (OXICLOUD_ANTIVIRUS_MAX_SCAN_SIZE) fit in one
+  # scan. Each organization then decides whether its uploads are scanned
+  # (docs/architecture/virus-scanning.md).
+  clamav:
+    image: clamav/clamav:1.5
+    profiles: ["antivirus"]
+    restart: always
+    environment:
+      CLAMD_CONF_StreamMaxLength: "100M"
+    networks:
+      - oxicloud
+    volumes:
+      - clamav_db:/var/lib/clamav
+
 networks:
   oxicloud:
     driver: bridge
@@ -114,3 +142,4 @@ networks:
 volumes:
   pg_data:
   storage_data:
+  clamav_db:

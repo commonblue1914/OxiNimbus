@@ -11,7 +11,7 @@ use async_trait::async_trait;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::application::ports::ocr_setting_ports::OcrSettingPort;
+use crate::application::ports::tenant_switch_ports::TenantSwitchPort;
 use crate::common::errors::DomainError;
 use crate::infrastructure::repositories::pg::pg_error;
 
@@ -36,7 +36,7 @@ impl OcrSettingPgRepository {
 }
 
 #[async_trait]
-impl OcrSettingPort for OcrSettingPgRepository {
+impl TenantSwitchPort for OcrSettingPgRepository {
     async fn get(&self) -> Result<Option<bool>, DomainError> {
         let row: Option<(Option<bool>,)> = sqlx::query_as(
             "SELECT enabled FROM storage.tenant_ocr_settings

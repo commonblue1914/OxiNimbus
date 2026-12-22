@@ -31,17 +31,25 @@ use sha2::Digest as _;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
+use uuid::Uuid;
+
+use crate::application::ports::antivirus_ports::{ScanContext, UploadDoor, UploadTarget};
 use crate::application::ports::chunked_upload_ports::ChecksumAlg;
 use crate::application::ports::file_ports::StoredBlob;
+use crate::application::services::upload_scan_service::{Admission, UploadScanService};
 use crate::common::mime_detect::{MAGIC_BYTES_LEN, refine_content_type};
 use crate::infrastructure::services::blob_handler::BlobHandler;
 use crate::interfaces::errors::AppError;
 
-/// Content stored in the chunk store by one upload ingest.
+/// Content stored in the chunk store by one upload ingest, NOT yet
+/// admitted as any file's content.
 ///
-/// The ingest holds ONE blob reference; pass [`IngestedBlob::stored`] to the
-/// upload service (which takes ownership of the reference) or hand it back
-/// via [`discard_ingested`] when the upload is rejected after the fact.
+/// The ingest holds ONE blob reference. It has no way to hand that
+/// reference to an upload service: pass it through [`admit`] (the virus
+/// scan, M3 phase C), which gives back an [`AdmittedBlob`], or hand it
+/// back via [`discard_ingested`] when the upload is rejected before that.
+/// Leaving `stored()` off this type is deliberate: a new door that tries
+/// to commit unscanned bytes does not compile.
 pub struct IngestedBlob {
     /// BLAKE3 of the full content (the blob/manifest key).
     pub hash: String,
@@ -53,9 +61,39 @@ pub struct IngestedBlob {
     pub is_new_blob: bool,
     /// Bytes that did not need to be transferred to storage (dedup hit).
     pub bytes_saved: u64,
+    /// The name the content was sent under.
+    pub file_name: String,
 }
 
 impl IngestedBlob {
+    fn reference(&self) -> StoredBlob {
+        StoredBlob {
+            hash: self.hash.clone(),
+            size: self.size,
+            is_new_blob: self.is_new_blob,
+        }
+    }
+
+    /// The reference, for a service that gives it back on a rejection
+    /// decided before the scan (a tus checksum mismatch). Never for a
+    /// commit: that takes an [`AdmittedBlob`].
+    pub fn reference_to_discard(&self) -> StoredBlob {
+        self.reference()
+    }
+}
+
+/// Content that passed the upload gate: the only kind an upload service
+/// is handed. Holds the ingest's one reference.
+pub struct AdmittedBlob {
+    pub hash: String,
+    pub size: u64,
+    pub content_type: String,
+    pub is_new_blob: bool,
+    pub bytes_saved: u64,
+    pub admission: Admission,
+}
+
+impl AdmittedBlob {
     /// The blob reference to hand to the upload service.
     pub fn stored(&self) -> StoredBlob {
         StoredBlob {
@@ -66,12 +104,73 @@ impl IngestedBlob {
     }
 }
 
-/// Hand back the blob reference taken by a successful ingest when the upload
-/// is rejected after the fact (quota exceeded, checksum mismatch, …).
+/// Who sent the bytes and where to, for [`admit`]. The file name and type
+/// come from the ingest.
+#[derive(Debug, Clone, Copy)]
+pub struct UploadOrigin {
+    pub door: UploadDoor,
+    /// The signed-in sender; `None` for an anonymous drop visitor.
+    pub uploader: Option<Uuid>,
+    /// Whose permissions a release of quarantined content delivers with.
+    pub deliver_as: Option<Uuid>,
+    pub target: UploadTarget,
+}
+
+impl UploadOrigin {
+    /// A signed-in user's upload, delivered as that user on release.
+    pub fn user(door: UploadDoor, user: Uuid, target: UploadTarget) -> Self {
+        Self {
+            door,
+            uploader: Some(user),
+            deliver_as: Some(user),
+            target,
+        }
+    }
+}
+
+/// The upload gate (virus scan, M3 phase C): between "stored in the chunk
+/// store" and "a file's content", for every door. See
+/// [`UploadScanService::admit`] for what it decides.
 ///
-/// Only BEFORE handing [`IngestedBlob::stored`] to the upload service, which
-/// owns the reference from then on (#916).
+/// On `Err` the ingest's reference is no longer the caller's (held in
+/// quarantine, or given back): do NOT [`discard_ingested`] it.
+pub async fn admit(
+    gate: &UploadScanService,
+    ingested: IngestedBlob,
+    origin: UploadOrigin,
+) -> Result<AdmittedBlob, AppError> {
+    let context = ScanContext {
+        door: origin.door,
+        uploader: origin.uploader,
+        deliver_as: origin.deliver_as,
+        file_name: ingested.file_name.clone(),
+        content_type: ingested.content_type.clone(),
+        target: origin.target,
+    };
+    let admission = gate.admit(&ingested.reference(), &context).await?;
+    Ok(AdmittedBlob {
+        hash: ingested.hash,
+        size: ingested.size,
+        content_type: ingested.content_type,
+        is_new_blob: ingested.is_new_blob,
+        bytes_saved: ingested.bytes_saved,
+        admission,
+    })
+}
+
+/// Hand back the blob reference taken by a successful ingest when the upload
+/// is rejected after the fact (quota exceeded, checksum mismatch, …), before
+/// [`admit`].
 pub async fn discard_ingested(dedup: &BlobHandler, blob: &IngestedBlob) {
+    dedup.release_uncommitted(&blob.hash).await;
+}
+
+/// [`discard_ingested`] for content that passed [`admit`] but is rejected
+/// before it reaches the upload service (quota, a lost precondition).
+///
+/// Only BEFORE handing [`AdmittedBlob::stored`] to the upload service, which
+/// owns the reference from then on (#916).
+pub async fn discard_admitted(dedup: &BlobHandler, blob: &AdmittedBlob) {
     dedup.release_uncommitted(&blob.hash).await;
 }
 
@@ -242,6 +341,7 @@ where
                 content_type,
                 is_new_blob,
                 bytes_saved,
+                file_name: filename.to_owned(),
             })
         }
         Err(e) => {

@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use utoipa::ToSchema;
 
 use crate::application::dtos::content_metadata_dto::{FileContentMetadataDto, NO_CONTENT_METADATA};
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
 use crate::application::ports::external_mount_ports::MountStat;
 use crate::application::ports::file_ports::{
     CacheOutcome, FileManagementUseCase, FileRetrievalUseCase, FileUploadUseCase,
@@ -30,7 +31,7 @@ use crate::domain::services::name_conflict::ConflictPolicy;
 use crate::interfaces::errors::AppError;
 use crate::interfaces::middleware::auth::{AuthUser, CallerSubjects};
 use crate::interfaces::range_requests::not_modified_response;
-use crate::interfaces::upload_ingest;
+use crate::interfaces::upload_ingest::{self, UploadOrigin};
 use crate::{
     application::dtos::file_dto::FileDto,
     domain::services::authorization::{Permission, Subject},
@@ -430,6 +431,22 @@ impl FileHandler {
                             ))
                             .into_response());
                         }
+                        // Scanning on: the bytes go through the chunk
+                        // store first, so the scan sees them before the
+                        // mount does, and are copied to the mount from
+                        // there (the store's copy is given back after).
+                        if state.core.upload_scan.is_required().await {
+                            return Self::scanned_mount_upload(
+                                state,
+                                auth_user,
+                                &cfg,
+                                &parent_node,
+                                &filename,
+                                &content_type,
+                                field,
+                            )
+                            .await;
+                        }
                         use futures::StreamExt;
                         let body: crate::application::ports::external_mount_ports::MountByteStream<
                             '_,
@@ -514,15 +531,32 @@ impl FileHandler {
                     return Err(Self::quota_error_response(err));
                 }
 
+                // ── Virus scan (M3 phase C) ──────────────────────────
+                // After the quota checks, so a refused upload is not
+                // scanned for nothing. On refusal the reference is the
+                // quarantine's or already given back.
+                let target = UploadTarget::Folder(
+                    folder_id
+                        .as_deref()
+                        .and_then(|f| uuid::Uuid::parse_str(f).ok()),
+                );
+                let admitted = upload_ingest::admit(
+                    &state.core.upload_scan,
+                    ingested,
+                    UploadOrigin::user(UploadDoor::RestUpload, auth_user.id, target),
+                )
+                .await
+                .map_err(IntoResponse::into_response)?;
+
                 // ── Register the file row against the ingested blob ──
-                let hash = ingested.hash.clone();
-                let size = ingested.size;
+                let hash = admitted.hash.clone();
+                let size = admitted.size;
                 match upload_service
                     .upload_file_streaming_on_conflict(
                         filename.clone(),
                         folder_id,
-                        ingested.content_type.clone(),
-                        ingested.stored(),
+                        admitted.content_type.clone(),
+                        admitted.stored(),
                         auth_user.id,
                         source_modified_at,
                         on_conflict,
@@ -547,6 +581,64 @@ impl FileHandler {
         }
 
         Err(AppError::bad_request("No file provided").into_response())
+    }
+
+    /// An upload to an external storage mount for an organization that
+    /// scans uploads (M3 phase C): ingest into the chunk store, scan, then
+    /// copy the clean bytes to the mount and give the store's copy back.
+    /// A refusal (403 infected, 503 unscannable) writes nothing to the
+    /// mount.
+    #[allow(clippy::too_many_arguments)]
+    async fn scanned_mount_upload(
+        state: &GlobalState,
+        auth_user: &AuthUser,
+        cfg: &MountConfig,
+        parent_node: &NodeId,
+        filename: &str,
+        content_type: &str,
+        field: axum::extract::multipart::Field<'_>,
+    ) -> Result<(FileDto, String), axum::response::Response> {
+        let dedup = &state.core.blob_handler;
+        let ingested = upload_ingest::ingest_stream_to_cas(
+            upload_ingest::multipart_field_stream(field),
+            dedup,
+            filename,
+            content_type,
+            usize::MAX,
+            None,
+        )
+        .await
+        .map_err(IntoResponse::into_response)?;
+        let admitted = upload_ingest::admit(
+            &state.core.upload_scan,
+            ingested,
+            UploadOrigin::user(
+                UploadDoor::ExternalMount,
+                auth_user.id,
+                UploadTarget::Elsewhere,
+            ),
+        )
+        .await
+        .map_err(IntoResponse::into_response)?;
+        let body = match dedup.read_blob_stream(&admitted.hash).await {
+            Ok(body) => body,
+            Err(err) => {
+                upload_ingest::discard_admitted(dedup, &admitted).await;
+                return Err(Self::domain_error_response(err));
+            }
+        };
+        let written = state
+            .applications
+            .external_upload_service
+            .write_file(cfg, parent_node, filename, body, auth_user.id)
+            .await;
+        // The mount holds the bytes now (or refused them); the chunk
+        // store's copy was only for the scan.
+        upload_ingest::discard_admitted(dedup, &admitted).await;
+        match written {
+            Ok(file) => Ok((file, String::new())),
+            Err(err) => Err(Self::domain_error_response(err)),
+        }
     }
 
     /// Replace an existing file's content by ID (`PUT /api/files/{id}/content`),
@@ -736,13 +828,28 @@ impl FileHandler {
                     }
                 }
 
+                // ── Virus scan (M3 phase C) ──────────────────────────
+                let target = uuid::Uuid::parse_str(&file_id)
+                    .map(UploadTarget::File)
+                    .unwrap_or(UploadTarget::Elsewhere);
+                let admitted = match upload_ingest::admit(
+                    &state.core.upload_scan,
+                    ingested,
+                    UploadOrigin::user(UploadDoor::RestReplace, auth_user.id, target),
+                )
+                .await
+                {
+                    Ok(admitted) => admitted,
+                    Err(e) => return e.into_response(),
+                };
+
                 match state
                     .applications
                     .file_upload_service
                     .update_file_content_resolving_with_perms(
                         auth_user.id,
                         &file_id,
-                        ingested.stored(),
+                        admitted.stored(),
                         source_modified_at,
                         expected_hash.as_deref(),
                         on_stale,
@@ -2124,7 +2231,9 @@ pub async fn list_files_query(
     responses(
         (status = 201, description = "File uploaded", body = FileDto),
         (status = 400, description = "Invalid request", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "A file with this name and different content already exists in the folder", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "files"
@@ -2146,8 +2255,10 @@ pub async fn upload_file_with_thumbnails(
         (status = 200, description = "File content replaced (preserves file ID, shares, and favorites)", body = FileDto),
         (status = 201, description = "on_stale=conflicted_copy and the file had changed: the upload was stored next to it as a conflicted copy (the body is that new file; the addressed file is untouched)", body = FileDto),
         (status = 400, description = "Invalid request or malformed hash/mtime", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "File not found or caller lacks Update permission", body = crate::interfaces::errors::ApiErrorBody),
         (status = 412, description = "Concurrent modification: expected_hash / If-Match no longer matches", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "files"
