@@ -4,6 +4,7 @@ use thiserror::Error;
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
+use crate::application::ports::dlp_ports::EgressAudience;
 use crate::application::ports::link_policy_ports::LinkPolicy;
 use crate::application::services::link_policy_service::LinkPolicyService;
 use crate::application::services::search_service::SearchService;
@@ -565,8 +566,27 @@ impl ShareService {
                 "This share is password protected",
             ));
         }
+        self.refuse_blocked_file_link(&share).await?;
 
         Ok(ShareDto::from_entity(&share, &self.base_url).for_visitor())
+    }
+
+    /// Data protection on a link's landing: a link to ONE file whose
+    /// content may not leave the organization is refused outright, so its
+    /// visitor does not even learn the file's name. A folder link opens;
+    /// its listing leaves out what may not leave (`FolderService`), and
+    /// every read is checked by the engine. After the password, so a
+    /// visitor without it learns nothing about the policy.
+    async fn refuse_blocked_file_link(&self, share: &Share) -> Result<(), DomainError> {
+        if *share.item_type() != ShareItemType::File {
+            return Ok(());
+        }
+        let Ok(file_id) = Uuid::parse_str(share.item_id()) else {
+            return Ok(());
+        };
+        self.authorization
+            .require_egress(Subject::Token(share.id()), Resource::File(file_id))
+            .await
     }
 
     /// Mint the unlock cookie for a link whose password was just verified.
@@ -663,6 +683,7 @@ impl ShareService {
             }
             None => None,
         };
+        self.refuse_blocked_file_link(&share).await?;
 
         Ok((
             ShareDto::from_entity(&share, &self.base_url).for_visitor(),
@@ -816,6 +837,18 @@ impl ShareUseCase for ShareService {
             item_type: item_type_str,
             item_id: item_uuid,
         })?;
+
+        // Data protection (M3 phase D): a link that shows content must not
+        // hand out a file (or, for a folder, any file under it) that the
+        // organization's policy keeps inside. Checked at creation for a
+        // clear refusal; every visit is checked again by the engine, which
+        // also covers files added or relabelled later. An upload-only link
+        // shows nothing, so nothing leaves through it.
+        if !is_drop {
+            self.authorization
+                .require_egress_to(EgressAudience::PublicLink, Subject::User(user_id), resource)
+                .await?;
+        }
 
         // A link may exist (checked above) — now: may it be handed out
         // without a secret, and may it outlive the cap? Each rule is the

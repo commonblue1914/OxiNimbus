@@ -846,6 +846,20 @@ impl BatchOperationService {
                 .await
             {
                 Ok(root_folder) => {
+                    // Data protection: a folder goes into the archive whole,
+                    // without a per-file read check, so an outside caller
+                    // (an external user) gets it only if every file under
+                    // it may leave. Skipped like any item the caller may
+                    // not have; checked after Read, so a caller without it
+                    // learns nothing about the policy.
+                    if let Err(e) = self
+                        .folder_service
+                        .require_egress(Subject::User(user_id), folder_id)
+                        .await
+                    {
+                        info!("Skipping folder {} ({})", root_folder.name, e);
+                        continue;
+                    }
                     match self
                         .add_folder_subtree_to_zip(&mut zip, folder_id, &root_folder)
                         .await

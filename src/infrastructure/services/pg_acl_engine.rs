@@ -41,6 +41,7 @@ use tokio::sync::oneshot;
 
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::collab_ports::CollabAuthzGate;
+use crate::application::ports::dlp_ports::{EgressAudience, EgressGuardPort};
 use crate::common::errors::DomainError;
 use crate::domain::entities::drive::DrivePolicies;
 use crate::domain::entities::subject_group::INTERNAL_GROUP_ID;
@@ -266,6 +267,13 @@ pub struct PgAclEngine {
     /// cutover state machine (slice 5) can flip it without needing
     /// to reach into the engine.
     migration_readonly: Arc<std::sync::atomic::AtomicBool>,
+    /// Data protection (DLP, M3 phase D): asked before a file is read by
+    /// someone outside the organization — a public-link visitor (`Token`)
+    /// or an external user. Set once at startup (`set_egress_guard`), after
+    /// the engine exists, because the DLP service is built later; unset
+    /// (tests, tools) means no DLP. Members of the organization never reach
+    /// it, so it costs them nothing.
+    egress_guard: std::sync::OnceLock<Arc<dyn EgressGuardPort>>,
 }
 
 /// One parked parent-resolution request: file id + reply slot. A dropped
@@ -318,6 +326,7 @@ impl PgAclEngine {
             file_repo,
             group_repo: Some(group_repo),
             migration_readonly,
+            egress_guard: std::sync::OnceLock::new(),
             user_groups_cache: Cache::builder()
                 .max_capacity(50_000)
                 .time_to_live(Duration::from_secs(30))
@@ -440,6 +449,142 @@ impl PgAclEngine {
             parent_batch: Arc::new(std::sync::Mutex::new(None)),
             parent_queries: Arc::new(AtomicU64::new(0)),
             migration_readonly: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            egress_guard: std::sync::OnceLock::new(),
+        }
+    }
+
+    // ── Data protection (DLP) ─────────────────────────────────────────
+    //
+    // The engine is where every door reads a file (download, thumbnail,
+    // preview, WOPI, collaboration, search snippets, listings by id), so a
+    // `Read` on a `File` by someone outside the organization is checked
+    // against the organization's DLP policy here, once, for all of them.
+    // The doors that hand out a whole folder at once (a folder ZIP, a link
+    // or a grant on a folder) ask `require_egress` for the subtree.
+
+    /// Install the DLP guard. Once; a second call is ignored.
+    pub fn set_egress_guard(&self, guard: Arc<dyn EgressGuardPort>) {
+        let _ = self.egress_guard.set(guard);
+    }
+
+    /// Who `subject` is, as far as data protection goes: `None` for a
+    /// member of the organization (and for a group, which is never a
+    /// caller), else the outside audience it belongs to. An external user
+    /// is one outside the Internal virtual group (`expand_user`, cached).
+    pub async fn egress_audience(
+        &self,
+        subject: Subject,
+    ) -> Result<Option<EgressAudience>, DomainError> {
+        match subject {
+            Subject::Token(_) => Ok(Some(EgressAudience::PublicLink)),
+            Subject::Group(_) => Ok(None),
+            Subject::User(uid) => {
+                let groups = self.expand_user(uid, &QueryCounters::default()).await?;
+                Ok((!groups.contains(&INTERNAL_GROUP_ID)).then_some(EgressAudience::ExternalUser))
+            }
+        }
+    }
+
+    /// The guard, when one is installed and the current tenant has DLP on
+    /// (or its policy cannot be read: then the guard refuses).
+    async fn active_egress_guard(&self) -> Option<&Arc<dyn EgressGuardPort>> {
+        let guard = self.egress_guard.get()?;
+        guard.active().await.then_some(guard)
+    }
+
+    /// Refuse (`DataProtectionBlocked`) when `resource` may not be handed to
+    /// `subject` under the organization's DLP policy: a file, or every live
+    /// file under a folder. Nothing to check for a member of the
+    /// organization, for a drive (its files are checked when read) or for
+    /// non-file resources. `actor` is who is handing it out, for the audit
+    /// line.
+    pub async fn require_egress(
+        &self,
+        subject: Subject,
+        resource: Resource,
+    ) -> Result<(), DomainError> {
+        // DLP off (the common case) first: one cache read, no group lookup.
+        if self.active_egress_guard().await.is_none() {
+            return Ok(());
+        }
+        match self.egress_audience(subject).await? {
+            Some(audience) => self.require_egress_to(audience, subject, resource).await,
+            None => Ok(()),
+        }
+    }
+
+    /// [`Self::require_egress`] for an audience that has no subject yet: a
+    /// public link being created (`actor` = its creator).
+    pub async fn require_egress_to(
+        &self,
+        audience: EgressAudience,
+        actor: Subject,
+        resource: Resource,
+    ) -> Result<(), DomainError> {
+        let Some(guard) = self.active_egress_guard().await else {
+            return Ok(());
+        };
+        match resource {
+            Resource::File(id) => guard.require_file_out(audience, actor, id).await,
+            Resource::Folder(id) => guard.require_subtree_out(audience, actor, id).await,
+            Resource::Drive(_)
+            | Resource::Calendar(_)
+            | Resource::AddressBook(_)
+            | Resource::Playlist(_) => Ok(()),
+        }
+    }
+
+    /// Of `file_ids`, the ones `subject` may receive under DLP. Everything,
+    /// for a member of the organization or with DLP off. For listings:
+    /// what may not leave is not shown to those it may not leave to.
+    pub async fn egress_filter(
+        &self,
+        subject: Subject,
+        file_ids: &[Uuid],
+    ) -> Result<HashSet<Uuid>, DomainError> {
+        let Some(guard) = self.active_egress_guard().await else {
+            return Ok(file_ids.iter().copied().collect());
+        };
+        match self.egress_audience(subject).await? {
+            Some(audience) => Ok(guard.files_allowed_out(audience, subject, file_ids).await),
+            None => Ok(file_ids.iter().copied().collect()),
+        }
+    }
+
+    /// Refuse an earlier version of a file to someone outside the
+    /// organization while DLP is on: versions carry no verdict of their
+    /// own, and the current one says nothing about what was removed.
+    pub async fn require_egress_version(
+        &self,
+        subject: Subject,
+        file_id: Uuid,
+    ) -> Result<(), DomainError> {
+        let Some(guard) = self.active_egress_guard().await else {
+            return Ok(());
+        };
+        match self.egress_audience(subject).await? {
+            Some(audience) => guard.require_version_out(audience, subject, file_id).await,
+            None => Ok(()),
+        }
+    }
+
+    /// The `check` gate: a granted `Read` on a `File` by someone outside
+    /// the organization stands only if DLP lets the file out. Fails closed:
+    /// an error deciding is a refusal (the guard audits it).
+    async fn egress_allows_read(&self, subject: Subject, file_id: Uuid) -> bool {
+        let Some(guard) = self.active_egress_guard().await else {
+            return true;
+        };
+        match self.egress_audience(subject).await {
+            Ok(None) => true,
+            Ok(Some(audience)) => guard
+                .files_allowed_out(audience, subject, &[file_id])
+                .await
+                .contains(&file_id),
+            Err(e) => {
+                tracing::error!("data protection: caller kind unknown, refusing read: {e}");
+                false
+            }
         }
     }
 
@@ -1703,9 +1848,20 @@ impl AuthorizationEngine for PgAclEngine {
         let start = std::time::Instant::now();
         let counters = QueryCounters::default();
 
-        let result = self
+        let mut result = self
             .check_inner(subject, permission, resource, &counters)
             .await;
+
+        // Data protection: reading a file is how it leaves the organization.
+        // After the grant decision, so a caller with no grant learns
+        // nothing about the policy; only for outside callers (see
+        // `egress_allows_read`).
+        if let (Ok(true), Permission::Read, Resource::File(file_id)) =
+            (&result, permission, resource)
+            && !self.egress_allows_read(subject, file_id).await
+        {
+            result = Ok(false);
+        }
 
         // Single structured debug line per check. No-op when subscriber
         // filter is at INFO or above. See plan, "Debug instrumentation".
@@ -1783,6 +1939,15 @@ impl AuthorizationEngine for PgAclEngine {
                 // has no role on — rare, but must keep resolving.
                 allowed.insert(*file_id);
             }
+        }
+
+        // Data protection, as in `check`: one query for the whole page.
+        if !allowed.is_empty() && self.egress_guard.get().is_some() {
+            let ids: Vec<Uuid> = allowed.iter().copied().collect();
+            allowed = self.egress_filter(subject, &ids).await.unwrap_or_else(|e| {
+                tracing::error!("data protection: caller kind unknown, refusing reads: {e}");
+                HashSet::new()
+            });
         }
 
         tracing::debug!(

@@ -482,6 +482,15 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
         );
     }
 
+    // `/api/files/{id}/label` — sensitivity labels
+    // (`docs/architecture/data-loss-prevention.md`). Always mounted: with
+    // the organization's policy off, reading says so and setting is a 409.
+    // Not visitor-reachable. Read, Update, Manage or the administrator
+    // role on the file is decided in `DlpService`.
+    files_router = files_router.merge(
+        crate::interfaces::api::handlers::dlp_handler::file_routes().with_state(app_state.clone()),
+    );
+
     // Create routes for batch operations
     let batch_router = GatedRouter::new()
         // File operations

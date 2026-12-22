@@ -285,6 +285,16 @@ pub async fn create_grant(
         }
     }
 
+    // Data protection (M3 phase D): a grant to someone outside the
+    // organization (an external user, or a public-link token) must not
+    // hand out a file — or, on a folder, any file under it — that the
+    // organization's policy keeps inside. The engine decides; reads are
+    // checked again on every visit. Drive membership is checked at read
+    // time only (a drive can hold any number of files).
+    if let Err(e) = authz.require_egress(subject, resource).await {
+        return AppError::from(e).into_response();
+    }
+
     // Single role row in `storage.role_grants`. `ON CONFLICT UPDATE` in
     // the engine makes repeated POSTs with the same (subject, resource)
     // a role refresh, matching the PATCH-style semantics callers expect.
@@ -849,6 +859,12 @@ pub async fn set_role(
         .require(Subject::User(caller_id), Permission::Share, resource)
         .await
     {
+        return AppError::from(e).into_response();
+    }
+
+    // Data protection: this upsert can create a grant as well as change
+    // one, so it is the same door as `create_grant` and gets the same check.
+    if let Err(e) = authz.require_egress(subject, resource).await {
         return AppError::from(e).into_response();
     }
 

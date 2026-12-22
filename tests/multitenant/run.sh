@@ -552,6 +552,22 @@ db_sql -c "SELECT count(*) FROM storage.files WHERE name = 'av-outage.txt' AND t
 db_sql -c "SELECT count(*) FROM storage.files WHERE name = 'av-outage.txt' AND tenant_id = '$TENANT_B'" | grep -qx 1
 echo "   ok: nothing stored in A; B stored as usual"
 
+echo "── 97 data protection: A's policy keeps A's copy in, B's copy is untouched"
+# The scanner from step 96 is down and A has scanning on: a plain server.
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server
+hurl --test "${VARS[@]}" 97_dlp.hurl
+DLP_HASH=$(b3sum --no-names "$HERE/fixtures/dlp-card.txt")
+# The verdict is a row of A's, for A's policy; B (off) has none.
+db_sql -c "SELECT status || ':' || label_key FROM storage.dlp_content_verdicts
+            WHERE tenant_id = '$TENANT_A' AND blob_hash = '$DLP_HASH'" | grep -qx 'matched:confidential'
+db_sql -c "SELECT count(*) FROM storage.dlp_content_verdicts WHERE tenant_id = '$TENANT_B'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM storage.tenant_dlp_policies WHERE tenant_id = '$TENANT_B'" | grep -qx 0
+for needle in 'tenancy.dlp_policy_set' 'dlp.denied.*matched_rule'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: verdict and policy rows in A only"
+
 echo "── server log: no panics, no blob access without a tenant"
 # (`! grep` would never fail the script: `set -e` ignores a negated command.)
 if grep -E "panicked|blob_access_without_tenant" "$WORK/server.log"; then exit 1; fi

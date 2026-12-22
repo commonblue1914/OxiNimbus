@@ -355,6 +355,31 @@ uploads.
 Details: [Virus Scanning of Uploads](/architecture/virus-scanning). Gate
 steps 95–96 cover it against `fake-clamd`.
 
+## Data protection (M3 phase D)
+
+Each tenant has its own DLP policy (`GET`/`PUT /api/admin/tenant/dlp`,
+any administrator of the tenant), off until they turn it on, in both
+modes. The server only needs content search on
+(`OXICLOUD_ENABLE_SEARCH`, the default): the rules read the text the
+content-index worker extracts.
+
+- The policy (`storage.tenant_dlp_policies`), the verdicts
+  (`storage.dlp_content_verdicts`) and the labels people set
+  (`storage.file_labels`) are rows of the tenant, under row-level
+  security. Verdicts are keyed by (tenant, content hash, policy version),
+  as the extraction cache is, so the same bytes in two tenants are judged
+  by each tenant's own policy, and a tenant with DLP off gets none.
+- The worker records verdicts and runs each tenant's re-check after a
+  policy change inside that tenant's scope; the tenants due a re-check
+  are found with one platform-scope read.
+- "Outside" means outside the request's tenant: a public-link visitor of
+  that tenant's link, or that tenant's external users. Another tenant's
+  users never reach the tenant's files at all.
+- The policy is cached per tenant for 15 s in each process.
+
+Details: [Data Loss Prevention and Sensitivity Labels](/architecture/data-loss-prevention).
+Gate step 97 covers it.
+
 ## Tenant administration
 
 `/api/platform/tenants` (default tenant, Owner role, admin scope):
@@ -366,7 +391,8 @@ suspended. Tenant admins manage their own users and sessions through the
 existing `/api/admin/users` and `/api/admin/sessions` (which includes
 naming a successor and `POST /api/admin/users/{id}/handover`), and read
 their storage at `/api/admin/tenant/storage`, and set their link policy
-at `/api/admin/tenant/link-policy`.
+at `/api/admin/tenant/link-policy` and their data-protection policy at
+`/api/admin/tenant/dlp`.
 
 ## Known limits (M1)
 
@@ -402,4 +428,5 @@ at `/api/admin/tenant/link-policy`.
 | Search on two tenants with the same words in names and content: each sees only its own files, names, snippets, counts and suggestions; another tenant's file id is never a hit | `tests/multitenant/80_search.hurl` + index checks in `run.sh`; unit tests in `tantivy_content_index.rs` |
 | OCR: off by default, only the tenant that turned it on sends pictures to Tika, its text found only there; a Tika outage queues the scan again; turning it on later reads the tenant's earlier pictures | `tests/multitenant/90_ocr_switch.hurl` to `94_ocr_backfill.hurl` against `fake-tika` + log checks in `run.sh` |
 | Virus scanning: off by default, one tenant's switch scans and refuses only its own uploads; quarantine rows, references and blob namespace per tenant; another tenant's item 404s; a release allows the bytes in that tenant only; a scanner outage refuses only where scanning is on | `tests/multitenant/95_antivirus.hurl`, `96_antivirus_outage.hurl` against `fake-clamd` + DB, disk, scan-log and audit checks in `run.sh` |
+| Data protection: off by default; one tenant's policy keeps its own copy of some bytes in and leaves another tenant's copy of the same bytes alone; verdict and policy rows per tenant; another tenant's file label 404s, its findings stay empty | `tests/multitenant/97_dlp.hurl` + DB and audit checks in `run.sh` |
 | Context rules, routing, hostname parsing, allowlist | unit tests in `tenant_context.rs`, `tenant_routed_blob_backend.rs`, `tenant_ports.rs`, `middleware/tenant.rs` |

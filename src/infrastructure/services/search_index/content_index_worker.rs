@@ -51,6 +51,18 @@
 //! queue, so one tenant's backlog of scans cannot hold up the others.
 //! When OCR comes on for a tenant, its existing files are queued once
 //! (`queue_ocr_backfills`). Design: `docs/architecture/content-extraction.md`.
+//!
+//! Data protection (M3 phase D, optional): when the tenant has a DLP
+//! policy on, every content this worker resolves also gets a verdict
+//! (`DlpService::record`) under the policy's version, from the same text:
+//! what the rules found, or "unreadable" when there is no text. A blob that
+//! could not be READ gets no verdict (a read failure is not "no text") and
+//! is queued again with a backoff, as for Tika. After a policy change the
+//! tenant's existing files are re-checked by [`ContentIndexWorker::rescan_tick`]:
+//! a walk by content hash from a stored cursor that evaluates the cached
+//! text and queues only what was never extracted. Until a content has a
+//! verdict for the current version, the policy refuses to let it out.
+//! Design: `docs/architecture/data-loss-prevention.md`.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -61,9 +73,11 @@ use tracing::{debug, error, info, instrument, warn};
 use uuid::Uuid;
 
 use crate::application::ports::tenant_switch_ports::switch_default_for_mode;
+use crate::application::services::dlp_service::DlpService;
 use crate::application::services::tenant_switch_service::TenantSwitchService;
 use crate::common::tenant_context;
 use crate::domain::entities::tenant::TenantId;
+use crate::domain::services::dlp_detectors::{CompiledPolicy, Evaluation};
 use crate::infrastructure::services::blob_handler::BlobHandler;
 use crate::infrastructure::services::document_format;
 use crate::infrastructure::services::search_index::tantivy_content_index::{
@@ -108,6 +122,20 @@ const TIKA_DOWN_PAUSE: Duration = Duration::from_secs(30);
 /// (~30 s at the default 1.5 s interval). The first tick runs one.
 const OCR_BACKFILL_TICKS: u64 = 20;
 
+/// Content hashes per DLP re-scan batch. Each may bring up to the
+/// extraction cap of cached text (1 MiB), so this bounds the batch's
+/// memory as much as its time.
+const RESCAN_BATCH: i64 = 50;
+
+/// DLP re-scan batches per tenant per tick.
+const RESCAN_BATCHES_PER_TICK: u32 = 4;
+
+/// Whether extracted text stopped at the cap (`max_text_bytes`): the
+/// extractors truncate on a char boundary, up to 3 bytes short of it.
+fn text_hit_cap(text: &str, max_text_bytes: usize) -> bool {
+    text.len() + 4 > max_text_bytes
+}
+
 /// Retry delay after `attempts` failed tries: 5 s doubling, capped at one
 /// hour (OpenCloud's postprocessing backoff, without its attempt limit:
 /// an outage is not the file's fault).
@@ -131,6 +159,8 @@ pub struct ContentIndexWorker {
     max_extract_file_bytes: u64,
     max_text_bytes: usize,
     ocr: Option<OcrExtractor>,
+    /// Data protection: verdicts and re-scans (`with_dlp`).
+    dlp: Option<Arc<DlpService>>,
     /// Circuit breaker: no Tika call before this instant.
     tika_down_until: Mutex<Option<Instant>>,
 }
@@ -197,6 +227,9 @@ enum BasicResult {
     NoText,
     /// Not read (blob read failure): nothing recorded.
     NotRead,
+    /// A format the built-in extractor turned out not to read: no text,
+    /// nothing recorded.
+    Unsupported,
 }
 
 /// What one file's content came to in this batch.
@@ -205,6 +238,10 @@ enum Resolved {
     Content(Option<String>),
     /// Tika is down: index the name now, queue the file again later.
     RetryLater,
+    /// The blob could not be read: index the name now. No DLP verdict (a
+    /// read failure says nothing about the content); with DLP on the file
+    /// is queued again later.
+    NotRead,
 }
 
 impl ContentIndexWorker {
@@ -226,6 +263,7 @@ impl ContentIndexWorker {
             max_extract_file_bytes,
             max_text_bytes,
             ocr: None,
+            dlp: None,
             tika_down_until: Mutex::new(None),
         }
     }
@@ -233,6 +271,12 @@ impl ContentIndexWorker {
     /// Add the OCR extractor (`OXICLOUD_CONTENT_EXTRACTOR=tika`).
     pub fn with_ocr(mut self, ocr: OcrExtractor) -> Self {
         self.ocr = Some(ocr);
+        self
+    }
+
+    /// Record DLP verdicts and run DLP re-scans, for tenants with a policy on.
+    pub fn with_dlp(mut self, dlp: Arc<DlpService>) -> Self {
+        self.dlp = Some(dlp);
         self
     }
 
@@ -293,6 +337,7 @@ impl ContentIndexWorker {
                 self.queue_ocr_backfills().await;
             }
             self.drain_tick().await;
+            self.rescan_tick().await;
 
             ticks += 1;
             if ticks.is_multiple_of(ORPHAN_SWEEP_TICKS) {
@@ -611,6 +656,24 @@ impl ContentIndexWorker {
             None => false,
         };
 
+        // The tenant's DLP policy, read in its scope. Unreadable: the batch
+        // is indexed, and its files queued again so their verdicts follow
+        // (meanwhile the policy refuses to let them out: no verdict).
+        let (dlp_policy, dlp_broken) = match &self.dlp {
+            Some(dlp) => match dlp.in_force().await {
+                Ok(p) => (p, false),
+                Err(e) => {
+                    error!(%tenant, "DLP policy unreadable, verdicts wait (files queued again): {e}");
+                    (None, true)
+                }
+            },
+            None => (None, false),
+        };
+        let dlp_wanted = dlp_policy.is_some() || dlp_broken;
+        // Per content hash, what the rules should look at: the text (or
+        // none) and whether it stopped at the cap.
+        let mut dlp_inputs: HashMap<String, (Option<String>, bool)> = HashMap::new();
+
         // `supports` lowercases the MIME (and, on a generic MIME, the extension)
         // — 1–2 allocations per call. Classify each file ONCE here and thread the
         // flags through both the wanted-hashes filter and the per-file records
@@ -688,9 +751,25 @@ impl ContentIndexWorker {
                 }
             };
             let content = match resolved {
-                Resolved::Content(content) => content,
+                Resolved::Content(content) => {
+                    if dlp_broken {
+                        retry.push((file_id, attempts_of.get(&file_id).copied().unwrap_or(0)));
+                    } else if dlp_policy.is_some() && !dlp_inputs.contains_key(&blob_hash) {
+                        let partial = content
+                            .as_deref()
+                            .is_some_and(|t| text_hit_cap(t, self.max_text_bytes));
+                        dlp_inputs.insert(blob_hash.clone(), (content.clone(), partial));
+                    }
+                    content
+                }
                 Resolved::RetryLater => {
                     retry.push((file_id, attempts_of.get(&file_id).copied().unwrap_or(0)));
+                    None
+                }
+                Resolved::NotRead => {
+                    if dlp_wanted {
+                        retry.push((file_id, attempts_of.get(&file_id).copied().unwrap_or(0)));
+                    }
                     None
                 }
             };
@@ -723,6 +802,16 @@ impl ContentIndexWorker {
             // Queue rows survive — the next tick retries the whole batch.
             error!("Tantivy batch apply failed (will retry): {e}");
             return Ok(0);
+        }
+
+        // DLP verdicts before the queue rows go: a crash in between
+        // re-processes the batch, and recording is idempotent. A failure
+        // keeps the whole batch queued, as a failed index commit does.
+        if let (Some(dlp), Some(policy)) = (&self.dlp, &dlp_policy)
+            && !dlp_inputs.is_empty()
+        {
+            let verdicts = evaluate_off_runtime(policy.clone(), dlp_inputs).await?;
+            dlp.record(policy.version, &verdicts).await?;
         }
 
         // Only now is the work durable in the index — drop the consumed
@@ -779,7 +868,8 @@ impl ContentIndexWorker {
             }
             Plan::Basic => match self.extract_basic(blob_hash, name, mime).await {
                 BasicResult::Text(text) => Resolved::Content(Some(text)),
-                BasicResult::NoText | BasicResult::NotRead => Resolved::Content(None),
+                BasicResult::NoText | BasicResult::Unsupported => Resolved::Content(None),
+                BasicResult::NotRead => Resolved::NotRead,
             },
             Plan::BasicThenOcr => match self.extract_basic(blob_hash, name, mime).await {
                 BasicResult::Text(text) => Resolved::Content(Some(text)),
@@ -787,7 +877,8 @@ impl ContentIndexWorker {
                     *ocr_calls += 1;
                     self.extract_ocr(blob_hash).await
                 }
-                BasicResult::NotRead => Resolved::Content(None),
+                BasicResult::Unsupported => Resolved::Content(None),
+                BasicResult::NotRead => Resolved::NotRead,
             },
             Plan::Ocr => {
                 *ocr_calls += 1;
@@ -835,7 +926,7 @@ impl ContentIndexWorker {
                     .await;
                 BasicResult::NoText
             }
-            ExtractedText::Unsupported => BasicResult::NotRead,
+            ExtractedText::Unsupported => BasicResult::Unsupported,
         }
     }
 
@@ -854,7 +945,7 @@ impl ContentIndexWorker {
                 warn!(
                     "Content-index blob read failed for {blob_hash} (will retry on next event): {e}"
                 );
-                return Resolved::Content(None);
+                return Resolved::NotRead;
             }
         };
         match ocr.tika.extract(bytes, self.max_text_bytes).await {
@@ -943,7 +1034,166 @@ impl ContentIndexWorker {
             Ok(_) => {}
             Err(e) => error!("Content-index orphan sweep failed: {e}"),
         }
+        if let Some(dlp) = &self.dlp {
+            match tenant_context::platform_scope(dlp.store().sweep_orphaned_verdicts()).await {
+                Ok(0) => {}
+                Ok(n) => debug!("DLP sweep: dropped {n} orphaned verdict(s)"),
+                Err(e) => error!("DLP verdict orphan sweep failed: {e}"),
+            }
+        }
     }
+
+    /// One DLP re-scan step for every tenant whose policy changed since its
+    /// files were last checked. Platform scope to find them; each tenant's
+    /// own scope to work.
+    async fn rescan_tick(&self) {
+        let Some(dlp) = &self.dlp else { return };
+        let due = match tenant_context::platform_scope(dlp.store().tenants_to_rescan()).await {
+            Ok(due) => due,
+            Err(e) => {
+                error!("DLP re-scan: listing tenants failed (will retry): {e}");
+                return;
+            }
+        };
+        for tenant in due {
+            tenant_context::scope(tenant, async {
+                for _ in 0..RESCAN_BATCHES_PER_TICK {
+                    match self.rescan_once(dlp).await {
+                        Ok(true) => {}
+                        Ok(false) => break,
+                        Err(e) => {
+                            error!(%tenant, "DLP re-scan step failed (will retry): {e}");
+                            break;
+                        }
+                    }
+                }
+            })
+            .await;
+        }
+    }
+
+    /// Check the next [`RESCAN_BATCH`] contents of the current tenant from
+    /// the cursor: evaluate the cached text, and queue for extraction what
+    /// was never extracted (the drain then records its verdict). Returns
+    /// whether there is more to do.
+    ///
+    /// Cost: one index range scan on `idx_files_blob_hash` from the cursor
+    /// (row-level security filters other tenants' rows out of it), one
+    /// primary-key read of the cached text per content. The whole pass
+    /// reads each live content of the tenant once.
+    async fn rescan_once(&self, dlp: &Arc<DlpService>) -> Result<bool, DrainError> {
+        let Some(state) = dlp.store().rescan_state().await? else {
+            return Ok(false);
+        };
+        let Some(policy) = dlp.in_force().await? else {
+            return Ok(false);
+        };
+        if policy.version != state.version {
+            // This process's cache is behind the change: next tick.
+            return Ok(false);
+        }
+
+        // (blob_hash, file_id, name, mime, size, text, status, extractor)
+        type Row = (
+            String,
+            Uuid,
+            String,
+            String,
+            i64,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<Row> = sqlx::query_as(
+            "SELECT DISTINCT ON (f.blob_hash)
+                    f.blob_hash, f.id, f.name, f.mime_type, f.size,
+                    b.text, b.status, b.extractor
+               FROM storage.files f
+               LEFT JOIN storage.blob_extracted_text b
+                      ON b.tenant_id = f.tenant_id AND b.blob_hash = f.blob_hash
+              WHERE NOT f.is_trashed
+                AND ($1::text IS NULL OR f.blob_hash > $1)
+              ORDER BY f.blob_hash, f.id
+              LIMIT $2",
+        )
+        .bind(state.cursor.as_deref())
+        .bind(RESCAN_BATCH)
+        .fetch_all(self.maintenance_pool.as_ref())
+        .await?;
+
+        let ocr_on = match &self.ocr {
+            Some(ocr) => ocr.setting.effective().await?,
+            None => false,
+        };
+        let done = (rows.len() as i64) < RESCAN_BATCH;
+        let last = rows.last().map(|r| r.0.clone());
+        let mut inputs: HashMap<String, (Option<String>, bool)> = HashMap::new();
+        let mut to_extract: Vec<Uuid> = Vec::new();
+        for (hash, file_id, name, mime, size, text, status, extractor) in rows {
+            let basic = text_extractor::supports(&name, &mime);
+            let ocr = ocr_on && document_format::ocr_candidate(&name, &mime);
+            let too_large = size as u64 > self.max_extract_file_bytes;
+            let cached = status.map(|status| CachedText {
+                text,
+                status,
+                extractor: extractor.unwrap_or_default(),
+            });
+            match plan_for(basic, ocr, too_large, cached.as_ref()) {
+                Plan::Cached(Some(t)) => {
+                    let partial = text_hit_cap(&t, self.max_text_bytes);
+                    inputs.insert(hash, (Some(t), partial));
+                }
+                Plan::Skip | Plan::Cached(None) | Plan::TooLarge => {
+                    inputs.insert(hash, (None, false));
+                }
+                Plan::Basic | Plan::BasicThenOcr | Plan::Ocr => to_extract.push(file_id),
+            }
+        }
+
+        if !inputs.is_empty() {
+            let verdicts = evaluate_off_runtime(policy.clone(), inputs).await?;
+            dlp.record(policy.version, &verdicts).await?;
+        }
+        if !to_extract.is_empty() {
+            sqlx::query(
+                "INSERT INTO storage.search_index_dirty (file_id, op, tenant_id)
+                 SELECT r.id, 'upsert', auth.current_tenant_id()
+                   FROM unnest($1::uuid[]) AS r(id)",
+            )
+            .bind(&to_extract)
+            .execute(self.maintenance_pool.as_ref())
+            .await?;
+        }
+        dlp.store()
+            .advance_rescan(policy.version, last, done)
+            .await?;
+        if done {
+            info!(
+                "DLP re-scan: every file checked against policy version {}",
+                policy.version
+            );
+        }
+        Ok(!done)
+    }
+}
+
+/// Run the DLP rules over a batch of texts on the blocking pool: matching
+/// up to 1 MiB of text per content is CPU work.
+async fn evaluate_off_runtime(
+    policy: Arc<CompiledPolicy>,
+    inputs: HashMap<String, (Option<String>, bool)>,
+) -> Result<Vec<(String, Evaluation)>, DrainError> {
+    tokio::task::spawn_blocking(move || {
+        inputs
+            .into_iter()
+            .map(|(hash, (text, partial))| {
+                let eval = policy.evaluate(text.as_deref(), partial);
+                (hash, eval)
+            })
+            .collect()
+    })
+    .await
+    .map_err(|e| format!("DLP evaluation: {e}").into())
 }
 
 /// Truncate on a char boundary at most `max_bytes` into `s`.
@@ -962,8 +1212,27 @@ fn truncate_on_char(s: &str, max_bytes: usize) -> String {
 mod tests {
     use super::{
         CachedText, EXTRACTOR_VERSION, Plan, TIKA_EXTRACTOR_VERSION, plan_for, retry_delay_secs,
-        truncate_on_char,
+        text_hit_cap, truncate_on_char,
     };
+
+    /// DLP marks a verdict "partly read" when the text stopped at the cap,
+    /// which the extractors reach on a char boundary up to 3 bytes short.
+    /// Every truncation must count, and a text well under the cap must not:
+    /// a "clean" verdict on a cut text would let unread content out.
+    #[test]
+    fn text_cut_at_the_cap_counts_as_partly_read() {
+        let cap = 16;
+        // A 4-byte character straddling the cap: cut 3 bytes short.
+        let long = format!("{}{}", "a".repeat(13), "😀😀");
+        let cut = truncate_on_char(&long, cap);
+        assert_eq!(cut.len(), 13);
+        assert!(text_hit_cap(&cut, cap));
+        // Cut exactly at the cap.
+        assert!(text_hit_cap(&truncate_on_char(&"a".repeat(40), cap), cap));
+        // Short texts are whole.
+        assert!(!text_hit_cap("short", cap));
+        assert!(!text_hit_cap(&"a".repeat(12), cap));
+    }
 
     fn row(status: &str, extractor: &str, text: Option<&str>) -> CachedText {
         CachedText {

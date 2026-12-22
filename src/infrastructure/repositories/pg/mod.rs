@@ -13,6 +13,7 @@ mod contact_pg_repository;
 pub mod contact_sync_change_pg_repository;
 mod device_code_pg_repository;
 mod displacement;
+pub mod dlp_pg_repository;
 mod drive_pg_repository;
 mod external_mount_repository;
 mod face_pg_repository;

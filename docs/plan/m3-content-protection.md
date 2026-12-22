@@ -309,6 +309,69 @@ Follow-ups (not built):
   by authorized users, audited.
 - Evidence: allow, deny, relabel and retry across REST and DAV doors.
 
+Decision (2026-12-22, recommended and taken while Coleman was away; he can
+overrule it): once an organization has a policy on, files whose text
+cannot be read (pictures without OCR, video, archives, encrypted files,
+files over the extraction limit) **stay inside by default**, with an
+organization switch (`unreadable: allow`) to let them out.
+
+**Result (built 2026-12-22 on main 060a1e8, not yet merged).** Design:
+`docs/architecture/data-loss-prevention.md`.
+
+- "Outside" is a public-link visitor or an external user. WebDAV,
+  CalDAV, CardDAV and the Nextcloud API admit internal users only, so the
+  DAV doors cannot reach an outsider; nothing there needed a change.
+- Policy `GET`/`PUT /api/admin/tenant/dlp` (whole policy per request,
+  closed body; version bumped on every change), findings
+  `GET /api/admin/tenant/dlp/findings`, labels
+  `GET`/`PUT /api/files/{id}/label` (raise: edit rights; lower or remove:
+  manage rights; review: administrators). Migration
+  `20261222000000_dlp_rules_and_labels.sql`: `storage.tenant_dlp_policies`,
+  `storage.dlp_content_verdicts`, `storage.file_labels` (copied with the
+  file by `copy_file_satellites`).
+- Detectors in-tree (`regex`, MIT/Apache, the only new crate): card
+  numbers (Luhn + network prefixes), IBAN (country length + mod-97), US
+  SSN (formatted, SSA exclusions), keywords, patterns (linear-time
+  engine, compiled size capped).
+- Verdicts come from the content-index worker, from the text it already
+  extracts, per (tenant, content hash, policy version); a blob read
+  failure records nothing and is retried; a policy change starts a
+  re-check that walks contents by hash from a cursor. No verdict for the
+  current version = stays inside.
+- Enforcement in the authorization engine for every read of a file by an
+  outsider (`check`, `check_files_read_batch`), so download, preview,
+  thumbnails, metadata, WOPI, collaboration and search follow; listings
+  hide what may not leave; links, grants to external users, a file
+  link's landing, folder ZIPs and old versions check explicitly (folders
+  by one streamed subtree walk). Refusal: `403 DataProtectionBlocked`,
+  or the usual `404` on a read.
+- Audit: `dlp.denied` with reasons `matched_rule`, `labelled`,
+  `not_scanned`, `unreadable`, `partly_read`, `old_version`,
+  `dlp_unavailable` (the plan's `scanner_unavailable`, renamed: it is the
+  policy that is unavailable, not a scanner), `dlp.label_set`,
+  `tenancy.dlp_policy_set`, `tenancy.dlp_policy_rejected`.
+- Checks: `cargo fmt`, `clippy --all-features -D warnings` clean;
+  frontend `npm run check` and Vitest 1,209; unit 1,882; integration
+  2,054 (including a database test that a verdict never goes back to an
+  older policy version); Hurl API 181 files / 4,746 requests, with
+  `tests/api/dlp.hurl` (the policy endpoints, the re-check, verdicts for a
+  card number, clean text and an unreadable file, links, grants, a file
+  link's landing, a share visitor with no session on a folder link,
+  labels, a review, the `unreadable` switch, off again); multi-tenant gate
+  passes (24 files, 614 requests) with step 97: one organization's policy
+  keeps its copy of some bytes in, the other's copy of the same bytes is
+  untouched, verdict and policy rows in the first only.
+
+Not built:
+
+- The plan's **quarantine** action. A rule can label a file and keep it
+  inside; it cannot take a file away from members. An open choice below.
+- Known limits in the design doc: external mounts are outside DLP;
+  "Shared with me" still lists names to an external user; drive
+  membership is checked at read time only; a refused email grant may
+  still have created the guest's account; SSNs only when formatted; only
+  the first 1 MiB of text is checked.
+
 ### E — Network rules
 
 - A trusted-proxy list decides which hop's address is the client's.
@@ -332,6 +395,10 @@ Follow-ups (not built):
 - C (decided 2026-12-18): an infected upload is quarantined, not deleted.
 - C (decided 2026-12-18): a file over the scan size limit is scanned in
   part (OpenCloud).
+- D (decided 2026-12-22, see § D): files DLP cannot read stay inside by
+  default once a policy is on; an organization switch lets them out.
+- D (open): should a DLP rule be able to quarantine a file (take it away
+  from members too), as the plan listed? Not built.
 - F: which PDF page renderer.
 
 ## Working rules

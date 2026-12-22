@@ -95,6 +95,12 @@ pub enum ErrorKind {
     /// [`ErrorKind::TransientBackend`], but its own kind so the
     /// response can tell a client when to come back.
     ScannerUnavailable,
+    /// The organization's data protection (DLP) policy keeps this
+    /// content inside the organization: a public link or a share with
+    /// someone outside it was refused (`DlpService`). Maps to HTTP 403.
+    /// Retrying will not change it; relabelling the file, an
+    /// administrator's review or a policy change might.
+    DataProtectionBlocked,
 }
 
 impl ErrorKind {
@@ -129,6 +135,7 @@ impl ErrorKind {
             ErrorKind::SyncTokenExpired => "SyncTokenExpired",
             ErrorKind::ContentQuarantined => "ContentQuarantined",
             ErrorKind::ScannerUnavailable => "ScannerUnavailable",
+            ErrorKind::DataProtectionBlocked => "DataProtectionBlocked",
         }
     }
 
@@ -159,6 +166,7 @@ impl ErrorKind {
             ErrorKind::SyncTokenExpired => "Sync Token Expired",
             ErrorKind::ContentQuarantined => "Content Quarantined",
             ErrorKind::ScannerUnavailable => "Scanner Unavailable",
+            ErrorKind::DataProtectionBlocked => "Data Protection Blocked",
         }
     }
 }
@@ -285,6 +293,12 @@ impl DomainError {
     /// [`ErrorKind::ScannerUnavailable`].
     pub fn scanner_unavailable<S: Into<String>>(message: S) -> Self {
         Self::new(ErrorKind::ScannerUnavailable, "Upload", message)
+    }
+
+    /// Data protection keeps this content inside the organization. See
+    /// [`ErrorKind::DataProtectionBlocked`].
+    pub fn data_protection_blocked<S: Into<String>>(entity_type: &'static str, message: S) -> Self {
+        Self::new(ErrorKind::DataProtectionBlocked, entity_type, message)
     }
 
     /// Creates an internal error
