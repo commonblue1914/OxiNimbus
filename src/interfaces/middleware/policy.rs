@@ -49,6 +49,7 @@ use crate::application::dtos::user_dto::CurrentCaller;
 use crate::application::ports::scope_ports::{Access, Op, ScopeReq};
 use crate::application::services::scope_policy::{Denial, evaluate};
 use crate::application::services::scope_table::PolicyRegistry;
+use crate::common::config::{server_base_path, without_base_path};
 use crate::common::di::AppState;
 use crate::interfaces::api::policy_declarations::{dav_area, declarations};
 use crate::interfaces::errors::AppError;
@@ -86,9 +87,18 @@ fn registry() -> &'static PolicyRegistry {
 /// resolved path — so a declaration written against the template matches.
 /// Without a `MatchedPath` the request reached no route, and there is
 /// nothing to authorize.
-fn op_for(request: &Request) -> Option<Op> {
+///
+/// The template carries `OXICLOUD_BASE_PATH` when one is set, and no
+/// declaration does. Compared as it came, no operation matched its
+/// declaration, so each got the default policy: any signed-in user, any
+/// scope. A plain user could write the instance's OIDC settings, and a
+/// `files:ro` app password could write files.
+fn op_for(request: &Request, base_path: &str) -> Option<Op> {
     let matched = request.extensions().get::<MatchedPath>()?;
-    op_from_parts(request.method().as_str(), matched.as_str())
+    op_from_parts(
+        request.method().as_str(),
+        without_base_path(matched.as_str(), base_path),
+    )
 }
 
 /// The resolution itself, free of axum so it can be tested directly —
@@ -256,7 +266,7 @@ pub async fn policy_gate_layer(
     request: Request,
     next: Next,
 ) -> Response {
-    let Some(op) = op_for(&request) else {
+    let Some(op) = op_for(&request, server_base_path()) else {
         // No matched route: nothing to authorize, and the router will
         // answer 404 on its own.
         return next.run(request).await;
@@ -407,6 +417,48 @@ mod tests {
         );
     }
     use crate::application::ports::scope_ports::{Access, MinRole, Policy, Scope};
+
+    /// Under `OXICLOUD_BASE_PATH` the gate looked up `/cloud/api/admin/…`,
+    /// found no declaration and admitted any signed-in user. Goes through a
+    /// real nested router: what axum puts into `MatchedPath` is the point.
+    #[tokio::test]
+    async fn a_base_path_does_not_hide_an_operation_from_its_declaration() {
+        use axum::{Router, body::Body, middleware::from_fn, routing::any};
+        use tower::ServiceExt;
+
+        async fn name_op(request: Request, _: Next) -> String {
+            format!("{:?}", op_for(&request, "/cloud"))
+        }
+        let inner = Router::new()
+            .route("/api/admin/settings/oidc", any(|| async {}))
+            .route("/remote.php/dav/files/{user}/{*path}", any(|| async {}))
+            .route_layer(from_fn(name_op));
+        let app = Router::new().nest("/cloud", inner);
+
+        for (method, uri, op) in [
+            (
+                "PUT",
+                "/cloud/api/admin/settings/oidc",
+                Op::Rest("PUT", "/api/admin/settings/oidc"),
+            ),
+            (
+                "PUT",
+                "/cloud/remote.php/dav/files/alice/x.txt",
+                Op::Dav(Scope::Files, Access::ReadWrite),
+            ),
+        ] {
+            let request = Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            let answer = app.clone().oneshot(request).await.unwrap();
+            let named = axum::body::to_bytes(answer.into_body(), 4096)
+                .await
+                .unwrap();
+            assert_eq!(named, format!("{:?}", Some(op)));
+        }
+    }
 
     /// A DAV request resolves to its METHOD, not its path: all three
     /// surfaces have one `any` handler, so a path-keyed lookup could not
@@ -756,7 +808,7 @@ mod tests {
                     move |request: Request, next: Next| {
                         let registry = Arc::clone(&local);
                         async move {
-                            let Some(op) = op_for(&request) else {
+                            let Some(op) = op_for(&request, "") else {
                                 return next.run(request).await;
                             };
                             let policy = registry.compile_one(op).expect("compiles");
@@ -798,7 +850,7 @@ mod tests {
     /// The gate's logic without the `State` it never reads, so a test can
     /// compose it without building an `AppState`.
     async fn gate_without_state(request: Request, next: Next) -> Response {
-        let Some(op) = op_for(&request) else {
+        let Some(op) = op_for(&request, "") else {
             return next.run(request).await;
         };
         let policy = registry().compile_one(op).expect("declarations compile");

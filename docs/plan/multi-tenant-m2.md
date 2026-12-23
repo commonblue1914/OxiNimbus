@@ -480,6 +480,20 @@ Found and fixed while building, each pinned by the test named:
 A second, read-only review of the finished change found no way from one
 tenant to another, and these, all fixed here:
 
+- **Under `OXICLOUD_BASE_PATH` the permission gate matched nothing.** Every
+  operation fell back to "any signed-in user, any scope". On the unfixed
+  build a plain user read and changed the instance's OIDC settings and
+  switched public registration on, and a read-only app password wrote
+  files. Creating admins, changing roles and resetting passwords have a
+  second check in the service and stayed refused. Older than this phase,
+  and single-tenant installs were affected too; servers without a base
+  path were not.
+  (`73_base_path.hurl`; unit tests
+  `a_base_path_does_not_hide_an_operation_from_its_declaration`,
+  `without_base_path_gives_back_the_route`)
+- **Under a base path a forced password change could not be completed**:
+  the way out was refused with everything else. Same cause.
+  (`73_base_path.hurl` section 3)
 - **A tus upload to a WebDAV folder ignored `If-None-Match: *`** and
   replaced the file. (`nc_webdav_write_rules.hurl` section 6)
 - **A lock taken while such an upload was open did not hold** against its
@@ -510,6 +524,9 @@ tenant to another, and these, all fixed here:
 - **Unfinished Nextcloud chunk sessions have no size budget.** Each is
   held to the quotas by itself, several at once are not added up. The tus
   door has such budgets (off by default, as in OpenCloud).
+- **An operation without a declared scope is admitted** by the permission
+  gate with a warning (`authz.scope_undeclared`), not refused. A lookup
+  that finds nothing therefore fails open.
 - **tus on the native `/webdav` URLs**, and OpenCloud's `/dav/spaces/...`
   and `meta/{id}/v` URLs.
 - **Version labels and deletion over the Nextcloud API** (405 today, REST

@@ -512,7 +512,13 @@ pub async fn require_no_password_change_pending_layer(
         .get::<axum::extract::OriginalUri>()
         .map(|uri| uri.0.path().to_owned())
         .unwrap_or_else(|| request.uri().path().to_owned());
-    if is_password_change_pending_allowlisted(request.method(), &full_path) {
+    // `OriginalUri` also keeps `OXICLOUD_BASE_PATH`: compared with it, the
+    // way out of the forced change was itself refused.
+    let route = crate::common::config::without_base_path(
+        &full_path,
+        crate::common::config::server_base_path(),
+    );
+    if is_password_change_pending_allowlisted(request.method(), route) {
         return next.run(request).await;
     }
 

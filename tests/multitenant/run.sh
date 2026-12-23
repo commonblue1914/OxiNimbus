@@ -51,6 +51,7 @@ SQL
 rm -rf "$WORK" && mkdir -p "$WORK/storage"
 
 # start_server [NAME=value …]: the server under test, with extra settings.
+# SERVER_PREFIX=/path if one of them is OXICLOUD_BASE_PATH.
 SERVER_PID=
 TIKA_PID=
 CLAMD_PID=
@@ -73,7 +74,7 @@ env -i PATH="$PATH" HOME="$HOME" \
   "$BIN" >>"$WORK/server.log" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 90); do
-  curl -sf -o /dev/null -H "Host: platform.test" "$BASE/api/config" && break
+  curl -sf -o /dev/null -H "Host: platform.test" "$BASE${SERVER_PREFIX:-}/api/config" && break
   kill -0 $SERVER_PID 2>/dev/null || { echo "server exited:"; tail -40 "$WORK/server.log"; exit 1; }
   sleep 1
 done
@@ -598,6 +599,14 @@ for needle in 'tenancy.secure_view_set' 'secure_view.page_viewed' \
   grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
 done
 echo "   ok: A's switch drew A's pages only; B could not grant the role"
+
+echo "── 73 served under a base path"
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+SERVER_PREFIX=/cloud start_server OXICLOUD_BASE_PATH=/cloud
+hurl --test "${VARS[@]}" --variable "cloud_url=$BASE/cloud" 73_base_path.hurl
+for needle in 'authz.*PUT /api/admin/settings/oidc' 'authz.*scope_not_granted.*files'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
 
 echo "── server log: no panics, no blob access without a tenant"
 # (`! grep` would never fail the script: `set -e` ignores a negated command.)
