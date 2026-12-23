@@ -79,6 +79,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("server", "OXICLOUD_TREE_ETAG_FLUSH_MS"),
     ("server", "OXICLOUD_TRUST_PROXY_CIDR"),
     ("server", "OXICLOUD_TRUST_PROXY_HEADERS"),
+    ("server", "OXICLOUD_NETWORK_RULES_ENFORCE"),
     ("server", "OXICLOUD_WEBDAV_DRIVE_LISTING_PREFIX"),
     ("server", "OXICLOUD_WORKER_THREADS"),
     ("server", "OXICLOUD_MULTI_TENANT"),

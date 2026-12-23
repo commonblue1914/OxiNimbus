@@ -3,6 +3,7 @@ pub mod auth;
 pub mod csrf;
 pub mod dpop;
 pub mod locale;
+pub mod network_rules;
 pub mod policy;
 pub mod rate_limit;
 pub mod security_headers;

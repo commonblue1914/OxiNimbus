@@ -1,8 +1,8 @@
 # Multi-tenant fork — M3 plan (content protection and OCR)
 
-Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A and B merged;
-phase C built on `main` 0b7cc95 (branch `claude/project-thread-3kyeia`),
-not yet merged.
+Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A to D merged
+(D as PR 16, c09fcda); phase E built on `main` c09fcda (branch
+`claude/project-thread-3kyeia`), not yet merged.
 Inputs: [`multi-tenant-m2.md`](multi-tenant-m2.md),
 [`../architecture/multi-tenancy.md`](../architecture/multi-tenancy.md),
 project handoff § M3.
@@ -315,8 +315,8 @@ cannot be read (pictures without OCR, video, archives, encrypted files,
 files over the extraction limit) **stay inside by default**, with an
 organization switch (`unreadable: allow`) to let them out.
 
-**Result (built 2026-12-22 on main 060a1e8, not yet merged).** Design:
-`docs/architecture/data-loss-prevention.md`.
+**Result (built 2026-12-22 on main 060a1e8, merged 2026-12-23 as PR 16).**
+Design: `docs/architecture/data-loss-prevention.md`.
 
 - "Outside" is a public-link visitor or an external user. WebDAV,
   CalDAV, CardDAV and the Nextcloud API admit internal users only, so the
@@ -379,6 +379,74 @@ Not built:
 - Evidence: allowed and blocked addresses on each door; a forged
   `X-Forwarded-For` from an untrusted hop is ignored.
 
+Finding (2026-12-23, before any rule was written): the server took the
+**leftmost** `X-Forwarded-For` entry from a trusted proxy. Behind a proxy
+that appends (nginx's `$proxy_add_x_forwarded_for`, the setting in our own
+deployment guide) that entry is the client's own text, so any client could
+name its address: past the login lockout and the per-address rate limits,
+into audit lines and session records, and past any allow list this phase
+would add. The reading is now right to left, skipping trusted proxies;
+it is part of this phase because the rules mean nothing without it.
+
+Decisions (ours; OpenCloud has no address rules, so there is no default to
+match):
+
+- **Five doors**, each guarded or not: `sign_in`, `web`, `sync`, `admin`,
+  `guests`. The plan's "API" is `web` (a member's REST calls), with
+  `admin` on top for operations that need an administrator; `guests`
+  covers public-link visitors and external users, so an organization can
+  keep links working only from its own network.
+- **Sign-in and sync are refused before any credential is read**, so a
+  guarded sign-in from outside learns nothing about the account. Web,
+  admin and guests are decided once the caller is known, because the
+  same path is a member's call or a visitor's.
+- **An administrator cannot lock themselves out**: a change that would
+  refuse their own address on sign-in, web or admin is refused (409).
+  The operator's way back in after an address change is
+  `OXICLOUD_NETWORK_RULES_ENFORCE=false` (rules kept, nothing refused,
+  logged loudly).
+- **A server that trusts every proxy cannot have rules**: switching on is
+  refused (409), and rules already on refuse every guarded request.
+- Not gated: static files, WOPI's protocol door (its token comes from a
+  gated call), session refresh, the OIDC back-channel logout, health and
+  metrics.
+
+**Result (built 2026-12-23 on main c09fcda, not yet merged).** Design:
+`docs/architecture/network-rules.md`.
+
+- `GET`/`PUT /api/admin/tenant/network` (whole document, closed body,
+  version bumped on every change). Migration
+  `20261223000000_tenant_network_rules.sql`: `auth.tenant_network_rules`
+  under row-level security. No new crate.
+- Client address: `trusted_proxy::client_addr`, used by the gates, the
+  login lockout, rate limits, sessions and the request span. An entry
+  that is not an address makes the address unreadable, which a guarded
+  door refuses.
+- Refusals: `403 NetworkNotAllowed` (plain text off `/api`); rules that
+  cannot be read: `503 NetworkRulesUnavailable` with `Retry-After: 30`.
+  Rules cached per organization for 15 s per process.
+- Audit: `network.denied` (reasons `address_not_allowed`,
+  `address_unknown`, `proxy_trusts_everyone`, `rules_unavailable`,
+  `no_tenant_in_scope`), `tenancy.network_rules_set`,
+  `tenancy.network_rules_rejected`, `config.proxy_trusts_everyone`,
+  `config.network_rules_not_enforced`.
+- Checks: `cargo fmt`, `clippy --all-features -D warnings` clean;
+  frontend `npm run check` and Vitest 1,211; unit 1,913 (including the
+  right-to-left reading and its regression pin); integration 2,087
+  (including the rules store and its version); Hurl API 183 files / 4,817
+  requests, with `tests/api/network_rules.hurl` (main pass, every address
+  trusted: off by default, administrators only, switching on refused,
+  validation) and `tests/api/network_rules_enforced.hurl` (its own pass,
+  loopback trusted: lockout protection, each door refused outside and
+  admitted inside, a client naming an office address in front of its own
+  refused, admin-only rules, off again); multi-tenant gate passes (25
+  files, 631 requests) with step 98: A guards its sync door, A's sync is
+  refused outside its range and admitted inside, A's web app and all of
+  B work from the same address.
+
+Not built: country or device rules, time windows, rules per user or
+group. Known limits are in the design doc.
+
 ### F — Protected viewing
 
 - A "can view (secure)" role, off until an administrator enables it.
@@ -399,6 +467,9 @@ Not built:
   default once a policy is on; an organization switch lets them out.
 - D (open): should a DLP rule be able to quarantine a file (take it away
   from members too), as the plan listed? Not built.
+- E (taken 2026-12-23, see § E): five doors; sign-in and sync refused
+  before credentials are read; no self-lockout; no rules on a server that
+  trusts every proxy.
 - F: which PDF page renderer.
 
 ## Working rules

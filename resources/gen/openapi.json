@@ -4761,7 +4761,7 @@
             }
           },
           "400": {
-            "description": "Malformed policy (unknown field, duplicate key, a rule naming an unknown label, a pattern that does not compile, a limit exceeded)",
+            "description": "Invalid policy (duplicate key, a rule naming an unknown label, a pattern that does not compile, a limit exceeded)",
             "content": {
               "application/json": {
                 "schema": {
@@ -4785,6 +4785,9 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Body not a policy (unknown field, missing field, wrong type)"
           }
         },
         "security": [
@@ -4970,6 +4973,115 @@
           },
           "403": {
             "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/network": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_network_rules",
+        "responses": {
+          "200": {
+            "description": "This organization's network rules (off, with no ranges, if never set), whether this server enforces them and can tell clients apart by address, and the address this request came from",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkRulesDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required, or this address is refused by the rules"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_network_rules",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetNetworkRulesDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Rules replaced; their version goes up. On: a request on a door listed in `restrict` from an address outside every allowed range is refused with 403 `NetworkNotAllowed`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkRulesDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid rules (a range that is not CIDR or has bits set past its prefix, a door listed twice, too many ranges), or rules switched on with no range or no door",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required, or this address is refused by the rules"
+          },
+          "409": {
+            "description": "The rules would refuse the caller's own address on sign-in, web or admin, or this server trusts every address as a proxy and cannot tell clients apart",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Body not a rule set (unknown field, unknown door, missing field, wrong type)"
           }
         },
         "security": [
@@ -12878,6 +12990,9 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Body not a label change (unknown field, wrong type)"
           }
         },
         "security": [
@@ -20850,6 +20965,27 @@
           }
         }
       },
+      "AllowedRange": {
+        "type": "object",
+        "description": "One allowed range, as the administrator wrote it.",
+        "required": [
+          "cidr"
+        ],
+        "properties": {
+          "cidr": {
+            "type": "string",
+            "description": "`203.0.113.0/24`, `2001:db8::/32`, or one address."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What the range is, for people: \"Head office\", \"VPN\"."
+          }
+        },
+        "additionalProperties": false
+      },
       "AntivirusSettingDto": {
         "type": "object",
         "description": "Whether this organization's uploads are scanned for viruses.",
@@ -26213,6 +26349,75 @@
           "on_repair_only"
         ]
       },
+      "NetworkDoor": {
+        "type": "string",
+        "description": "A kind of access an organization can limit to its ranges.\n\nA request belongs to the doors it uses, sometimes more than one: an\nadministrator's call to the admin API is both `web` and `admin`. It is\nadmitted only if every guarded door it uses admits its address.",
+        "enum": [
+          "sign_in",
+          "web",
+          "sync",
+          "admin",
+          "guests"
+        ]
+      },
+      "NetworkRulesDto": {
+        "type": "object",
+        "description": "An organization's network rules, as `GET /api/admin/tenant/network`\nreturns them.",
+        "required": [
+          "enabled",
+          "enforced",
+          "client_addresses_verifiable",
+          "version",
+          "allowed",
+          "restrict"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowedRange"
+            }
+          },
+          "client_addresses_verifiable": {
+            "type": "boolean",
+            "description": "Whether this server can tell clients apart by address. `false` when\nits trusted-proxy setting covers every address\n(`OXICLOUD_TRUST_PROXY_CIDR=0.0.0.0/0`), in which case rules cannot\nbe switched on."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the rules are in force. Off when never set."
+          },
+          "enforced": {
+            "type": "boolean",
+            "description": "Whether this server enforces network rules at all. `false` when the\noperator set `OXICLOUD_NETWORK_RULES_ENFORCE=false` to recover from a\nlockout: the rules are kept but nothing is refused."
+          },
+          "restrict": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkDoor"
+            },
+            "description": "The doors the ranges guard: `sign_in`, `web`, `sync`, `admin`,\n`guests`. A door not listed is open from anywhere."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bumped by every change. 0 when never set."
+          },
+          "your_address": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The address this request came from, as the server sees it: what an\nadministrator needs in a range before guarding sign-in, web or admin."
+          }
+        }
+      },
       "NotificationDto": {
         "type": "object",
         "description": "Wire shape for one notification row. `payload` stays a raw JSON\nvalue — per-kind decoding happens on the FE using the `kind`\ndiscriminant.",
@@ -29241,6 +29446,33 @@
           "review": {
             "type": "boolean",
             "description": "Organization administrators only: record a review of the file's\ncurrent content, so this label decides alone whatever the rules\nfound (clears a false positive, or keeps a file in). Any later edit\nof the file ends the review."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetNetworkRulesDto": {
+        "type": "object",
+        "description": "Body of `PUT /api/admin/tenant/network`: the whole rule set.",
+        "required": [
+          "enabled",
+          "allowed",
+          "restrict"
+        ],
+        "properties": {
+          "allowed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowedRange"
+            }
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "restrict": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NetworkDoor"
+            }
           }
         },
         "additionalProperties": false

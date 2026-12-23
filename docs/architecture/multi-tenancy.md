@@ -380,6 +380,26 @@ content-index worker extracts.
 Details: [Data Loss Prevention and Sensitivity Labels](/architecture/data-loss-prevention).
 Gate step 97 covers it.
 
+## Network rules (M3 phase E)
+
+Each tenant has its own network rules (`GET`/`PUT
+/api/admin/tenant/network`, any administrator of the tenant): the address
+ranges its people may connect from and the doors those ranges guard. Off
+until they turn it on, in both modes.
+
+- The rules are a row of the tenant (`auth.tenant_network_rules`, under
+  row-level security), cached per tenant for 15 s in each process.
+- Both request gates run inside the tenant binding, so a request on a
+  tenant's hostname is judged by that tenant's rules only, and a tenant
+  with no rules refuses nothing.
+- The client's address is read once for the whole server
+  (`OXICLOUD_TRUST_PROXY_CIDR` is the operator's, not a tenant's). A
+  server that trusts every proxy refuses to let any tenant switch rules
+  on.
+
+Details: [Network Rules](/architecture/network-rules). Gate step 98
+covers it.
+
 ## Tenant administration
 
 `/api/platform/tenants` (default tenant, Owner role, admin scope):
@@ -429,4 +449,5 @@ at `/api/admin/tenant/link-policy` and their data-protection policy at
 | OCR: off by default, only the tenant that turned it on sends pictures to Tika, its text found only there; a Tika outage queues the scan again; turning it on later reads the tenant's earlier pictures | `tests/multitenant/90_ocr_switch.hurl` to `94_ocr_backfill.hurl` against `fake-tika` + log checks in `run.sh` |
 | Virus scanning: off by default, one tenant's switch scans and refuses only its own uploads; quarantine rows, references and blob namespace per tenant; another tenant's item 404s; a release allows the bytes in that tenant only; a scanner outage refuses only where scanning is on | `tests/multitenant/95_antivirus.hurl`, `96_antivirus_outage.hurl` against `fake-clamd` + DB, disk, scan-log and audit checks in `run.sh` |
 | Data protection: off by default; one tenant's policy keeps its own copy of some bytes in and leaves another tenant's copy of the same bytes alone; verdict and policy rows per tenant; another tenant's file label 404s, its findings stay empty | `tests/multitenant/97_dlp.hurl` + DB and audit checks in `run.sh` |
+| Network rules: one tenant's rules refuse its own sync clients from outside its range, the other tenant's sync and the first tenant's web app keep working; switching off restores it | `tests/multitenant/98_network_rules.hurl` + audit checks in `run.sh` |
 | Context rules, routing, hostname parsing, allowlist | unit tests in `tenant_context.rs`, `tenant_routed_blob_backend.rs`, `tenant_ports.rs`, `middleware/tenant.rs` |

@@ -196,6 +196,20 @@ export type AdminUsersPageResponse = {
 };
 
 /**
+ * One allowed range, as the administrator wrote it.
+ */
+export type AllowedRange = {
+    /**
+     * `203.0.113.0/24`, `2001:db8::/32`, or one address.
+     */
+    cidr: string;
+    /**
+     * What the range is, for people: "Head office", "VPN".
+     */
+    label?: string | null;
+};
+
+/**
  * Whether this organization's uploads are scanned for viruses.
  */
 export type AntivirusSettingDto = {
@@ -4259,6 +4273,55 @@ export type MoveToTrashRequest = {
 export type Mutates = 'never' | 'always' | 'on_repair_only';
 
 /**
+ * A kind of access an organization can limit to its ranges.
+ *
+ * A request belongs to the doors it uses, sometimes more than one: an
+ * administrator's call to the admin API is both `web` and `admin`. It is
+ * admitted only if every guarded door it uses admits its address.
+ */
+export type NetworkDoor = 'sign_in' | 'web' | 'sync' | 'admin' | 'guests';
+
+/**
+ * An organization's network rules, as `GET /api/admin/tenant/network`
+ * returns them.
+ */
+export type NetworkRulesDto = {
+    allowed: Array<AllowedRange>;
+    /**
+     * Whether this server can tell clients apart by address. `false` when
+     * its trusted-proxy setting covers every address
+     * (`OXICLOUD_TRUST_PROXY_CIDR=0.0.0.0/0`), in which case rules cannot
+     * be switched on.
+     */
+    client_addresses_verifiable: boolean;
+    /**
+     * Whether the rules are in force. Off when never set.
+     */
+    enabled: boolean;
+    /**
+     * Whether this server enforces network rules at all. `false` when the
+     * operator set `OXICLOUD_NETWORK_RULES_ENFORCE=false` to recover from a
+     * lockout: the rules are kept but nothing is refused.
+     */
+    enforced: boolean;
+    /**
+     * The doors the ranges guard: `sign_in`, `web`, `sync`, `admin`,
+     * `guests`. A door not listed is open from anywhere.
+     */
+    restrict: Array<NetworkDoor>;
+    updated_at?: string | null;
+    /**
+     * Bumped by every change. 0 when never set.
+     */
+    version: number;
+    /**
+     * The address this request came from, as the server sees it: what an
+     * administrator needs in a range before guarding sign-in, web or admin.
+     */
+    your_address?: string | null;
+};
+
+/**
  * Wire shape for one notification row. `payload` stays a raw JSON
  * value — per-kind decoding happens on the FE using the `kind`
  * discriminant.
@@ -6601,6 +6664,15 @@ export type SetFileLabelDto = {
      * of the file ends the review.
      */
     review?: boolean;
+};
+
+/**
+ * Body of `PUT /api/admin/tenant/network`: the whole rule set.
+ */
+export type SetNetworkRulesDto = {
+    allowed: Array<AllowedRange>;
+    enabled: boolean;
+    restrict: Array<NetworkDoor>;
 };
 
 /**
@@ -10264,7 +10336,7 @@ export type SetDlpPolicyData = {
 
 export type SetDlpPolicyErrors = {
     /**
-     * Malformed policy (unknown field, duplicate key, a rule naming an unknown label, a pattern that does not compile, a limit exceeded)
+     * Invalid policy (duplicate key, a rule naming an unknown label, a pattern that does not compile, a limit exceeded)
      */
     400: ApiErrorBody;
     /**
@@ -10279,6 +10351,10 @@ export type SetDlpPolicyErrors = {
      * This server cannot check content (content search is off), or the policy removes a label that is still on files
      */
     409: ApiErrorBody;
+    /**
+     * Body not a policy (unknown field, missing field, wrong type)
+     */
+    422: unknown;
 };
 
 export type SetDlpPolicyError = SetDlpPolicyErrors[keyof SetDlpPolicyErrors];
@@ -10397,6 +10473,74 @@ export type SetLinkPolicyResponses = {
 };
 
 export type SetLinkPolicyResponse = SetLinkPolicyResponses[keyof SetLinkPolicyResponses];
+
+export type GetNetworkRulesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/network';
+};
+
+export type GetNetworkRulesErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required, or this address is refused by the rules
+     */
+    403: unknown;
+};
+
+export type GetNetworkRulesResponses = {
+    /**
+     * This organization's network rules (off, with no ranges, if never set), whether this server enforces them and can tell clients apart by address, and the address this request came from
+     */
+    200: NetworkRulesDto;
+};
+
+export type GetNetworkRulesResponse = GetNetworkRulesResponses[keyof GetNetworkRulesResponses];
+
+export type SetNetworkRulesData = {
+    body: SetNetworkRulesDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/network';
+};
+
+export type SetNetworkRulesErrors = {
+    /**
+     * Invalid rules (a range that is not CIDR or has bits set past its prefix, a door listed twice, too many ranges), or rules switched on with no range or no door
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required, or this address is refused by the rules
+     */
+    403: unknown;
+    /**
+     * The rules would refuse the caller's own address on sign-in, web or admin, or this server trusts every address as a proxy and cannot tell clients apart
+     */
+    409: ApiErrorBody;
+    /**
+     * Body not a rule set (unknown field, unknown door, missing field, wrong type)
+     */
+    422: unknown;
+};
+
+export type SetNetworkRulesError = SetNetworkRulesErrors[keyof SetNetworkRulesErrors];
+
+export type SetNetworkRulesResponses = {
+    /**
+     * Rules replaced; their version goes up. On: a request on a door listed in `restrict` from an address outside every allowed range is refused with 403 `NetworkNotAllowed`
+     */
+    200: NetworkRulesDto;
+};
+
+export type SetNetworkRulesResponse = SetNetworkRulesResponses[keyof SetNetworkRulesResponses];
 
 export type GetOcrSettingData = {
     body?: never;
@@ -14421,6 +14565,10 @@ export type SetFileLabelErrors = {
      * Data protection is off in this organization
      */
     409: ApiErrorBody;
+    /**
+     * Body not a label change (unknown field, wrong type)
+     */
+    422: unknown;
 };
 
 export type SetFileLabelError = SetFileLabelErrors[keyof SetFileLabelErrors];

@@ -4219,6 +4219,14 @@ pub struct AppConfig {
     pub content_search: ContentSearchConfig,
     /// Virus scanning of uploads. See [`AntivirusConfig`].
     pub antivirus: AntivirusConfig,
+    /// Whether organizations' network rules (M3 phase E) are enforced.
+    /// `false` is the operator's way back in when an organization locked
+    /// its own administrators out: the rules are kept, nothing is refused,
+    /// and the server says so loudly at startup. Design:
+    /// `docs/architecture/network-rules.md`.
+    ///
+    /// Env: `OXICLOUD_NETWORK_RULES_ENFORCE`. Default `true`.
+    pub network_rules_enforce: bool,
     /// Search-results cache configuration (byte-bounded moka cache)
     pub search_cache: SearchCacheConfig,
     /// WASM plugin runtime configuration
@@ -4381,6 +4389,7 @@ impl Default for AppConfig {
             i18n: I18nConfig::default(),
             content_search: ContentSearchConfig::default(),
             antivirus: AntivirusConfig::default(),
+            network_rules_enforce: true,
             search_cache: SearchCacheConfig::default(),
             plugins: PluginConfig::default(),
             faces: FacesConfig::default(),
@@ -5485,6 +5494,17 @@ impl AppConfig {
             && val > 0
         {
             config.content_search.tika_timeout_secs = val;
+        }
+
+        // Network rules (M3 phase E). Fail loud on a typo: an operator who
+        // meant to switch enforcement off to get back in, or on again
+        // after, must not get the other one silently.
+        if let Ok(v) = env::var("OXICLOUD_NETWORK_RULES_ENFORCE") {
+            config.network_rules_enforce = match v.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => true,
+                "false" | "0" | "no" | "off" => false,
+                _ => panic!("OXICLOUD_NETWORK_RULES_ENFORCE={v:?} is not `true` or `false`"),
+            };
         }
 
         // Virus scanning (M3 phase C)
