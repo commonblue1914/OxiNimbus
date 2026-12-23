@@ -22,12 +22,6 @@ use axum::body::Body;
 use bytes::Bytes;
 use futures::stream::{self, Stream, StreamExt, TryStreamExt};
 use http_body_util::BodyStream;
-// The `Digest` trait (re-exported by both `md5` and `sha2` from the
-// `digest` crate) gives `Md5` and `Sha256` their `new` / `update` /
-// `finalize` methods. Importing once via `sha2` covers both —
-// otherwise every call site would need fully-qualified
-// `<md5::Md5 as md5::Digest>::…` syntax.
-use sha2::Digest as _;
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
@@ -39,6 +33,7 @@ use crate::application::ports::file_ports::StoredBlob;
 use crate::application::services::upload_scan_service::{Admission, UploadScanService};
 use crate::common::mime_detect::{MAGIC_BYTES_LEN, refine_content_type};
 use crate::infrastructure::services::blob_handler::BlobHandler;
+use crate::infrastructure::services::incremental_hasher::IncrementalHasher;
 use crate::interfaces::errors::AppError;
 
 /// Content stored in the chunk store by one upload ingest, NOT yet
@@ -371,6 +366,7 @@ pub async fn ingest_body_to_cas(
     filename: &str,
     claimed_type: &str,
     max_bytes: usize,
+    checksum: Option<ChecksumTee>,
 ) -> Result<IngestedBlob, AppError> {
     let source = BodyStream::new(body).filter_map(|item| async move {
         match item {
@@ -378,7 +374,7 @@ pub async fn ingest_body_to_cas(
             Err(e) => Some(Err(e)),
         }
     });
-    ingest_stream_to_cas(source, dedup, filename, claimed_type, max_bytes, None).await
+    ingest_stream_to_cas(source, dedup, filename, claimed_type, max_bytes, checksum).await
 }
 
 /// Splice a PATCH request body ([RFC 5789]) between the file's untouched
@@ -671,59 +667,6 @@ async fn stream_body_to_path_inner(
     ))
 }
 
-/// Algorithm-agnostic incremental hasher used by [`stream_body_to_path`]
-/// and the [`ChecksumTee`] of chunked-upload completion.
-/// Per-frame `update` is sub-millisecond for all three algorithms at the
-/// 64 KB frame sizes axum's body stream produces, so we don't need
-/// `spawn_blocking` (which the old buffered path used because it hashed
-/// the full multi-MB chunk in one shot).
-pub enum IncrementalHasher {
-    Md5(md5::Md5),
-    Sha1(sha1::Sha1),
-    Sha256(sha2::Sha256),
-    // Boxing — blake3::Hasher is ~1.7 KB on the stack while md5::Md5
-    // (~100 bytes) and sha2::Sha256 (~100 bytes) are tiny; boxing the
-    // outlier keeps the enum size proportional to the common case
-    // rather than the worst case.
-    Blake3(Box<blake3::Hasher>),
-    Adler32(adler2::Adler32),
-}
-
-impl IncrementalHasher {
-    fn new(alg: ChecksumAlg) -> Self {
-        match alg {
-            ChecksumAlg::Md5 => Self::Md5(md5::Md5::new()),
-            ChecksumAlg::Sha1 => Self::Sha1(sha1::Sha1::new()),
-            ChecksumAlg::Sha256 => Self::Sha256(sha2::Sha256::new()),
-            ChecksumAlg::Blake3 => Self::Blake3(Box::new(blake3::Hasher::new())),
-            ChecksumAlg::Adler32 => Self::Adler32(adler2::Adler32::new()),
-        }
-    }
-
-    fn update(&mut self, bytes: &[u8]) {
-        match self {
-            Self::Md5(h) => h.update(bytes),
-            Self::Sha1(h) => h.update(bytes),
-            Self::Sha256(h) => h.update(bytes),
-            Self::Blake3(h) => {
-                h.update(bytes);
-            }
-            Self::Adler32(h) => h.write_slice(bytes),
-        }
-    }
-
-    fn finalize_hex(self) -> String {
-        match self {
-            Self::Md5(h) => crate::common::fmt::hex_lower(&h.finalize()),
-            Self::Sha1(h) => crate::common::fmt::hex_lower(&h.finalize()),
-            Self::Sha256(h) => crate::common::fmt::hex_lower(&h.finalize()),
-            Self::Blake3(h) => h.finalize().to_hex().to_string(),
-            // Big-endian, as RFC 1950 writes it and as OpenCloud prints it.
-            Self::Adler32(h) => format!("{:08x}", h.checksum()),
-        }
-    }
-}
-
 // ── stale-update option shared by the save doors ─────────────────────
 
 /// Request header choosing what happens to an update whose precondition
@@ -770,24 +713,6 @@ pub fn conflicted_copy_put_response(
 mod tests {
     use super::*;
     use bytes::Bytes;
-
-    /// Adler-32 must come out as OpenCloud prints it (big-endian hex,
-    /// zero-padded), whatever the frame boundaries were.
-    #[test]
-    fn adler32_matches_the_reference_value_across_frames() {
-        let mut whole = IncrementalHasher::new(ChecksumAlg::Adler32);
-        whole.update(b"hello world");
-        assert_eq!(whole.finalize_hex(), "1a0b045d");
-        let mut split = IncrementalHasher::new(ChecksumAlg::Adler32);
-        split.update(b"hello");
-        split.update(b" world");
-        assert_eq!(split.finalize_hex(), "1a0b045d");
-        // Empty input: the initial value 1, padded to eight digits.
-        assert_eq!(
-            IncrementalHasher::new(ChecksumAlg::Adler32).finalize_hex(),
-            "00000001"
-        );
-    }
 
     #[tokio::test]
     async fn stream_body_to_path_caps_oversized() {

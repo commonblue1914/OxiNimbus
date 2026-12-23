@@ -791,6 +791,10 @@ HURL_FILES=( \
   # webdav_if_match_race_check.sh, further down.
   "$API_DIR/nc_file_versions.hurl" \
   "$API_DIR/nc_webdav_write_rules.hurl" \
+  # What rclone's Nextcloud mode and the WebDAV test program litmus need
+  # from the same address. Own users, deleted at the end.
+  "$API_DIR/nc_client_checksums.hurl" \
+  "$API_DIR/nc_webdav_copy_lock_mkcol.hurl" \
   "$API_DIR/nc_webdav_client_mtime.hurl" \
   "$API_DIR/nc_report_folder_tree_clock.hurl" \
   "$API_DIR/folder_content_clock.hurl" \

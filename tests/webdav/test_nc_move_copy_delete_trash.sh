@@ -12,10 +12,9 @@
 #             `Overwrite: T` succeed identically. Asserted as
 #             current-behaviour pins so any future "we now
 #             honour Overwrite" change is caught.
-#   G7     — COPY method is not dispatched by handle_nc_webdav,
-#             so it falls through to METHOD_NOT_ALLOWED (405).
-#             Pinned; a future COPY implementation will flip
-#             this to 201/204 and the test will trip.
+#   G7     — COPY answered 405 here until M2 phase E's follow-up.
+#             The full contract (Depth, Overwrite, locks, refusals)
+#             is in tests/api/nc_webdav_copy_lock_mkcol.hurl.
 # =============================================================
 
 set -euo pipefail
@@ -187,24 +186,20 @@ STATUS=$(nc_curl -o /dev/null -w "%{http_code}" -X MOVE \
 pass "G6: folder MOVE relocates the whole subtree"
 
 # ─────────────────────────────────────────────────────────────
-# G7 — COPY method (pinned: not implemented → 405)
+# G7 — COPY a file
 # ─────────────────────────────────────────────────────────────
-echo "  G7: COPY method (pinned: handler not implemented → 405)"
+echo "  G7: COPY file → 201, source kept, same content"
 put_nc_file "g7-source.txt" "G7 contents"
 STATUS=$(nc_curl -o /dev/null -w "%{http_code}" -X COPY \
     -H "Destination: $NC_FILES_BASE/g7-copy.txt" \
     "$NC_FILES_BASE/g7-source.txt")
-case "$STATUS" in
-    405)
-        pass "G7: COPY → 405 METHOD_NOT_ALLOWED (handler not implemented) — pinned"
-        ;;
-    201|204)
-        fail "G7: COPY now succeeds ($STATUS) — handler was implemented; update pin and add positive assertions."
-        ;;
-    *)
-        fail "G7: unexpected status $STATUS"
-        ;;
-esac
+[[ "$STATUS" == "201" ]] \
+    || fail "G7: expected 201 Created, got $STATUS"
+[[ "$(nc_curl -s "$NC_FILES_BASE/g7-source.txt")" == "G7 contents" ]] \
+    || fail "G7: source changed or gone after COPY"
+[[ "$(nc_curl -s "$NC_FILES_BASE/g7-copy.txt")" == "G7 contents" ]] \
+    || fail "G7: copy does not have the source's content"
+pass "G7: COPY → 201, both files have the content"
 
 # ─────────────────────────────────────────────────────────────
 # G8 — DELETE a file → 204 + GET 404 + appears in trash

@@ -182,7 +182,7 @@ async fn handle_filter_files(
         // = ANY($1) query for the whole result set. A failure degrades the
         // property to "unknown" rather than failing the REPORT, since it is
         // presentational — see `super::nc_creation_time`.
-        let file_meta = crate::interfaces::nextcloud::nc_creation_times(
+        let file_facts = crate::interfaces::nextcloud::nc_content_facts(
             &state.repositories.file_metadata_repository,
             &file_uuids,
         )
@@ -230,7 +230,7 @@ async fn handle_filter_files(
                 &user.username,
                 &favorite_ids,
                 dead,
-                super::nc_creation_time(&file_meta, &file.id),
+                file_facts.get(&file.id),
             )
             .map_err(|e| AppError::internal_error(format!("XML write error: {}", e)))?;
         }
@@ -358,7 +358,7 @@ async fn handle_search(
         // = ANY($1) query for the whole result set. A failure degrades the
         // property to "unknown" rather than failing the REPORT, since it is
         // presentational — see `super::nc_creation_time`.
-        let file_meta = crate::interfaces::nextcloud::nc_creation_times(
+        let file_facts = crate::interfaces::nextcloud::nc_content_facts(
             &state.repositories.file_metadata_repository,
             &file_uuids,
         )
@@ -401,7 +401,7 @@ async fn handle_search(
                 &user.username,
                 &favorite_ids,
                 dead,
-                super::nc_creation_time(&file_meta, &file.id),
+                file_facts.get(&file.id),
             )
             .map_err(|e| AppError::internal_error(format!("XML write error: {}", e)))?;
         }
@@ -550,7 +550,7 @@ async fn handle_sync_collection(
     let folder_deads = folders_dead_props_map(&state.webdav_dead_props, &subfolders).await;
     // `nc:creation_time`, batched like the other side channels; see the
     // PROPFIND path above.
-    let file_meta = crate::interfaces::nextcloud::nc_creation_times(
+    let file_facts = crate::interfaces::nextcloud::nc_content_facts(
         &state.repositories.file_metadata_repository,
         &file_uuids,
     )
@@ -574,7 +574,7 @@ async fn handle_sync_collection(
                 &user.username,
                 &favorite_ids,
                 dead,
-                super::nc_creation_time(&file_meta, &file.id),
+                file_facts.get(&file.id),
             )
             .map_err(|e| AppError::internal_error(format!("XML write error: {}", e)))?;
         }

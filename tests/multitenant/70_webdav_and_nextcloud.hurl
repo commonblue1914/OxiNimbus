@@ -16,7 +16,9 @@
 #      credential of that tenant only;
 #   6. COPY/MOVE to another tenant's hostname is refused;
 #   7. a tenant's quota is enforced and reported on these doors;
-#   8. deactivating a user closes them.
+#   8. deactivating a user closes them;
+#   9. a file's checksum is known in the tenant that asked for it, so a
+#      listing does not tell that another tenant has the same content.
 # Refusals are audited with their real reason; run.sh greps the log.
 #
 # Cookies: Hurl's jar follows the Host header, so every login below is
@@ -492,6 +494,116 @@ owner: {{a_app}}
 HTTP 201
 
 
+# The same over the Nextcloud address, which takes locks too.
+LOCK {{base_url}}/remote.php/dav/files/owner/chunked.txt
+Host: {{a_host}}
+Content-Type: application/xml; charset=utf-8
+[BasicAuth]
+owner: {{a_app}}
+```
+<?xml version="1.0" encoding="utf-8"?>
+<D:lockinfo xmlns:D="DAV:">
+  <D:lockscope><D:exclusive/></D:lockscope>
+  <D:locktype><D:write/></D:locktype>
+</D:lockinfo>
+```
+HTTP 200
+[Captures]
+a_nc_lock: xpath "string(//*[local-name()='locktoken']/*[local-name()='href'])"
+
+COPY {{base_url}}/remote.php/dav/files/owner/dav-mt.txt
+Host: {{a_host}}
+Destination: http://{{a_host}}/remote.php/dav/files/owner/chunked.txt
+[BasicAuth]
+owner: {{a_app}}
+HTTP 423
+
+COPY {{base_url}}/remote.php/dav/files/owner/dav-mt.txt
+Host: {{b_host}}
+Destination: http://{{b_host}}/remote.php/dav/files/owner/chunked.txt
+[BasicAuth]
+owner: {{b_app}}
+HTTP 204
+
+GET {{base_url}}/remote.php/dav/files/owner/chunked.txt
+Host: {{b_host}}
+[BasicAuth]
+owner: {{b_app}}
+HTTP 200
+[Asserts]
+body == "content of b, second"
+
+UNLOCK {{base_url}}/remote.php/dav/files/owner/chunked.txt
+Host: {{b_host}}
+Lock-Token: <{{a_nc_lock}}>
+[BasicAuth]
+owner: {{b_app}}
+HTTP *
+[Asserts]
+status >= 400
+status < 500
+
+UNLOCK {{base_url}}/remote.php/dav/files/owner/chunked.txt
+Host: {{a_host}}
+Lock-Token: <{{a_nc_lock}}>
+[BasicAuth]
+owner: {{a_app}}
+HTTP 204
+
+# 9. The same bytes in both tenants, sent with a checksum in A only. The
+# digest is keyed by content: without the tenant in the key, B's listing
+# would show it, and so tell B that somebody else has this very file.
+PUT {{base_url}}/remote.php/dav/files/owner/checksum-mt.txt
+Host: {{a_host}}
+OC-Checksum: SHA1:34cb79360ffff11d79eb5911714413b143e20e94
+[BasicAuth]
+owner: {{a_app}}
+`same bytes, two tenants`
+HTTP 201
+
+PUT {{base_url}}/remote.php/dav/files/owner/checksum-mt.txt
+Host: {{b_host}}
+[BasicAuth]
+owner: {{b_app}}
+`same bytes, two tenants`
+HTTP 201
+
+PROPFIND {{base_url}}/remote.php/dav/files/owner/checksum-mt.txt
+Host: {{a_host}}
+Depth: 0
+[BasicAuth]
+owner: {{a_app}}
+HTTP 207
+[Asserts]
+xpath "string(//*[local-name()='checksum'])" == "SHA1:34cb79360ffff11d79eb5911714413b143e20e94"
+
+PROPFIND {{base_url}}/remote.php/dav/files/owner/checksum-mt.txt
+Host: {{b_host}}
+Depth: 0
+[BasicAuth]
+owner: {{b_app}}
+HTTP 207
+[Asserts]
+xpath "//*[local-name()='checksum']" not exists
+
+PATCH {{base_url}}/remote.php/dav/files/owner/checksum-mt.txt
+Host: {{b_host}}
+X-Recalculate-Hash: md5
+[BasicAuth]
+owner: {{b_app}}
+HTTP 204
+[Asserts]
+header "OC-Checksum" == "MD5:d9637708a6f31257b266884a73cf429f"
+
+PUT {{base_url}}/remote.php/dav/files/owner/checksum-mt.txt
+Host: {{b_host}}
+OC-Checksum: SHA1:0000000000000000000000000000000000000000
+[BasicAuth]
+owner: {{b_app}}
+`damaged on the way`
+HTTP 400
+
+
 # ── 4. Ids of another tenant ──────────────────────────────────
 
 PROPFIND {{base_url}}/remote.php/dav/files/owner/dav-mt.txt
@@ -753,6 +865,13 @@ body == "helloworld"
 # was carried out inside A and reported as done.
 
 MOVE {{base_url}}/remote.php/dav/files/owner/dav-mt.txt
+Host: {{a_host}}
+Destination: http://{{b_host}}/remote.php/dav/files/owner/stolen.txt
+[BasicAuth]
+owner: {{a_app}}
+HTTP 502
+
+COPY {{base_url}}/remote.php/dav/files/owner/dav-mt.txt
 Host: {{a_host}}
 Destination: http://{{b_host}}/remote.php/dav/files/owner/stolen.txt
 [BasicAuth]

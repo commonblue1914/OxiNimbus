@@ -34,8 +34,8 @@ use crate::common::errors::{DomainError, ErrorKind};
 use crate::common::locale::LocaleRegistry;
 use crate::infrastructure::repositories::pg::SharePgRepository;
 use crate::infrastructure::repositories::pg::{
-    FileBlobReadRepository, FileBlobWriteRepository, FileMetadataRepository, FolderDbRepository,
-    RecentChangesPgRepository, TrashDbRepository,
+    ContentChecksumRepository, FileBlobReadRepository, FileBlobWriteRepository,
+    FileMetadataRepository, FolderDbRepository, RecentChangesPgRepository, TrashDbRepository,
 };
 use crate::infrastructure::scheduler::{JobRegistry, SchedulerEngine};
 use crate::infrastructure::services::file_content_cache::{
@@ -842,6 +842,7 @@ impl AppServiceFactory {
 
         // File metadata repository — EXIF/media metadata for images
         let file_metadata_repository = Arc::new(FileMetadataRepository::new(db_pool.clone()));
+        let content_checksum_repository = Arc::new(ContentChecksumRepository::new(db_pool.clone()));
 
         // Recent-changes reads. Built only when the feature is on; the route
         // is gated on the same flag, so an off deployment has neither.
@@ -871,6 +872,7 @@ impl AppServiceFactory {
             file_read_repository,
             file_write_repository,
             file_metadata_repository,
+            content_checksum_repository,
             i18n_repository,
             trash_repository,
             recent_changes_repository,
@@ -949,7 +951,8 @@ impl AppServiceFactory {
                 core.image_transcode_service.clone(),
                 authz.clone(),
             )
-            .with_mount_router(mount_router.clone());
+            .with_mount_router(mount_router.clone())
+            .with_content_checksums(repos.content_checksum_repository.clone());
             if let Some(hook) = resource_access_hook.clone() {
                 svc = svc.with_resource_access_hook(hook);
             }
@@ -4699,6 +4702,8 @@ pub struct RepositoryServices {
     pub file_read_repository: Arc<FileBlobReadRepository>,
     pub file_write_repository: Arc<FileBlobWriteRepository>,
     pub file_metadata_repository: Arc<FileMetadataRepository>,
+    /// SHA-1 / MD5 of stored content, for the sync clients that compare them.
+    pub content_checksum_repository: Arc<ContentChecksumRepository>,
     pub i18n_repository: Arc<FileSystemI18nService>,
     pub trash_repository: Option<Arc<TrashDbRepository>>,
     /// Reads for `GET /api/files/recent-changes`. `None` when

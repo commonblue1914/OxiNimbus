@@ -277,6 +277,36 @@ instance's one base URL.
   `size_mismatch`, `no_chunks`, `unknown_session`. The chunks stay, so the
   client can send the missing one and `MOVE` again.
 
+### What the clients on this address rely on
+
+`/webdav` and `/remote.php/dav/files/{user}` name the same files. What a
+verb means is written once, in `interfaces/api/handlers/dav_ops.rs`,
+`dav_transfer.rs` and `webdav_handler.rs`; the two handlers differ in how a URL names a file and
+in the properties they list. So COPY, LOCK, UNLOCK and the MKCOL rules are
+the same at both, and they share one lock store.
+
+- **Checksums.** rclone's Nextcloud mode wants the SHA-1 of every file it
+  has sent: from the listing, or, when that has none, by `PATCH` +
+  `X-Recalculate-Hash`, and then deletes the file again when the answer is
+  not a 2xx. SHA-1 and MD5 are kept with the content,
+  in `storage.content_checksums`
+  ([content facts](derived-and-attached-blobs.md#content-facts--the-third-shape)),
+  and listed as `oc:checksums` when known. The row belongs to the tenant:
+  keyed by content alone, a listing would tell one tenant that another has
+  the same file.
+- **`OC-Checksum` on an upload is compared** (400, audit
+  `upload.checksum_rejected`, reason `checksum_mismatch`), for a whole-file
+  `PUT` and for the `MOVE` that assembles chunks. Nextcloud only writes it
+  down; OpenCloud refuses, and so does this server. A checksum it cannot
+  compute is ignored.
+- **A locked file refuses every verb that changes it** without the token:
+  423, audit `webdav.write_refused`, reason `locked`. A `LOCK` on a file
+  that has one: `webdav.lock_denied`, reason `already_locked`.
+- **Custom properties** take `Update` on the file, because everybody who
+  sees the file sees them. The favourite star is the reader's own and
+  takes `Read`. They are listed in the same `propstat` as the size and the
+  ETag: the Nextcloud client keeps only the last one with status 200.
+
 ### Nextcloud file versions, tus, quotas
 
 - `/remote.php/dav/versions/{user}/versions/{fileid}` serves the history
@@ -459,6 +489,7 @@ at `/api/admin/tenant/link-policy` and their data-protection policy at
 | Tenant quota counters: triggers keep them in step, pruning takes the oldest versions and never a file, recompute repairs drift, another tenant's writes leave them alone | `tenant_quota_pg_repository.rs` (`--features integration_tests`) |
 | Public links and drops: one tenant's token, visitor session and unlock cookie refused on the other's hostname exactly like an unknown token; links off by default and closed again when the admin switches them off; a drop's file, blob and provenance rows land in its own tenant; audit reasons present, no full token in the log | `tests/multitenant/50_links_and_drops.hurl` + DB, blob and log checks in `run.sh`; `multi_tenant_db_isolation.rs` step 10 |
 | WebDAV and the Nextcloud API on two tenants with the same user name, paths and upload ids: app passwords, pairings, locks, chunk sessions, versions, trash ids, drive markers and tus uploads of one tenant unknown on the other; destinations on another host refused; tenant quota reported and enforced; a deactivated user's client shut out; chunks staged per tenant; no part of an unmatched password in the log | `tests/multitenant/70_webdav_and_nextcloud.hurl` + DB, disk and log checks in `run.sh`; `multi_tenant_db_isolation.rs` step 11 |
+| The same bytes in two tenants, a checksum known in one only; a lock taken at the Nextcloud address of one tenant without effect on the other | `tests/multitenant/70_webdav_and_nextcloud.hurl` sections 3 and 9 + row checks in `run.sh` |
 | An abandoned chunked upload of one tenant removed, another tenant's current one kept | `tests/multitenant/72_chunk_session_expiry.hurl` + disk checks in `run.sh`; unit test in `nextcloud_chunked_upload_service.rs` |
 | Roles and credential scopes hold when the server runs under `OXICLOUD_BASE_PATH` | `tests/multitenant/73_base_path.hurl`; unit test in `middleware/policy.rs` |
 | `/webdav/` listing every drive at its root: each tenant's own drives only, the same drive name in two tenants kept apart, app passwords valid after a restart | `tests/multitenant/71_webdav_drive_root.hurl` |

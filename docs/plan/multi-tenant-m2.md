@@ -1,7 +1,8 @@
 # Multi-tenant fork — M2 plan and results (file platform)
 
-Status: phases A to D merged (fork `main` 05bc7ed0). Phase E built on
-branch `claude/project-thread-dg1wv6`, awaiting review.
+Status: phases A to E merged (fork `main` 333933d1). The phase E
+follow-up (Nextcloud client compatibility) is built on branch
+`claude/project-thread-dg1wv6`, awaiting review.
 Inputs: [`multi-tenant-m1-results.md`](multi-tenant-m1-results.md),
 [`../architecture/multi-tenancy.md`](../architecture/multi-tenancy.md).
 
@@ -511,13 +512,12 @@ tenant to another, and these, all fixed here:
 
 ### Phase E follow-ups
 
-- **Desktop client and rclone were not run.** Neither is installed on the
-  test machine, and the image of `tests/nextcloudcmd` has to be
-  downloaded and built first. The repository's own suite for it exists;
-  it does not know tenants yet.
+- **Desktop client and rclone**: run after the phase was finished, see
+  the next section. The repository's own `tests/nextcloudcmd` does not
+  know tenants yet.
 - **CalDAV, CardDAV and calendars** in multi-tenant mode.
-- **DELETE and MOVE on the Nextcloud door do not enforce WebDAV locks**;
-  the native `/webdav` door does. Pre-existing.
+- ~~DELETE and MOVE on the Nextcloud door do not enforce WebDAV locks~~:
+  done in the follow-up.
 - **`If-None-Match: *` on a PUT is check-then-write**: two clients
   creating the same file at once can both pass it. The second write is an
   overwrite and the first content is kept as a version.
@@ -639,8 +639,102 @@ WebDAV clients (litmus, rclone, nextcloudcmd).
   still end up live inside it: the INSERT of an upload does not lock the
   folder or check that it is not in the trash. `lock_parent` in
   `displacement.rs` would close it, at the price of a statement per upload.
-- **On the Nextcloud door a MOVE still ignores WebDAV locks**, see the
-  phase E follow-ups.
+
+## Phase E follow-up: Nextcloud client compatibility
+
+Built on the fix above.
+
+Real clients were run against the finished phase E. The Nextcloud desktop
+client's command-line version (3.16.7) and rclone 1.76.1 as a plain WebDAV
+client passed on two tenants and single-tenant. Two things failed, with and
+without tenants and before phase E too:
+
+- rclone in its Nextcloud mode (`vendor = nextcloud`): every file;
+- the WebDAV test program litmus 0.13 on `/remote.php/dav/files/{user}/`:
+  16 tests, and 38 of its 41 lock tests did not run. On `/webdav/`, the
+  same files, all 104 passed.
+
+### What was wrong, what it does now
+
+| Finding | Now | Pinned by |
+|---|---|---|
+| The URL of a chunked upload with a slash at the end was a 404, so no file over 10 MiB arrived from rclone | A route for it, all verbs | `nc_client_checksums.hurl` 1 |
+| `PATCH` + `X-Recalculate-Hash` was a 400; rclone deletes a file it gets no checksum for, and skips the deletions of a sync that had an error | 204 + `OC-Checksum`, as Nextcloud; SHA-1 and MD5 kept with the content and listed as `oc:checksums` | `nc_client_checksums.hurl` 2, 3; integration test `a_reaped_content_takes_its_checksums_with_it` |
+| `OC-Checksum` on an upload was ignored | Compared; 400 on a mismatch, nothing stored, chunks kept | `nc_client_checksums.hurl` 4 |
+| COPY was a 405 | The same copy as `/webdav/`: `Depth: 0`, `Overwrite`, quota, permissions | `nc_webdav_copy_lock_mkcol.hurl` 2 |
+| A listing of a file with a custom property was not valid XML: the block used a namespace prefix the document does not declare. With that fixed the Nextcloud client still refused the file: it keeps only the last `propstat` with status 200, and custom properties had one of their own. The existing tests match on `local-name()` and noticed neither | Custom properties are written beside the others, in the one block | unit test `custom_properties_are_listed_where_clients_look_for_them`; `nc_webdav_dead_properties.hurl` step 4; run with the client |
+| MKCOL over a file made a folder of the same name beside it; a MKCOL body was ignored | 405; 415 (400 for XML), as `/webdav/` | `nc_webdav_copy_lock_mkcol.hurl` 4 |
+| No LOCK or UNLOCK; DELETE, MOVE and PROPPATCH ignored locks taken at `/webdav/` | `DAV: 1, 2, 3`, one lock store for both addresses, 423 from every verb that changes the file | `nc_webdav_copy_lock_mkcol.hurl` 5; `70_*` section 3 |
+
+Found on the way, fixed here:
+
+- **A custom property could be set with read access only.** It now takes
+  `Update`, as at `/webdav/`. The favourite star stays the reader's own.
+  (same file, section 6)
+- **A write refused because of a lock left no audit line.**
+  (`webdav.write_refused`; log check in `run.sh`)
+
+### Decisions
+
+- **One implementation for two addresses.** COPY, LOCK, UNLOCK and the
+  rules of MKCOL moved out of the `/webdav/` handler into
+  `interfaces/api/handlers/dav_ops.rs`, which both handlers call. Rejected:
+  a second copy in the Nextcloud handler. What a COPY does to the files is
+  `dav_transfer.rs`, as for `/webdav/` and for every MOVE.
+- **Checksums are content facts**: one row per tenant and content, no
+  reference, removed when the content is. Rejected: a column on
+  `storage.files` (copies and versions would each need it filled in), and
+  computing both for every upload (costs time on every door for clients
+  that mostly never ask).
+- **A mismatching `OC-Checksum` is refused.** Nextcloud stores the file and
+  writes the wrong checksum down; OpenCloud refuses.
+
+### Real clients
+
+nextcloudcmd 3.16.7, rclone 1.76.1 and litmus 0.13, on two tenants'
+hostnames and single-tenant. Run before the fix above went in; MOVE and COPY
+share its code now, so they have to be run again:
+
+| Check | Result | Before |
+|---|---|---|
+| litmus, `/remote.php/dav/files/owner/` | 104 of 104, the 41 lock tests included | 16 failures, 3 of 41 lock tests ran |
+| litmus, `/webdav/` | 104 of 104 | 104 of 104 |
+| rclone, `vendor = nextcloud`: 120 MiB file in chunks, a change, a deletion, purge; `sha256sum` of both sides | passed, no deletion skipped | failed for every file |
+| rclone, `/webdav/`, the same | passed | passed |
+| nextcloudcmd: two devices, change, rename, deletion, 120 MiB file | passed | passed |
+| nextcloudcmd, with a custom property on a file and on a folder (single-tenant) | passed, after the second fix above | the folder did not sync |
+| Tenant A's app password on tenant B, both clients | 401, audited | 401, audited |
+
+### Regression run (2026-12-16, NexusNode01, Docker Desktop + WSL)
+
+| Suite | Result | With the fix above only |
+|---|---|---|
+| `just check` (fmt, clippy `-D warnings`) | clean | clean |
+| `just test` (unit) | 1,804 passed, 3 ignored | 1,800 passed |
+| `just test-integration` | lib 1,970 passed, 3 ignored; `multi_tenant_db_isolation` passed | lib 1,965 passed |
+| `just api-test` (`WOPI_MOCK_PORT=19100`) | 175 of 175 files, 4,609 requests; every later phase passed; storage cleanup: every consistency job clean; litmus not installed, skipped | 173 files, 4,491 requests |
+| `tests/multitenant/run.sh` | PASS: 15 Hurl runs, 493 requests, every DB, disk and log check | PASS, 480 requests |
+| Frontend (`npm run check`, `npm run test:unit`) | clean; 1,180 passed, 2 skipped | clean; 1,180 passed, 2 skipped |
+| OpenAPI | regenerated (`OXICLOUD_VERSION=0.10.1`): unchanged | unchanged |
+
+A first full API run failed one file, `backend_consistency_azure.hurl`:
+the trash of the new tests' deleted users had gone to the admin and pushed
+its folder off the first page of 50. The new tests now empty their trash.
+A first frontend run had one 5-second timeout while the compiler ran beside
+it; alone, all pass.
+
+### Left
+
+- **A property a listing is asked for and does not have** is left out at
+  the Nextcloud address; RFC 4918 wants it named with a 404 (warnings from
+  litmus `propget`, not failures). `/webdav/` does.
+- **`lastmodified` cannot be set on its own** (`PROPPATCH`, used by rclone
+  when only a file's time changed): it is refused, and rclone sends the
+  file again.
+- **A lock outlives the file**: after a DELETE or MOVE the old URL stays
+  locked until the lock is released or runs out.
+- **Deleting or moving a folder does not look for locks inside it**, at
+  either address.
 
 ## Phase D results
 

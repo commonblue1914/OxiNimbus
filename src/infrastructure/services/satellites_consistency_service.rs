@@ -46,8 +46,8 @@
 //!   server-side render path — so there is nothing to regenerate from. Same
 //!   finding shape as the derived case, materially higher stakes.
 //! * `content_facts_orphan` (`anomaly`) — a row in a content-keyed FACTS
-//!   table (`audio.content_metadata`, `storage.content_metadata`) whose
-//!   source Blob is gone. Those tables are the third satellite shape: keyed
+//!   table (`audio.content_metadata`, `storage.content_metadata`,
+//!   `storage.content_checksums`) whose source Blob is gone. Those tables are the third satellite shape: keyed
 //!   by content like `content_derived_blobs`, but holding parsed COLUMNS
 //!   rather than an artifact, so no `blob_hash`, no `ref_count` and no FK
 //!   to cascade from. They are reaped only by
@@ -189,6 +189,12 @@ const FACTS_TABLES: &[FactsTable] = &[
         table: "storage.content_metadata",
         page_sql: facts_page_sql!("storage.content_metadata"),
         delete_sql: facts_delete_sql!("storage.content_metadata"),
+    },
+    FactsTable {
+        tag: "checksums",
+        table: "storage.content_checksums",
+        page_sql: facts_page_sql!("storage.content_checksums"),
+        delete_sql: facts_delete_sql!("storage.content_checksums"),
     },
 ];
 
@@ -416,7 +422,8 @@ impl RecoverableJobHandler for SatellitesConsistencyCheck {
              artifact is missing are deleted too, since derived content is \
              a pure function of its source and re-renders on the next \
              request. Orphaned content-facts rows (audio.content_metadata, \
-             storage.content_metadata) are deleted outright — they hold no \
+             storage.content_metadata, storage.content_checksums) are \
+             deleted outright — they hold no \
              reference, so there is nothing to release, and their source \
              content is gone. file_attached_blobs is never touched: those \
              bytes were uploaded by a user and nothing can recompute them.",
@@ -1193,14 +1200,14 @@ mod integration_tests {
         (source, artifact)
     }
 
-    /// Two orphaned content-facts rows — one per table in `FACTS_TABLES` —
+    /// Orphaned content-facts rows — one per table in `FACTS_TABLES` —
     /// whose `source_hash` names content that exists nowhere.
     ///
     /// Unlike the derived orphan there is no artifact to seed: these rows
     /// hold no `blob_hash`. That IS the shape under test, and it is why
     /// the repair arm here is a plain delete with no reference to release.
     ///
-    /// Both tables are seeded in one go so the test proves phase 3 walks
+    /// All tables are seeded in one go so the test proves phase 3 walks
     /// past the first table. A phase that stopped after `audio` would
     /// otherwise pass every assertion written against it.
     async fn seed_facts_orphans(pool: &sqlx::PgPool, tag: &str) -> String {
@@ -1226,10 +1233,20 @@ mod integration_tests {
         .await
         .expect("seed capture facts orphan");
 
+        sqlx::query(
+            "INSERT INTO storage.content_checksums (source_hash, sha1)
+             VALUES ($1, repeat('0', 40))
+             ON CONFLICT (tenant_id, source_hash) DO NOTHING",
+        )
+        .bind(&source)
+        .execute(pool)
+        .await
+        .expect("seed checksum facts orphan");
+
         source
     }
 
-    /// How many of the two facts tables still hold a row for this hash.
+    /// How many of the facts tables still hold a row for this hash.
     async fn facts_count(pool: &sqlx::PgPool, source: &str) -> i64 {
         let mut total = 0i64;
         for t in FACTS_TABLES {
@@ -1369,7 +1386,7 @@ mod integration_tests {
         );
         assert_eq!(
             facts_count(&pool, &facts_source).await,
-            2,
+            FACTS_TABLES.len() as i64,
             "a read-only run deleted content-facts rows"
         );
         assert_eq!(
@@ -1427,15 +1444,15 @@ mod integration_tests {
             "the freed chunk must be dereferenced and orphaned, so the GC \
              can reclaim it — not unlinked from inside the scan"
         );
-        // BOTH tables, which is the assertion that proves phase 3 did not
+        // EVERY table, which is the assertion that proves phase 3 did not
         // stop after the first entry in FACTS_TABLES. There is no
         // reference to check afterwards — holding none is the defining
         // property of this satellite shape.
         assert_eq!(
             facts_count(&pool, &facts_source).await,
             0,
-            "repair left an orphaned content-facts row behind — if only one \
-             of the two survived, phase 3 stopped after its first table"
+            "repair left an orphaned content-facts row behind — if the first \
+             table was cleared and a later one was not, phase 3 stopped early"
         );
 
         cleanup(&pool, &source, &artifact).await;

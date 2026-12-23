@@ -17,11 +17,11 @@
   - Status + capabilities (`/status.php`, `/index.php/204`, `/ocs/v{1,2}.php/cloud/capabilities`)
   - Login Flow v2 (`/index.php/login/v2`, `…/poll`)
   - OCS user-info + provisioning + sharees-autocomplete shape
-  - WebDAV files (`/remote.php/dav/files/{user}/…`): OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE, MOVE, COPY, PROPPATCH, REPORT
+  - WebDAV files (`/remote.php/dav/files/{user}/…`): OPTIONS, PROPFIND, GET, HEAD, PUT, MKCOL, DELETE, MOVE, COPY, PROPPATCH, LOCK, UNLOCK, REPORT
   - Chunked uploads (`/remote.php/dav/uploads/{user}/{upload_id}/…`)
   - Trashbin DAV (`/remote.php/dav/trashbin/{user}/…`)
   - Avatar + preview
-- Native WebDAV (`/webdav/…`): the same verbs plus LOCK / UNLOCK
+- Native WebDAV (`/webdav/…`): the same verbs, the same code and the same locks
 - Cross-user isolation (security baseline)
 - Auth failures + per-(account, IP) lockout + external-user rejection
 - **Content-integrity round-trip**: when a file is uploaded via WebDAV/NC, its
@@ -153,7 +153,7 @@ collection hrefs didn't end `/` aborted NC desktop with
 
 | ID | Step | Assertions |
 |---|---|---|
-| D1 | `OPTIONS /remote.php/dav/files/admin/` Basic Auth | 200; header `DAV: 1, 3`; header `Allow` lists OPTIONS, GET, HEAD, PUT, DELETE, MKCOL, MOVE, PROPFIND, PROPPATCH, REPORT, SEARCH |
+| D1 | `OPTIONS /remote.php/dav/files/admin/` Basic Auth | 200; header `DAV: 1, 2, 3`; header `Allow` lists OPTIONS, GET, HEAD, PUT, PATCH, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, UNLOCK, REPORT, SEARCH |
 | D2 | `PROPFIND /remote.php/dav/files/admin/` `Depth: 0` | 207; multistatus has exactly 1 `<d:response>`; href is `/remote.php/dav/files/admin/` (trailing `/`); has `<d:resourcetype><d:collection/></d:resourcetype>` and `<oc:fileid>` |
 | D3 | `PROPFIND /remote.php/dav/files/admin/` `Depth: 1` on **empty home** | 207; exactly 1 `<d:response>` (collection only) |
 | D4 | Upload 2 files (`a.txt`, `b.txt`) + create subfolder `sub/` via MKCOL → `PROPFIND Depth: 1` on home | 207; 4 `<d:response>` entries; files have `<d:getcontentlength>` matching their byte count; folder href ends `/`; all 4 have `<oc:fileid>` |

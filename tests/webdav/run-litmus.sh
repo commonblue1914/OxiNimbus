@@ -116,10 +116,18 @@ log "App password created."
 
 # ── 4. Run litmus ─────────────────────────────────────────────────────────────
 
+# The same files have two WebDAV addresses. Only the first was run here, and
+# 16 tests failed on the second without anybody noticing.
 LITMUS_TESTS="${LITMUS_TESTS:-basic copymove props locks}"
-WEBDAV_URL="$base_url/webdav/"
-
-log "Running litmus $LITMUS_TESTS against $WEBDAV_URL"
-TESTS="$LITMUS_TESTS" litmus "$WEBDAV_URL" "$username" "$APP_PASSWORD"
+for WEBDAV_URL in "$base_url/webdav/" "$base_url/remote.php/dav/files/$username/"; do
+    log "Running litmus $LITMUS_TESTS against $WEBDAV_URL"
+    OUT="$(TESTS="$LITMUS_TESTS" litmus "$WEBDAV_URL" "$username" "$APP_PASSWORD" 2>&1 | tee /dev/stderr)" \
+        || die "litmus failed on $WEBDAV_URL"
+    # Without `DAV: 2` litmus warns, skips the 38 lock tests that matter and
+    # still exits 0.
+    if grep -qi "skipped" <<<"$OUT"; then
+        die "litmus skipped tests on $WEBDAV_URL"
+    fi
+done
 
 log "litmus passed."

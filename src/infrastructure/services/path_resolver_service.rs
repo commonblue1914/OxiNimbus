@@ -174,6 +174,22 @@ fn path_lookup_binds(path: &str) -> Option<(&str, &str, String)> {
     Some((path, *filename, parents.join("/")))
 }
 
+impl ResolvedResource {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Folder(folder) => &folder.id,
+            Self::File(file) => &file.id,
+        }
+    }
+
+    pub fn etag(&self) -> &str {
+        match self {
+            Self::Folder(folder) => &folder.etag,
+            Self::File(file) => &file.etag,
+        }
+    }
+}
+
 /// Resolves a WebDAV path to a folder or file in a single SQL round-trip.
 pub struct PathResolverService {
     pool: Arc<PgPool>,

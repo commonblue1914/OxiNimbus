@@ -81,6 +81,28 @@ impl ChecksumAlg {
         }
     }
 
+    /// A checksum as clients write it out: `SHA1:<hex>` (the WebDAV
+    /// spelling) or `sha1 <hex>` (OpenCloud's in tus metadata). Returns the
+    /// digest in lowercase; the error says what is wrong with it.
+    pub fn parse_declared(raw: &str) -> Result<(Self, String), String> {
+        let raw = raw.trim();
+        let (alg, digest) = raw
+            .split_once(' ')
+            .or_else(|| raw.split_once(':'))
+            .ok_or("checksum must be '<algorithm> <hex digest>'")?;
+        let alg = Self::parse_tus(&alg.trim().to_ascii_lowercase()).ok_or_else(|| {
+            format!(
+                "unsupported checksum algorithm '{alg}' (supported: {})",
+                Self::TUS_ALGORITHMS
+            )
+        })?;
+        let digest = digest.trim().to_ascii_lowercase();
+        if digest.len() != alg.hex_len() || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(format!("checksum is not a {} digest in hex", alg.as_str()));
+        }
+        Ok((alg, digest))
+    }
+
     /// Length of this algorithm's digest as lowercase hex.
     pub fn hex_len(self) -> usize {
         match self {

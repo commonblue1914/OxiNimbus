@@ -105,6 +105,7 @@ use std::time::Duration;
 use crate::application::dtos::display_helpers::category_orders_for_filter;
 use crate::application::dtos::geo_dto::{GeoBounds, GeoCluster};
 use crate::application::dtos::search_dto::{SearchCriteriaDto, SearchOrderBy};
+use crate::application::ports::blob_storage_ports::BlobStream;
 use crate::application::ports::storage_ports::FileReadPort;
 use crate::common::errors::DomainError;
 use crate::domain::entities::file::File;
@@ -533,7 +534,12 @@ impl FileBlobReadRepository {
     /// Staleness safety: content updates remap the file to a new hash in
     /// place — the write repository invalidates this cache (shared via
     /// [`Self::blob_hash_cache`]) right after every swap/delete commits.
-    async fn resolve_blob_hash(&self, file_id: &str) -> Result<String, DomainError> {
+    ///
+    /// Public for callers that keep something ABOUT the content: they must
+    /// read it by this hash ([`Self::stream_content`]), not by file id. A
+    /// save between the two would file facts about the new bytes under the
+    /// old hash.
+    pub async fn resolve_blob_hash(&self, file_id: &str) -> Result<String, DomainError> {
         // Fast path: cached (lock-free read, refreshes TTI automatically)
         if let Some(hash) = self.hash_cache.get(file_id) {
             return Ok(hash);
@@ -550,6 +556,11 @@ impl FileBlobReadRepository {
 
         self.hash_cache.insert(file_id.to_owned(), hash.clone());
         Ok(hash)
+    }
+
+    /// The content stored under a hash from [`Self::resolve_blob_hash`].
+    pub async fn stream_content(&self, content_hash: &str) -> Result<BlobStream, DomainError> {
+        self.dedup.read_blob_stream(content_hash).await
     }
 
     /// Drive-scoped media listing for the normalized

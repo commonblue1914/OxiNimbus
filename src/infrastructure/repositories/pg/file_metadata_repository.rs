@@ -8,6 +8,7 @@ use std::sync::Arc;
 use tracing::error;
 
 use crate::common::errors::DomainError;
+use crate::infrastructure::repositories::pg::content_checksum_pg_repository::ContentChecksums;
 use crate::infrastructure::services::exif_service::ExifMetadata;
 
 /// Row shape returned by metadata queries (avoids `clippy::type_complexity`).
@@ -35,6 +36,15 @@ pub struct StoredMetadata {
     pub orientation: Option<i16>,
     pub width: Option<i32>,
     pub height: Option<i32>,
+}
+
+/// What is known about the content of one file, for a Nextcloud listing.
+/// See [`FileMetadataRepository::get_batch`].
+#[derive(Debug, Clone, Default)]
+pub struct ContentFacts {
+    /// The date the content claims for itself (EXIF, document metadata).
+    pub created_at: Option<DateTime<Utc>>,
+    pub checksums: ContentChecksums,
 }
 
 /// Repository for `storage.content_metadata` table operations.
@@ -179,14 +189,16 @@ impl FileMetadataRepository {
         ))
     }
 
-    /// Get metadata for multiple files in a single query.
-    /// Batch-read metadata for a set of files, keyed by file id.
+    /// What a Nextcloud listing needs to know about the content of its
+    /// files, in a single query: the date the content claims, and its
+    /// SHA-1 / MD5 as far as they are known.
     ///
-    /// **Sparse by construction**: files whose content has no
-    /// `storage.content_metadata` row are simply absent from the map, and a
-    /// present row may still carry `created_at = NULL`. Callers must treat both as "the
-    /// content claims no date" rather than defaulting to a file clock —
-    /// see `nc_creation_time` in `interfaces/nextcloud`.
+    /// **Sparse by construction**: files whose content has neither a
+    /// `storage.content_metadata` nor a `storage.content_checksums` row are
+    /// simply absent from the map, and a present entry may still carry
+    /// `created_at = NULL`. Callers must treat both as "the content claims
+    /// no date" rather than defaulting to a file clock — see
+    /// `nc_creation_time` in `interfaces/nextcloud`.
     ///
     /// Takes `&[&str]` rather than `&[String]` because the callers are
     /// PROPFIND/REPORT row loops that already hold borrowed ids and are
@@ -194,58 +206,47 @@ impl FileMetadataRepository {
     pub async fn get_batch(
         &self,
         file_ids: &[&str],
-    ) -> Result<HashMap<String, StoredMetadata>, DomainError> {
+    ) -> Result<HashMap<String, ContentFacts>, DomainError> {
         if file_ids.is_empty() {
             return Ok(HashMap::new());
         }
 
-        let rows: Vec<MetadataRow> = sqlx::query_as(
+        type FactsRow = (
+            String,
+            Option<DateTime<Utc>>,
+            Option<String>,
+            Option<String>,
+        );
+        let rows: Vec<FactsRow> = sqlx::query_as(
             r#"
-            SELECT f.id::text, m.created_at, m.latitude, m.longitude,
-                   m.camera_make, m.camera_model, m.orientation, m.width, m.height
+            SELECT f.id::text, m.created_at, c.sha1, c.md5
               FROM storage.files f
-              JOIN storage.content_metadata m ON m.source_hash = f.blob_hash
+              LEFT JOIN storage.content_metadata m ON m.source_hash = f.blob_hash
+              LEFT JOIN storage.content_checksums c ON c.source_hash = f.blob_hash
              WHERE f.id = ANY($1::uuid[])
+               AND (m.source_hash IS NOT NULL OR c.source_hash IS NOT NULL)
             "#,
         )
         .bind(file_ids)
         .fetch_all(self.pool.as_ref())
         .await
         .map_err(|e| {
-            error!("Failed to batch get file metadata: {}", e);
+            error!("Failed to batch get content facts: {}", e);
             DomainError::internal_error("FileMetadata", format!("get_batch: {e}"))
         })?;
 
-        let mut map = HashMap::with_capacity(rows.len());
-        for (
-            file_id,
-            created_at,
-            latitude,
-            longitude,
-            camera_make,
-            camera_model,
-            orientation,
-            width,
-            height,
-        ) in rows
-        {
-            map.insert(
-                file_id.clone(),
-                StoredMetadata {
+        Ok(rows
+            .into_iter()
+            .map(|(file_id, created_at, sha1, md5)| {
+                (
                     file_id,
-                    created_at,
-                    latitude,
-                    longitude,
-                    camera_make,
-                    camera_model,
-                    orientation,
-                    width,
-                    height,
-                },
-            );
-        }
-
-        Ok(map)
+                    ContentFacts {
+                        created_at,
+                        checksums: ContentChecksums { sha1, md5 },
+                    },
+                )
+            })
+            .collect())
     }
 }
 

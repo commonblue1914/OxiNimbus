@@ -6,6 +6,7 @@ use std::sync::Arc;
 use crate::application::dtos::file_dto::FileDto;
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::blob_storage_ports::BlobStream;
+use crate::application::ports::chunked_upload_ports::ChecksumAlg;
 use crate::application::ports::external_mount_ports::MountStat;
 use crate::application::ports::file_ports::{
     CacheOutcome, FileRetrievalUseCase, OptimizedFileContent, RangeContent,
@@ -16,11 +17,13 @@ use crate::application::services::mount_registry::MountConfig;
 use crate::common::errors::DomainError;
 use crate::domain::services::authorization::{Permission, Resource, Subject};
 use crate::domain::services::external_mount_id::NodeId;
+use crate::infrastructure::repositories::pg::content_checksum_pg_repository::ContentChecksumRepository;
 use crate::infrastructure::repositories::pg::file_blob_read_repository::FileBlobReadRepository;
 use crate::infrastructure::services::file_content_cache::FileContentCache;
 use crate::infrastructure::services::image_transcode_service::{
     ImageTranscodeService, OutputFormat,
 };
+use crate::infrastructure::services::incremental_hasher::IncrementalHasher;
 use crate::infrastructure::services::pg_acl_engine::PgAclEngine;
 use tracing::{debug, info};
 use uuid::Uuid;
@@ -48,6 +51,9 @@ pub struct FileRetrievalService {
     /// to the same hook so service code only knows the trait, not the impl.
     /// `None` for the test/stub path that constructs via [`Self::new`].
     resource_access_hook: Option<Arc<dyn ResourceAccessHook>>,
+    /// Where SHA-1 / MD5 of stored content are kept once computed. `None`
+    /// on the test path: they are then computed every time.
+    content_checksums: Option<Arc<ContentChecksumRepository>>,
 }
 
 impl FileRetrievalService {
@@ -62,6 +68,7 @@ impl FileRetrievalService {
             authz: None,
             mount_router: None,
             resource_access_hook: None,
+            content_checksums: None,
         }
     }
 
@@ -80,6 +87,7 @@ impl FileRetrievalService {
             authz: Some(authz),
             mount_router: None,
             resource_access_hook: None,
+            content_checksums: None,
         }
     }
 
@@ -101,6 +109,13 @@ impl FileRetrievalService {
         self
     }
 
+    /// Builder: attach the store [`Self::content_checksum_with_perms`]
+    /// keeps its results in.
+    pub fn with_content_checksums(mut self, repo: Arc<ContentChecksumRepository>) -> Self {
+        self.content_checksums = Some(repo);
+        self
+    }
+
     /// Test-only constructor: authorization engine without the cache/transcode
     /// tiers. The external-mount read methods only consult `authz` + the
     /// provider, so this is sufficient to exercise their authorization.
@@ -116,6 +131,7 @@ impl FileRetrievalService {
             authz: Some(authz),
             mount_router: None,
             resource_access_hook: None,
+            content_checksums: None,
         }
     }
 
@@ -272,6 +288,93 @@ impl FileRetrievalService {
             )
             .await?;
         cfg.provider.open_read_stream(node_id, range).await
+    }
+
+    /// The checksum of a file's content, lowercase hex.
+    ///
+    /// Needs `Read`: a checksum says which content a file has, so it is for
+    /// the same people who may download it. SHA-1 and MD5 are kept with the
+    /// content once computed and answered from there; anything else, and
+    /// any file on an external mount, is read in full each time. Costs no
+    /// more than a download and is not listed as one in Recent.
+    pub async fn content_checksum_with_perms(
+        &self,
+        file_id: &str,
+        caller_id: Uuid,
+        alg: ChecksumAlg,
+    ) -> Result<String, DomainError> {
+        if let Some((cfg, node)) = self.mount_file_node(file_id) {
+            let content = self
+                .open_mount_file_with_perms(&cfg, &node, caller_id, None)
+                .await?;
+            return Ok(
+                Self::hash_stream(content, vec![IncrementalHasher::new(alg)])
+                    .await?
+                    .remove(0),
+            );
+        }
+
+        self.require_file(file_id, Permission::Read, Subject::User(caller_id))
+            .await?;
+        // One lookup of the hash, and the content is read by it, so a save
+        // in between cannot file the new checksum under the old content.
+        let content_hash = self.file_read.resolve_blob_hash(file_id).await?;
+        let store = self
+            .content_checksums
+            .as_ref()
+            .filter(|_| ContentChecksumRepository::keeps(alg));
+        if let Some(store) = store
+            && let Some(known) = store.get(&content_hash).await?.get(alg)
+        {
+            return Ok(known.to_string());
+        }
+
+        let content = self.file_read.stream_content(&content_hash).await?;
+        let mut digests = Self::hash_stream(
+            content,
+            vec![
+                IncrementalHasher::new(alg),
+                IncrementalHasher::new(ChecksumAlg::Blake3),
+            ],
+        )
+        .await?;
+        let read_back = digests.pop();
+        let digest = digests.remove(0);
+        if read_back.as_deref() != Some(content_hash.as_str()) {
+            // The store handed out other bytes than it was given. The client
+            // gets the checksum of what it would download, so it notices;
+            // keeping it would make the damage outlive a repair.
+            tracing::error!(
+                target: "oxicloud::storage",
+                file_id = %file_id,
+                content_hash = %content_hash,
+                "stored content does not match its own hash; its checksum was not kept",
+            );
+        } else if let Some(store) = store
+            && let Err(e) = store.record(&content_hash, alg, &digest).await
+        {
+            tracing::warn!(error = %e, "could not keep a computed checksum");
+        }
+        Ok(digest)
+    }
+
+    /// Run `content` through every hasher at once; their digests, in order.
+    async fn hash_stream(
+        mut content: BlobStream,
+        mut hashers: Vec<IncrementalHasher>,
+    ) -> Result<Vec<String>, DomainError> {
+        while let Some(frame) = content.next().await {
+            let frame = frame.map_err(|e| {
+                DomainError::internal_error("File", format!("Stream read error: {e}"))
+            })?;
+            for hasher in &mut hashers {
+                hasher.update(&frame);
+            }
+        }
+        Ok(hashers
+            .into_iter()
+            .map(IncrementalHasher::finalize_hex)
+            .collect())
     }
 
     /// If `id` is an `ext:` mount FILE id, return the mount config + node id.

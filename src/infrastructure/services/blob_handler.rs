@@ -1425,6 +1425,10 @@ impl BlobHandler {
                 "capture metadata",
                 "DELETE FROM storage.content_metadata WHERE source_hash = $1",
             ),
+            (
+                "checksums",
+                "DELETE FROM storage.content_checksums WHERE source_hash = $1",
+            ),
         ] {
             match sqlx::query(sql)
                 .bind(source_hash)
@@ -6989,6 +6993,51 @@ mod gc_reference_authority_integration_tests {
              the counter able to VETO collection either — the registry is the \
              authority in both directions."
         );
+    }
+
+    /// Checksums are keyed by content and no foreign key removes them, so
+    /// the reap has to: content that is gone must not leave its SHA-1
+    /// behind. On the way, that a second algorithm joins the first one's
+    /// row instead of replacing it (rclone asks for SHA-1, others for MD5).
+    #[tokio::test]
+    async fn a_reaped_content_takes_its_checksums_with_it() {
+        use crate::application::ports::chunked_upload_ports::ChecksumAlg;
+        use crate::infrastructure::repositories::pg::content_checksum_pg_repository::{
+            ContentChecksumRepository, ContentChecksums,
+        };
+
+        let _gc_test_guard = GC_TEST_SERIALIZER.lock().await;
+        let pool = test_pool().await;
+        let dir = TempDir::new().expect("tempdir");
+        let svc = local_svc(&pool, &dir).await;
+        let checksums = ContentChecksumRepository::new(pool.clone());
+
+        let file_hash = store(&svc, &content(2 * 1024 * 1024)).await;
+        let chunks = manifest_chunks(&pool, &file_hash).await;
+        let (sha1, md5) = ("a".repeat(40), "b".repeat(32));
+        for (alg, hex) in [(ChecksumAlg::Sha1, &sha1), (ChecksumAlg::Md5, &md5)] {
+            checksums
+                .record(&file_hash, alg, hex)
+                .await
+                .expect("record");
+        }
+        let known = checksums.get(&file_hash).await.expect("get");
+
+        age_manifest(&pool, &file_hash).await;
+        svc.garbage_collect().await.expect("gc");
+        let survived = manifest_exists(&pool, &file_hash).await;
+        let left = checksums.get(&file_hash).await.expect("get after gc");
+        cleanup(&pool, &file_hash, Uuid::nil(), &chunks).await;
+
+        assert_eq!(
+            known,
+            ContentChecksums {
+                sha1: Some(sha1),
+                md5: Some(md5),
+            }
+        );
+        assert!(!survived, "fixture: the content must be gone");
+        assert_eq!(left, ContentChecksums::default(), "checksums outlived it");
     }
 
     /// **The contract.** A manifest with a live `storage.files` referrer
