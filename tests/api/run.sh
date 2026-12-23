@@ -698,6 +698,12 @@ HURL_FILES=( \
   "$API_DIR/drives_membership.hurl" \
   "$API_DIR/external_users.hurl" \
   "$API_DIR/search_basic.hurl" \
+  # M3 phase D. Turns the default tenant's DLP policy on and back off
+  # (empty). After every share, link and grant scenario, so a failure
+  # midway that leaves it on cannot refuse their links and guests. Own
+  # member and guest, deleted at the end (the member's drive passes to
+  # the admin).
+  "$API_DIR/dlp.hurl" \
   "$API_DIR/nc_second_user_setup.hurl" \
   "$API_DIR/nc_admin_views_other_user.hurl" \
   "$API_DIR/admin_user_ops.hurl" \

@@ -13,6 +13,7 @@ pub mod collab_ports;
 pub mod compression_ports;
 pub mod content_index_ports;
 pub mod dedup_ports;
+pub mod dlp_ports;
 pub mod email_sender;
 pub mod external_mount_ports;
 pub mod face_ports;

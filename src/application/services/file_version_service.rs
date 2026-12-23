@@ -120,6 +120,13 @@ impl FileVersionService {
     ) -> Result<VersionContent, DomainError> {
         let file = self.require(caller_id, Permission::Read, file_id).await?;
         let version = self.version(file, version_id).await?;
+        // Data protection: `Read` on the file was checked against its
+        // CURRENT content; an earlier version has no verdict of its own,
+        // so it does not go to someone outside the organization while
+        // their DLP policy is on.
+        self.authz
+            .require_egress_version(Subject::User(caller_id), file)
+            .await?;
         let file_name = self
             .file_read
             .get_file_or_trashed(file_id)

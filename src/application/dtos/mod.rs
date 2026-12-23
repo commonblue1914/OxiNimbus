@@ -8,6 +8,7 @@ pub mod contact_dto;
 pub mod content_metadata_dto;
 pub mod device_auth_dto;
 pub mod display_helpers;
+pub mod dlp_dto;
 pub mod drive_dto;
 pub mod favorites_dto;
 pub mod file_dto;

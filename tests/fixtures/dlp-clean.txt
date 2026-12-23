@@ -1,0 +1,2 @@
+OxiNimbus DLP test fixture (synthetic data).
+Picnic menu: lemonade, sandwiches and fruit. Nothing sensitive here.

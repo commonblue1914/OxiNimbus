@@ -241,7 +241,9 @@ export type AntivirusSettingDto = {
  * `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`
  * (403: the virus scanner refused an upload; it is held for the
  * organization's administrators), `ScannerUnavailable` (503 with
- * `Retry-After`: the upload could not be scanned and was not stored).
+ * `Retry-After`: the upload could not be scanned and was not stored),
+ * `DataProtectionBlocked` (403: the organization's DLP policy keeps
+ * the content inside the organization).
  * * Handler-emitted literals: `PasswordLoginDisabled`,
  * `EmailNotVerified`, `RegistrationDisabled`,
  * `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -2160,6 +2162,153 @@ export type DeviceVerifyRequestDto = {
 };
 
 /**
+ * What a rule looks for.
+ */
+export type DlpDetector = 'card_number' | 'iban' | 'us_ssn' | 'keyword' | 'pattern';
+
+/**
+ * A file with a label.
+ */
+export type DlpFindingDto = {
+    /**
+     * The label that counts: the review's, else the more sensitive of the
+     * two.
+     */
+    effective_label?: string | null;
+    file_id: string;
+    folder_id?: string | null;
+    /**
+     * The label a person set, if any.
+     */
+    label?: string | null;
+    /**
+     * How many matches each rule found (by rule key; counted up to 1000).
+     * Never the matched text.
+     */
+    matches: {
+        [key: string]: number;
+    };
+    name: string;
+    /**
+     * An administrator reviewed the file's current content and their
+     * label decides alone.
+     */
+    reviewed: boolean;
+    /**
+     * The label the rules applied to its current content, if any.
+     */
+    rule_label?: string | null;
+};
+
+/**
+ * One page of findings, in file-id order.
+ */
+export type DlpFindingsPageDto = {
+    items: Array<DlpFindingDto>;
+    /**
+     * Pass as `after` for the next page; absent on the last page.
+     */
+    next_after?: string | null;
+};
+
+/**
+ * A sensitivity label.
+ *
+ * Unknown fields are refused, here and in the rule and the policy: a
+ * misspelt `blocks_external` silently ignored would be a label that keeps
+ * nothing in.
+ */
+export type DlpLabel = {
+    /**
+     * Files with this label may not leave the organization: no public
+     * link, no external user.
+     */
+    blocks_external?: boolean;
+    /**
+     * Stable identifier: lowercase letters, digits, `-` and `_`, 1 to 64
+     * characters. Files carry the key, so a label that is still on a file
+     * cannot be removed.
+     */
+    key: string;
+    /**
+     * What people see.
+     */
+    name: string;
+};
+
+/**
+ * An organization's data protection policy.
+ */
+export type DlpPolicyDto = {
+    /**
+     * Whether the server can check content at all (content search on,
+     * `OXICLOUD_ENABLE_SEARCH`). A policy that is on while this is false
+     * refuses every file going outside the organization.
+     */
+    available: boolean;
+    /**
+     * Whether the policy is on. Off by default: nothing is checked and
+     * nothing is refused.
+     */
+    enabled: boolean;
+    /**
+     * Least to most sensitive.
+     */
+    labels: Array<DlpLabel>;
+    /**
+     * Whether the organization's existing files were all checked against
+     * this version. Until then, files not yet reached cannot leave the
+     * organization.
+     */
+    rescan_complete: boolean;
+    rules: Array<DlpRule>;
+    /**
+     * What happens to files whose text cannot be read (pictures without
+     * OCR, video, archives, encrypted files, files over the extraction
+     * size limit): `block` (default) keeps them inside the organization.
+     */
+    unreadable: UnreadablePolicy;
+    updated_at?: string | null;
+    /**
+     * Bumped by every change. Content checked under an older version
+     * counts as not checked.
+     */
+    version: number;
+};
+
+/**
+ * A rule: when its detector finds at least `min_matches` matches in a
+ * file's text, the file gets `label`.
+ */
+export type DlpRule = {
+    detector: DlpDetector;
+    /**
+     * Stable identifier, same form as a label key.
+     */
+    key: string;
+    /**
+     * Words or phrases, for `keyword`.
+     */
+    keywords?: Array<string>;
+    /**
+     * The key of the label a match applies.
+     */
+    label: string;
+    /**
+     * How many matches it takes. Default 1.
+     */
+    min_matches?: number;
+    /**
+     * What administrators see.
+     */
+    name: string;
+    /**
+     * The regular expression, for `pattern`.
+     */
+    pattern?: string | null;
+};
+
+/**
  * Post-redirect DPoP bind DTO — only field is the JWK thumbprint.
  */
 export type DpopBindDto = {
@@ -2919,6 +3068,47 @@ export type FileDto = {
      * stub/legacy files.
      */
     updated_by?: string | null;
+};
+
+/**
+ * A file's sensitivity label, and whether it may go outside the
+ * organization.
+ */
+export type FileLabelDto = {
+    /**
+     * Whether the organization has data protection on. When off, every
+     * other field is empty and `may_leave` is true.
+     */
+    dlp_enabled: boolean;
+    /**
+     * The label that counts.
+     */
+    effective_label?: string | null;
+    /**
+     * The label a person set, if any.
+     */
+    label?: string | null;
+    /**
+     * Whether it may be shared by public link or with external users.
+     */
+    may_leave: boolean;
+    /**
+     * When it may not: `matched_rule`, `labelled`, `not_scanned`,
+     * `unreadable`, `partly_read` or `dlp_unavailable`.
+     */
+    reason?: string | null;
+    /**
+     * An administrator reviewed this content and their label decides.
+     */
+    reviewed: boolean;
+    /**
+     * The label the rules applied to the current content, if any.
+     */
+    rule_label?: string | null;
+    /**
+     * Whether the current content was checked under the current policy.
+     */
+    scanned: boolean;
 };
 
 /**
@@ -6385,6 +6575,35 @@ export type SetAntivirusSettingDto = {
 };
 
 /**
+ * Replace the caller's organization's policy. Every field is required, so
+ * a request always says the whole policy.
+ */
+export type SetDlpPolicyDto = {
+    enabled: boolean;
+    labels: Array<DlpLabel>;
+    rules: Array<DlpRule>;
+    unreadable: UnreadablePolicy;
+};
+
+/**
+ * Set or remove a file's label.
+ */
+export type SetFileLabelDto = {
+    /**
+     * A label key of the organization's policy, or null to remove the
+     * label.
+     */
+    label?: string | null;
+    /**
+     * Organization administrators only: record a review of the file's
+     * current content, so this label decides alone whatever the rules
+     * found (clears a false positive, or keeps a file in). Any later edit
+     * of the file ends the review.
+     */
+    review?: boolean;
+};
+
+/**
  * Turn OCR on or off for the caller's organization.
  */
 export type SetOcrSettingDto = {
@@ -7092,6 +7311,13 @@ export type UnfinishedUploadListDto = {
 export type UnreadCountDto = {
     unread_count: number;
 };
+
+/**
+ * What happens to a file DLP cannot read (a picture without OCR, a
+ * video, an archive, an encrypted file, a file over the extraction size
+ * limit, or text cut at the extraction cap).
+ */
+export type UnreadablePolicy = 'block' | 'allow';
 
 /**
  * Request body for updating an address book.
@@ -10001,6 +10227,116 @@ export type ListPartlyScannedFilesResponses = {
 };
 
 export type ListPartlyScannedFilesResponse = ListPartlyScannedFilesResponses[keyof ListPartlyScannedFilesResponses];
+
+export type GetDlpPolicyData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/dlp';
+};
+
+export type GetDlpPolicyErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetDlpPolicyResponses = {
+    /**
+     * This organization's data-protection policy (off, with no labels or rules, if never set), whether this server can check content, and whether every file has been checked against the current version
+     */
+    200: DlpPolicyDto;
+};
+
+export type GetDlpPolicyResponse = GetDlpPolicyResponses[keyof GetDlpPolicyResponses];
+
+export type SetDlpPolicyData = {
+    body: SetDlpPolicyDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/dlp';
+};
+
+export type SetDlpPolicyErrors = {
+    /**
+     * Malformed policy (unknown field, duplicate key, a rule naming an unknown label, a pattern that does not compile, a limit exceeded)
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * This server cannot check content (content search is off), or the policy removes a label that is still on files
+     */
+    409: ApiErrorBody;
+};
+
+export type SetDlpPolicyError = SetDlpPolicyErrors[keyof SetDlpPolicyErrors];
+
+export type SetDlpPolicyResponses = {
+    /**
+     * Policy replaced; its version goes up and every file is checked again. On: files that match a blocking rule or carry a blocking label cannot be shared by public link or with outside users, nor downloaded by them; files not yet checked against this version are held back the same way until they are
+     */
+    200: DlpPolicyDto;
+};
+
+export type SetDlpPolicyResponse = SetDlpPolicyResponses[keyof SetDlpPolicyResponses];
+
+export type ListDlpFindingsData = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Only files with this label (set by a person or by a rule).
+         */
+        label?: string | null;
+        /**
+         * Continue after this file id (`next_after` of the previous page).
+         */
+        after?: string | null;
+        /**
+         * At most this many files (1–200, default 50).
+         */
+        limit?: number | null;
+    };
+    url: '/api/admin/tenant/dlp/findings';
+};
+
+export type ListDlpFindingsErrors = {
+    /**
+     * Malformed query (limit out of range)
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type ListDlpFindingsError = ListDlpFindingsErrors[keyof ListDlpFindingsErrors];
+
+export type ListDlpFindingsResponses = {
+    /**
+     * Live files with a label (set by hand, or found by a rule of the current policy version), by file id. Match counts only: the matched text is never stored
+     */
+    200: DlpFindingsPageDto;
+};
+
+export type ListDlpFindingsResponse = ListDlpFindingsResponses[keyof ListDlpFindingsResponses];
 
 export type GetLinkPolicyData = {
     body?: never;
@@ -14017,6 +14353,86 @@ export type ReplaceFileContentResponses = {
 };
 
 export type ReplaceFileContentResponse = ReplaceFileContentResponses[keyof ReplaceFileContentResponses];
+
+export type GetFileLabelData = {
+    body?: never;
+    path: {
+        /**
+         * File ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/label';
+};
+
+export type GetFileLabelErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * File not found or not readable
+     */
+    404: ApiErrorBody;
+};
+
+export type GetFileLabelError = GetFileLabelErrors[keyof GetFileLabelErrors];
+
+export type GetFileLabelResponses = {
+    /**
+     * The file's label (by hand and by rule), whether it has been checked against the current policy, and whether it may be shared outside the organization (with the reason when not)
+     */
+    200: FileLabelDto;
+};
+
+export type GetFileLabelResponse = GetFileLabelResponses[keyof GetFileLabelResponses];
+
+export type SetFileLabelData = {
+    body: SetFileLabelDto;
+    path: {
+        /**
+         * File ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/label';
+};
+
+export type SetFileLabelErrors = {
+    /**
+     * Unknown label
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not allowed to change this file's label
+     */
+    403: ApiErrorBody;
+    /**
+     * File not found or not readable
+     */
+    404: ApiErrorBody;
+    /**
+     * Data protection is off in this organization
+     */
+    409: ApiErrorBody;
+};
+
+export type SetFileLabelError = SetFileLabelErrors[keyof SetFileLabelErrors];
+
+export type SetFileLabelResponses = {
+    /**
+     * Label set. Raising it needs edit rights on the file; lowering or removing it needs manage rights; a review (an administrator's decision about this exact content, which then overrides the rules) needs the administrator role
+     */
+    200: FileLabelDto;
+};
+
+export type SetFileLabelResponse = SetFileLabelResponses[keyof SetFileLabelResponses];
 
 export type DeltaFileManifestData = {
     body?: never;

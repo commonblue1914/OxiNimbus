@@ -12,6 +12,7 @@ pub mod collab_wire;
 pub mod contact_service;
 pub mod delta_upload_service;
 pub mod device_auth_service;
+pub mod dlp_service;
 pub mod drive_management_service;
 pub mod drive_policy_defaults_service;
 pub mod external_identity_service;

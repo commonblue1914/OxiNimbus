@@ -5,6 +5,7 @@ pub mod calendar_event;
 pub mod calendar_todo;
 pub mod contact;
 pub mod device_code;
+pub mod dlp;
 pub mod drive;
 pub mod entity_errors;
 pub mod face;

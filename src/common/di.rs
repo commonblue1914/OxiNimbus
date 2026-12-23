@@ -898,6 +898,7 @@ impl AppServiceFactory {
             Arc<dyn crate::application::ports::resource_access_hook::ResourceAccessHook>,
         >,
         bus: &Arc<crate::infrastructure::services::in_process_message_bus::InProcessMessageBus>,
+        dlp_service: Arc<crate::application::services::dlp_service::DlpService>,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
         // trait object so the wire remains stable across future bus
@@ -1144,6 +1145,7 @@ impl AppServiceFactory {
         tracing::info!("Application services initialized");
 
         ApplicationServices {
+            dlp_service,
             file_version_service,
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
@@ -1836,6 +1838,18 @@ impl AppServiceFactory {
                 if let Some(ocr) = self.create_ocr_extractor(maintenance_pool) {
                     worker = worker.with_ocr(ocr);
                 }
+                // Its own DLP service on the maintenance pool: verdicts and
+                // the re-scan are background work.
+                worker = worker.with_dlp(Arc::new(
+                    crate::application::services::dlp_service::DlpService::new(
+                        Arc::new(
+                            crate::infrastructure::repositories::pg::dlp_pg_repository::DlpPgRepository::new(
+                                maintenance_pool.clone(),
+                            ),
+                        ),
+                        true,
+                    ),
+                ));
                 worker.start(needs_reseed);
                 tracing::info!("Content-index worker initialized");
             }
@@ -2457,6 +2471,19 @@ impl AppServiceFactory {
         // worker starts further down with the maintenance pool.
         let content_index = self.create_content_index();
 
+        // 3e. Data protection (DLP, M3 phase D). Verdicts come from the
+        // content-index worker, so DLP is available exactly when the index
+        // is. The engine asks it before a file leaves the organization.
+        let dlp_service = Arc::new(crate::application::services::dlp_service::DlpService::new(
+            Arc::new(
+                crate::infrastructure::repositories::pg::dlp_pg_repository::DlpPgRepository::new(
+                    pool.clone(),
+                ),
+            ),
+            content_index.is_some(),
+        ));
+        authorization.set_egress_guard(dlp_service.clone());
+
         // Single plugin manager, surfaced as its two ports: the dispatch port
         // (shared by every event bridge — file uploads here, user logins at the
         // auth-services wiring below) and the management port (stored on
@@ -2498,6 +2525,7 @@ impl AppServiceFactory {
             mount_router.clone(),
             Some(resource_access_hook.clone()),
             &bus,
+            dlp_service.clone(),
         );
 
         // 5. Share service
@@ -4662,6 +4690,9 @@ pub struct ApplicationServices {
     pub webdav_sync_collection_service: Arc<
         crate::application::services::webdav_sync_collection_service::WebdavSyncCollectionService,
     >,
+    /// Data protection and sensitivity labels (M3 phase D). Always built:
+    /// off per organization until its administrators turn it on.
+    pub dlp_service: Arc<crate::application::services::dlp_service::DlpService>,
 }
 
 /// Container for authentication services

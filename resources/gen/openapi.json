@@ -4695,6 +4695,201 @@
         }
       }
     },
+    "/api/admin/tenant/dlp": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_dlp_policy",
+        "responses": {
+          "200": {
+            "description": "This organization's data-protection policy (off, with no labels or rules, if never set), whether this server can check content, and whether every file has been checked against the current version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DlpPolicyDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_dlp_policy",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetDlpPolicyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Policy replaced; its version goes up and every file is checked again. On: files that match a blocking rule or carry a blocking label cannot be shared by public link or with outside users, nor downloaded by them; files not yet checked against this version are held back the same way until they are",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DlpPolicyDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed policy (unknown field, duplicate key, a rule naming an unknown label, a pattern that does not compile, a limit exceeded)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "409": {
+            "description": "This server cannot check content (content search is off), or the policy removes a label that is still on files",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/dlp/findings": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "list_dlp_findings",
+        "parameters": [
+          {
+            "name": "label",
+            "in": "query",
+            "description": "Only files with this label (set by a person or by a rule).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "Continue after this file id (`next_after` of the previous page).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most this many files (1–200, default 50).",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Live files with a label (set by hand, or found by a rule of the current policy version), by file id. Match counts only: the matched text is never stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DlpFindingsPageDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Malformed query (limit out of range)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      }
+    },
     "/api/admin/tenant/link-policy": {
       "get": {
         "tags": [
@@ -12526,6 +12721,156 @@
           },
           "507": {
             "description": "Storage quota exceeded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/label": {
+      "get": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "get_file_label",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's label (by hand and by rule), whether it has been checked against the current policy, and whether it may be shared outside the organization (with the reason when not)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileLabelDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "File not found or not readable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "files"
+        ],
+        "operationId": "set_file_label",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File ID",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetFileLabelDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Label set. Raising it needs edit rights on the file; lowering or removing it needs manage rights; a review (an administrator's decision about this exact content, which then overrides the rules) needs the administrator role",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileLabelDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Unknown label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not allowed to change this file's label",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "File not found or not readable",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Data protection is off in this organization",
             "content": {
               "application/json": {
                 "schema": {
@@ -20525,7 +20870,7 @@
       },
       "ApiErrorBody": {
         "type": "object",
-        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
+        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
         "required": [
           "status",
           "message",
@@ -23354,6 +23699,230 @@
           }
         }
       },
+      "DlpDetector": {
+        "type": "string",
+        "description": "What a rule looks for.",
+        "enum": [
+          "card_number",
+          "iban",
+          "us_ssn",
+          "keyword",
+          "pattern"
+        ]
+      },
+      "DlpFindingDto": {
+        "type": "object",
+        "description": "A file with a label.",
+        "required": [
+          "file_id",
+          "name",
+          "reviewed",
+          "matches"
+        ],
+        "properties": {
+          "effective_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label that counts: the review's, else the more sensitive of the\ntwo."
+          },
+          "file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "folder_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label a person set, if any."
+          },
+          "matches": {
+            "type": "object",
+            "description": "How many matches each rule found (by rule key; counted up to 1000).\nNever the matched text.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "name": {
+            "type": "string"
+          },
+          "reviewed": {
+            "type": "boolean",
+            "description": "An administrator reviewed the file's current content and their\nlabel decides alone."
+          },
+          "rule_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label the rules applied to its current content, if any."
+          }
+        }
+      },
+      "DlpFindingsPageDto": {
+        "type": "object",
+        "description": "One page of findings, in file-id order.",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DlpFindingDto"
+            }
+          },
+          "next_after": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Pass as `after` for the next page; absent on the last page."
+          }
+        }
+      },
+      "DlpLabel": {
+        "type": "object",
+        "description": "A sensitivity label.\n\nUnknown fields are refused, here and in the rule and the policy: a\nmisspelt `blocks_external` silently ignored would be a label that keeps\nnothing in.",
+        "required": [
+          "key",
+          "name"
+        ],
+        "properties": {
+          "blocks_external": {
+            "type": "boolean",
+            "description": "Files with this label may not leave the organization: no public\nlink, no external user."
+          },
+          "key": {
+            "type": "string",
+            "description": "Stable identifier: lowercase letters, digits, `-` and `_`, 1 to 64\ncharacters. Files carry the key, so a label that is still on a file\ncannot be removed."
+          },
+          "name": {
+            "type": "string",
+            "description": "What people see."
+          }
+        },
+        "additionalProperties": false
+      },
+      "DlpPolicyDto": {
+        "type": "object",
+        "description": "An organization's data protection policy.",
+        "required": [
+          "enabled",
+          "available",
+          "version",
+          "rescan_complete",
+          "unreadable",
+          "labels",
+          "rules"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Whether the server can check content at all (content search on,\n`OXICLOUD_ENABLE_SEARCH`). A policy that is on while this is false\nrefuses every file going outside the organization."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the policy is on. Off by default: nothing is checked and\nnothing is refused."
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DlpLabel"
+            },
+            "description": "Least to most sensitive."
+          },
+          "rescan_complete": {
+            "type": "boolean",
+            "description": "Whether the organization's existing files were all checked against\nthis version. Until then, files not yet reached cannot leave the\norganization."
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DlpRule"
+            }
+          },
+          "unreadable": {
+            "$ref": "#/components/schemas/UnreadablePolicy",
+            "description": "What happens to files whose text cannot be read (pictures without\nOCR, video, archives, encrypted files, files over the extraction\nsize limit): `block` (default) keeps them inside the organization."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bumped by every change. Content checked under an older version\ncounts as not checked."
+          }
+        }
+      },
+      "DlpRule": {
+        "type": "object",
+        "description": "A rule: when its detector finds at least `min_matches` matches in a\nfile's text, the file gets `label`.",
+        "required": [
+          "key",
+          "name",
+          "detector",
+          "label"
+        ],
+        "properties": {
+          "detector": {
+            "$ref": "#/components/schemas/DlpDetector"
+          },
+          "key": {
+            "type": "string",
+            "description": "Stable identifier, same form as a label key."
+          },
+          "keywords": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Words or phrases, for `keyword`."
+          },
+          "label": {
+            "type": "string",
+            "description": "The key of the label a match applies."
+          },
+          "min_matches": {
+            "type": "integer",
+            "format": "int32",
+            "description": "How many matches it takes. Default 1.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "What administrators see."
+          },
+          "pattern": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The regular expression, for `pattern`."
+          }
+        },
+        "additionalProperties": false
+      },
       "DpopBindDto": {
         "type": "object",
         "description": "Post-redirect DPoP bind DTO — only field is the JWK thumbprint.",
@@ -24145,6 +24714,62 @@
             ],
             "format": "uuid",
             "description": "§14 provenance: user that performed the most recent mutation\nthat bumped `updated_at`. Authorship signal — distinct from\n`owner_id`. `None` when the referenced user is deleted or for\nstub/legacy files."
+          }
+        }
+      },
+      "FileLabelDto": {
+        "type": "object",
+        "description": "A file's sensitivity label, and whether it may go outside the\norganization.",
+        "required": [
+          "dlp_enabled",
+          "reviewed",
+          "scanned",
+          "may_leave"
+        ],
+        "properties": {
+          "dlp_enabled": {
+            "type": "boolean",
+            "description": "Whether the organization has data protection on. When off, every\nother field is empty and `may_leave` is true."
+          },
+          "effective_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label that counts."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label a person set, if any."
+          },
+          "may_leave": {
+            "type": "boolean",
+            "description": "Whether it may be shared by public link or with external users."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "When it may not: `matched_rule`, `labelled`, `not_scanned`,\n`unreadable`, `partly_read` or `dlp_unavailable`."
+          },
+          "reviewed": {
+            "type": "boolean",
+            "description": "An administrator reviewed this content and their label decides."
+          },
+          "rule_label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The label the rules applied to the current content, if any."
+          },
+          "scanned": {
+            "type": "boolean",
+            "description": "Whether the current content was checked under the current policy."
           }
         }
       },
@@ -28571,6 +29196,55 @@
         },
         "additionalProperties": false
       },
+      "SetDlpPolicyDto": {
+        "type": "object",
+        "description": "Replace the caller's organization's policy. Every field is required, so\na request always says the whole policy.",
+        "required": [
+          "enabled",
+          "unreadable",
+          "labels",
+          "rules"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DlpLabel"
+            }
+          },
+          "rules": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DlpRule"
+            }
+          },
+          "unreadable": {
+            "$ref": "#/components/schemas/UnreadablePolicy"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetFileLabelDto": {
+        "type": "object",
+        "description": "Set or remove a file's label.",
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A label key of the organization's policy, or null to remove the\nlabel."
+          },
+          "review": {
+            "type": "boolean",
+            "description": "Organization administrators only: record a review of the file's\ncurrent content, so this label decides alone whatever the rules\nfound (clears a false positive, or keeps a file in). Any later edit\nof the file ends the review."
+          }
+        },
+        "additionalProperties": false
+      },
       "SetOcrSettingDto": {
         "type": "object",
         "description": "Turn OCR on or off for the caller's organization.",
@@ -29628,6 +30302,14 @@
             "format": "int64"
           }
         }
+      },
+      "UnreadablePolicy": {
+        "type": "string",
+        "description": "What happens to a file DLP cannot read (a picture without OCR, a\nvideo, an archive, an encrypted file, a file over the extraction size\nlimit, or text cut at the extraction cap).",
+        "enum": [
+          "block",
+          "allow"
+        ]
       },
       "UpdateAddressBookRequest": {
         "type": "object",

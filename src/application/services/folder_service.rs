@@ -1677,7 +1677,45 @@ impl FolderService {
             None
         };
 
+        // 4. Data protection: someone outside the organization (a link
+        // visitor, an external user) is not shown the files the policy
+        // keeps inside — a name can be as telling as the content. After
+        // the cursor was built from the full page, so paging is unchanged;
+        // a page may come back shorter than `limit`. One query for the page,
+        // and none at all for members or with DLP off.
+        let file_ids: Vec<Uuid> = rows
+            .iter()
+            .filter(|r| r.resource_type == "file")
+            .map(|r| r.id)
+            .collect();
+        if !file_ids.is_empty() {
+            let allowed = self.authz.egress_filter(caller, &file_ids).await?;
+            if allowed.len() < file_ids.len() {
+                rows.retain(|r| r.resource_type != "file" || allowed.contains(&r.id));
+            }
+        }
+
         Ok((rows, next_cursor))
+    }
+
+    /// Refuse (`DataProtectionBlocked`) handing the whole folder to
+    /// `subject` (a ZIP of it) when the organization's DLP policy keeps
+    /// any live file under it inside and `subject` is outside. Nothing for
+    /// members, with DLP off, or for an external mount (not a UUID; its
+    /// files are outside DLP, see docs/architecture/data-loss-prevention.md).
+    pub async fn require_egress(
+        &self,
+        subject: Subject,
+        folder_id: &str,
+    ) -> Result<(), DomainError> {
+        match Uuid::parse_str(folder_id) {
+            Ok(id) => {
+                self.authz
+                    .require_egress(subject, Resource::Folder(id))
+                    .await
+            }
+            Err(_) => Ok(()),
+        }
     }
 
     /// List one directory inside an external mount (the mount root when

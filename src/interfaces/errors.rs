@@ -68,7 +68,9 @@ pub struct ErrorResponse<'a> {
 ///     `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`
 ///     (403: the virus scanner refused an upload; it is held for the
 ///     organization's administrators), `ScannerUnavailable` (503 with
-///     `Retry-After`: the upload could not be scanned and was not stored).
+///     `Retry-After`: the upload could not be scanned and was not stored),
+///     `DataProtectionBlocked` (403: the organization's DLP policy keeps
+///     the content inside the organization).
 ///   * Handler-emitted literals: `PasswordLoginDisabled`,
 ///     `EmailNotVerified`, `RegistrationDisabled`,
 ///     `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -287,6 +289,9 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
         // Nothing was stored; the client keeps its file and sends it
         // again after `Retry-After` (see `into_response`).
         ErrorKind::ScannerUnavailable => StatusCode::SERVICE_UNAVAILABLE,
+        // The person is allowed to act on the item; the organization's
+        // policy keeps its content inside. Asking again will not help.
+        ErrorKind::DataProtectionBlocked => StatusCode::FORBIDDEN,
     }
 }
 

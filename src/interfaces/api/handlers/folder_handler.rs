@@ -341,6 +341,12 @@ impl FolderHandler {
             Ok(subject) => subject,
             Err(err) => return AppError::from(err).into_response(),
         };
+        // Data protection: the archive hands out every file under the
+        // folder at once, so all of them must be allowed out to an outside
+        // caller (the ZIP streams bytes without a per-file check).
+        if let Err(err) = folder_service.require_egress(authorized_as, &id).await {
+            return AppError::from(err).into_response();
+        }
 
         if let Ok(folder_id) = uuid::Uuid::parse_str(&id) {
             let Some(share_service) = state.applications.share_service.as_ref() else {

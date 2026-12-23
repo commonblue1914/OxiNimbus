@@ -71,6 +71,7 @@ pub fn admin_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>> {
         .merge(super::link_policy_handler::admin_routes())
         .merge(super::ocr_setting_handler::admin_routes())
         .merge(super::antivirus_handler::admin_routes())
+        .merge(super::dlp_handler::admin_routes())
         .merge(super::tus_admin_handler::admin_routes())
         .merge(super::owner_departure_handler::admin_routes());
 
