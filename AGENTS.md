@@ -114,6 +114,23 @@ sample tags and test `PRODID`s are input data and stay). The `docs/` site is
 still upstream's text and points at upstream's images and binaries; it is
 renamed once OxiNimbus publishes its own.
 
+# Containers — Podman first, Docker second
+
+The image is a plain OCI image from `Dockerfile`, built, run and documented
+with Podman first; Docker must keep working with the same files. When you
+touch the Dockerfile, `docker-compose.yml` or `deploy/podman/`:
+
+- no `HEALTHCHECK`, `SHELL` or `ONBUILD` in the Dockerfile — Podman's OCI
+  builds drop them; declare health checks in Compose and in the Quadlet unit;
+- fully qualified image names (`docker.io/library/postgres:…`) everywhere —
+  Podman refuses an ambiguous short name when it can't prompt;
+- the Compose file and the Quadlet units describe the same containers, so a
+  changed image tag, host name or probe changes in both;
+- check a build change with `podman build`, not only `docker build`.
+
+`just check-containers` fails on the first three. Why, and what was
+tested: `docs/architecture/containers.md`.
+
 # Architecture
 
 This project is split into two parts:
@@ -162,7 +179,7 @@ links all ~80 `bench_*` examples without running them.
 
 Requires **Rust 1.93+** (edition 2024) and **PostgreSQL 13+** (with `pg_trgm` and `ltree` extensions).
 
-Database setup: `docker compose up -d postgres` — schema is applied automatically via sqlx migrations on app startup. Migration files live in `migrations/`. For local dev, set `DATABASE_URL` in `.env` (see `example.env`).
+Database setup: `podman compose up -d postgres` (or `docker compose …`; `just db` picks whichever is installed) — schema is applied automatically via sqlx migrations on app startup. Migration files live in `migrations/`. For local dev, set `DATABASE_URL` in `.env` (see `example.env`).
 
 ## Backend Pre-commit checks
 

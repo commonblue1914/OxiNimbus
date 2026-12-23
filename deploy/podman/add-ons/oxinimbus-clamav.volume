@@ -1,0 +1,8 @@
+# OxiNimbus on Podman, optional virus-scan add-on: ClamAV's signature
+# database, kept across restarts. Quadlet unit; see README.md, "Add-ons".
+
+[Unit]
+Description=OxiNimbus ClamAV signatures volume
+
+[Volume]
+VolumeName=oxinimbus-clamav

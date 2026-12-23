@@ -32,7 +32,8 @@ wasm/
 *.swp
 *.swo
 
-# Docker
+# Container definitions (Podman and Docker both read this file; Podman would
+# read a .containerignore first, so there is none)
 Dockerfile
 Dockerfile.rootless
 docker-compose.yml
@@ -52,6 +53,7 @@ CODEOWNERS
 #  Cargo.*, and entrypoint.sh; everything else is dead weight in the context)
 images/
 charts/
+deploy/
 tools/
 tests/
 
