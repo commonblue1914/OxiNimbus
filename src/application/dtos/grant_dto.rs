@@ -103,6 +103,9 @@ impl From<Resource> for ResourceDto {
 #[serde(rename_all = "lowercase")]
 pub enum PermissionDto {
     Read,
+    /// A secure viewer's only permission: a watermarked picture, never
+    /// the bytes (M3 phase F).
+    View,
     Create,
     Share,
     Comment,
@@ -115,6 +118,7 @@ impl From<PermissionDto> for Permission {
     fn from(p: PermissionDto) -> Self {
         match p {
             PermissionDto::Read => Permission::Read,
+            PermissionDto::View => Permission::View,
             PermissionDto::Create => Permission::Create,
             PermissionDto::Share => Permission::Share,
             PermissionDto::Comment => Permission::Comment,
@@ -129,6 +133,7 @@ impl From<Permission> for PermissionDto {
     fn from(p: Permission) -> Self {
         match p {
             Permission::Read => PermissionDto::Read,
+            Permission::View => PermissionDto::View,
             Permission::Create => PermissionDto::Create,
             Permission::Share => PermissionDto::Share,
             Permission::Comment => PermissionDto::Comment,
@@ -164,6 +169,11 @@ pub enum RoleDto {
     Contributor,
     Editor,
     Owner,
+    /// "Can view (secure)": a watermarked picture, never the bytes. Only
+    /// on files and folders, and only once the organization turned it on
+    /// (`PUT /api/admin/tenant/secure-view`).
+    #[serde(rename = "secure_viewer")]
+    SecureViewer,
 }
 
 impl From<RoleDto> for Role {
@@ -174,6 +184,7 @@ impl From<RoleDto> for Role {
             RoleDto::Contributor => Role::Contributor,
             RoleDto::Editor => Role::Editor,
             RoleDto::Owner => Role::Owner,
+            RoleDto::SecureViewer => Role::SecureViewer,
         }
     }
 }
@@ -186,6 +197,7 @@ impl From<Role> for RoleDto {
             Role::Contributor => RoleDto::Contributor,
             Role::Editor => RoleDto::Editor,
             Role::Owner => RoleDto::Owner,
+            Role::SecureViewer => RoleDto::SecureViewer,
         }
     }
 }
@@ -643,8 +655,29 @@ pub fn role_from_permissions(perms: &[Permission]) -> &'static str {
         "contributor"
     } else if has_read && has_comment && !has_create && !has_update {
         "commenter"
+    } else if !has_read && perms.contains(&Permission::View) {
+        // A secure viewer: the label must not read "viewer", which is
+        // the role that can download.
+        "secure_viewer"
     } else {
         "viewer"
+    }
+}
+
+#[cfg(test)]
+mod role_label_tests {
+    use super::*;
+    use crate::domain::services::authorization::Role;
+
+    // Pin: the "shared by me" listing labels each grant from its
+    // permissions. The secure-viewer role (M3 phase F) holds only View,
+    // and fell through to "viewer", so an owner was told the person could
+    // download. Every role must come back as itself.
+    #[test]
+    fn every_role_is_labelled_as_itself() {
+        for role in Role::ALL {
+            assert_eq!(role_from_permissions(role.expand()), role.as_str());
+        }
     }
 }
 

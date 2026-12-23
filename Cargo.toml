@@ -239,8 +239,17 @@ libc = { version = "0.2", optional = true }
 # bumping either side.
 metrics = "0.24"
 metrics-exporter-prometheus = { version = "0.18", default-features = false }
-rustix = { version = "1", features = ["fs"] }
+# `process`: the secure-view page renderer caps its own memory, CPU time
+# and file writes with setrlimit before it parses a file (M3 phase F).
+rustix = { version = "1", features = ["fs", "process"] }
 regex = "1.12"
+# Secure view (M3 phase F, docs/architecture/secure-view.md): draws PDF
+# pages (hayro, pure Rust, Apache-2.0 OR MIT) and the watermark text
+# (ab_glyph, Apache-2.0) in a helper process, so a hostile file can crash
+# or exhaust only that process. MuPDF, Poppler and Ghostscript are
+# AGPL/GPL and therefore not an option.
+hayro = "0.10.0"
+ab_glyph = "0.2.33"
 
 [features]
 default = []

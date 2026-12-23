@@ -1,0 +1,14 @@
+-- M3 phase F: the "Can view (secure)" sharing role.
+-- Design: docs/architecture/secure-view.md.
+--
+-- ALONE IN THIS FILE ON PURPOSE. sqlx wraps every migration in a
+-- transaction, and PostgreSQL permits `ALTER TYPE … ADD VALUE` inside one
+-- only while nothing in the same transaction USES the new value.
+--
+-- Appended, so it sorts LAST: storage.grant_role is declared strongest
+-- first (20260801000000_role_grants_enum.sql) and a secure viewer is the
+-- weakest role — it sees a watermarked picture of a file, never its bytes.
+-- Every query that lists roles by name (`role = ANY($n)`) gets them from
+-- `roles_implying` in Rust, where `secure_viewer` implies only `view`, so
+-- no existing check admits it.
+ALTER TYPE storage.grant_role ADD VALUE IF NOT EXISTS 'secure_viewer';

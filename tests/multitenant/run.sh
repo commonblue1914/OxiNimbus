@@ -584,6 +584,21 @@ for needle in 'tenancy.network_rules_set' 'network.denied.*address_not_allowed.*
 done
 echo "   ok: A's rules refused A's sync clients only"
 
+echo "── 99 secure view: A's switch draws A's pages only, B stays off (M3 phase F)"
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server
+hurl --test "${VARS[@]}" 99_secure_view.hurl
+# A's switch is a row of A's (off again at the end); B never wrote one.
+db_sql -c "SELECT count(*) FROM storage.tenant_secure_view_settings
+           WHERE tenant_id = '$TENANT_A' AND NOT enabled" | grep -qx 1
+db_sql -c "SELECT count(*) FROM storage.tenant_secure_view_settings
+           WHERE tenant_id <> '$TENANT_A'" | grep -qx 0
+for needle in 'tenancy.secure_view_set' 'secure_view.page_viewed' \
+              'grant.rejected.*secure_view_off' 'secure_view.rejected.*secure_view_off'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: A's switch drew A's pages only; B could not grant the role"
+
 echo "── server log: no panics, no blob access without a tenant"
 # (`! grep` would never fail the script: `set -e` ignores a negated command.)
 if grep -E "panicked|blob_access_without_tenant" "$WORK/server.log"; then exit 1; fi

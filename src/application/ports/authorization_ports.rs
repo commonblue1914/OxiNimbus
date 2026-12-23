@@ -262,18 +262,23 @@ pub trait AuthorizationEngine: Send + Sync + 'static {
     /// Graduated-denial wrapper around `check`. Semantics:
     ///
     /// - `permission` granted → `Ok(())`
-    /// - `permission` denied, `Read` also denied → `DomainError::not_found`
+    /// - `permission` denied, `View` also denied → `DomainError::not_found`
     ///   (404, anti-enumeration — same shape as "doesn't exist" so a probing
     ///   caller can't distinguish "wrong id" from "no access")
-    /// - `permission` denied, `Read` granted → `DomainError::access_denied`
+    /// - `permission` denied, `View` granted → `DomainError::access_denied`
     ///   (403 — the caller can already see the resource, so hiding existence
     ///   leaks nothing new; a clear 403 beats a confusing 404 for UX and for
     ///   API-first clients like rclone)
     ///
-    /// Special case: when `permission == Read`, the visibility gate collapses
-    /// onto itself — a `Read` denial IS a "hidden" outcome by definition, so
+    /// `View` is what every role holds (`Role::allows`), so for everyone but
+    /// a secure viewer this is the same answer as probing `Read`; a secure
+    /// viewer who tries to download a file they may look at gets 403, not a
+    /// 404 that says the file is gone.
+    ///
+    /// Special case: when `permission == View`, the visibility gate collapses
+    /// onto itself — a `View` denial IS a "hidden" outcome by definition, so
     /// the method short-circuits to the strict anti-enum 404 without a second
-    /// DB round-trip. That's why there's only one method: strict Read-denial
+    /// DB round-trip. That's why there's only one method: strict denial
     /// and graduated write-denial fall out of the same signature.
     ///
     /// Do NOT use this in search / enumeration paths where existence itself is
@@ -313,14 +318,14 @@ pub trait AuthorizationEngine: Send + Sync + 'static {
         }
 
         // Visibility probe. Short-circuit: when the target permission IS
-        // `Read` and the check above returned false, we already know Read is
+        // `View` and the check above returned false, we already know View is
         // denied — visibility is `Hidden` by definition, no second DB hop.
-        // Otherwise probe Read; a DB-hop failure here degrades to `Hidden` so
+        // Otherwise probe View; a DB-hop failure here degrades to `Hidden` so
         // the caller sees the strict anti-enum shape (safe default).
-        let visibility = if permission == Permission::Read {
+        let visibility = if permission == Permission::View {
             AuthzDenialVisibility::Hidden
         } else if self
-            .check(subject, Permission::Read, resource)
+            .check(subject, Permission::View, resource)
             .await
             .unwrap_or(false)
         {

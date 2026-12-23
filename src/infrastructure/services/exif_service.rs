@@ -173,6 +173,15 @@ fn parse_u32_value(value: &exif::Value) -> Option<u32> {
     }
 }
 
+/// Turn a decoded picture the way its own EXIF data says it is meant to be
+/// seen. `data` is the original file; a picture without EXIF is unchanged.
+pub fn orient_from_exif(data: &[u8], img: image::DynamicImage) -> image::DynamicImage {
+    let orientation = ExifService::extract(data)
+        .and_then(|m| m.orientation)
+        .unwrap_or(1);
+    apply_orientation(img, orientation)
+}
+
 /// Apply EXIF orientation to a `DynamicImage`.
 ///
 /// EXIF orientation values 1-8 describe how the stored pixels relate to

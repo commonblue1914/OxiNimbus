@@ -708,6 +708,9 @@ HURL_FILES=( \
   # network rules on is refused here; the rules are only ever stored off.
   # Enforcement has its own pass (section 10).
   "$API_DIR/network_rules.hurl" \
+  # M3 phase F. Turns the default tenant's secure view on and back off.
+  # Own owner, member, stranger and external guest, deleted at the end.
+  "$API_DIR/secure_view.hurl" \
   "$API_DIR/nc_second_user_setup.hurl" \
   "$API_DIR/nc_admin_views_other_user.hurl" \
   "$API_DIR/admin_user_ops.hurl" \

@@ -257,7 +257,8 @@ export type AntivirusSettingDto = {
  * organization's administrators), `ScannerUnavailable` (503 with
  * `Retry-After`: the upload could not be scanned and was not stored),
  * `DataProtectionBlocked` (403: the organization's DLP policy keeps
- * the content inside the organization).
+ * the content inside the organization), `CannotPreview` (422: a
+ * secure view of a file this server cannot draw).
  * * Handler-emitted literals: `PasswordLoginDisabled`,
  * `EmailNotVerified`, `RegistrationDisabled`,
  * `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -5082,7 +5083,7 @@ export type PendingFlowOptionsDto = {
     suggested_scopes: string;
 };
 
-export type PermissionDto = 'read' | 'create' | 'share' | 'comment' | 'delete' | 'update' | 'manage';
+export type PermissionDto = 'read' | 'view' | 'create' | 'share' | 'comment' | 'delete' | 'update' | 'manage';
 
 /**
  * A named (or unnamed) identity cluster, with a cover photo for its tile.
@@ -5743,7 +5744,7 @@ export type RestoreFromTrashRequest = {
  * PR — the OxiCloud UI emits `"owner"` exclusively. Stragglers receive
  * a 422 on POST/PUT, which surfaces the upgrade cleanly.
  */
-export type RoleDto = 'viewer' | 'commenter' | 'contributor' | 'editor' | 'owner';
+export type RoleDto = 'viewer' | 'commenter' | 'contributor' | 'editor' | 'owner' | 'secure_viewer';
 
 /**
  * Mirror of the `TEXT` values allowed in `jobs.recoverable_runs.status`.
@@ -6344,6 +6345,86 @@ export type SearchSuggestionsDto = {
  */
 export type SearchTypeFilter = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'archive' | 'code' | 'font' | 'unknown';
 
+/**
+ * A file as a secure viewer sees it.
+ */
+export type SecureViewFileDto = {
+    id: string;
+    /**
+     * `image` or `pdf`: what can be drawn. `null` for any other kind of
+     * file, which a secure viewer sees listed but cannot open.
+     */
+    kind?: string | null;
+    mime_type: string;
+    /**
+     * Seconds since the epoch.
+     */
+    modified_at: number;
+    name: string;
+    /**
+     * Pages to draw, numbered from 1. `null` when the file cannot be
+     * drawn (see `problem`) or is not an image or a PDF.
+     */
+    page_count?: number | null;
+    /**
+     * Why an image or PDF cannot be drawn (too large, unreadable,
+     * password-protected). `null` when it can.
+     */
+    problem?: string | null;
+    size: number;
+};
+
+/**
+ * An entry of a folder as a secure viewer sees it.
+ */
+export type SecureViewFileEntryDto = {
+    id: string;
+    /**
+     * `image` or `pdf` when the file can be opened, else `null`.
+     */
+    kind?: string | null;
+    mime_type: string;
+    modified_at: number;
+    name: string;
+    size: number;
+};
+
+/**
+ * A folder shared with the secure viewer role, or one inside it.
+ */
+export type SecureViewFolderDto = {
+    files: Array<SecureViewFileEntryDto>;
+    folders: Array<SecureViewFolderEntryDto>;
+    id: string;
+    name: string;
+};
+
+export type SecureViewFolderEntryDto = {
+    id: string;
+    name: string;
+};
+
+/**
+ * Whether this organization lets its people share with the secure viewer
+ * role ("can view, watermarked, no download").
+ */
+export type SecureViewSettingsDto = {
+    /**
+     * Off (the default): no secure-viewer grant can be made and no page
+     * is drawn. Grants made while it was on are kept, unused, and work
+     * again when it is turned back on.
+     */
+    enabled: boolean;
+    /**
+     * When it was last changed; `null` if never set.
+     */
+    updated_at?: string | null;
+    /**
+     * The administrator who last changed it; `null` if never set.
+     */
+    updated_by?: string | null;
+};
+
 export type SelectThemeDto = {
     theme_id: string;
 };
@@ -6679,6 +6760,13 @@ export type SetNetworkRulesDto = {
  * Turn OCR on or off for the caller's organization.
  */
 export type SetOcrSettingDto = {
+    enabled: boolean;
+};
+
+/**
+ * Body of `PUT /api/admin/tenant/secure-view`.
+ */
+export type SetSecureViewSettingsDto = {
     enabled: boolean;
 };
 
@@ -10727,6 +10815,64 @@ export type ReleaseQuarantinedUploadResponses = {
 };
 
 export type ReleaseQuarantinedUploadResponse = ReleaseQuarantinedUploadResponses[keyof ReleaseQuarantinedUploadResponses];
+
+export type GetSecureViewSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/secure-view';
+};
+
+export type GetSecureViewSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetSecureViewSettingsResponses = {
+    /**
+     * Whether this organization lets its people share with the secure viewer role (off if never set)
+     */
+    200: SecureViewSettingsDto;
+};
+
+export type GetSecureViewSettingsResponse = GetSecureViewSettingsResponses[keyof GetSecureViewSettingsResponses];
+
+export type SetSecureViewSettingsData = {
+    body: SetSecureViewSettingsDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/secure-view';
+};
+
+export type SetSecureViewSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * Body not `{"enabled": bool}`
+     */
+    422: unknown;
+};
+
+export type SetSecureViewSettingsResponses = {
+    /**
+     * Switched. Off: no new secure-viewer grants and no pages drawn; grants already made are kept
+     */
+    200: SecureViewSettingsDto;
+};
+
+export type SetSecureViewSettingsResponse = SetSecureViewSettingsResponses[keyof SetSecureViewSettingsResponses];
 
 export type GetOwnTenantStorageData = {
     body?: never;
@@ -17527,6 +17673,132 @@ export type SuggestFilesResponses = {
 };
 
 export type SuggestFilesResponse = SuggestFilesResponses[keyof SuggestFilesResponses];
+
+export type DescribeFileData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/secure-view/files/{id}';
+};
+
+export type DescribeFileErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * This organization has secure view turned off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file, or the caller may not view it
+     */
+    404: ApiErrorBody;
+};
+
+export type DescribeFileError = DescribeFileErrors[keyof DescribeFileErrors];
+
+export type DescribeFileResponses = {
+    /**
+     * The file's name and kind, and how many pages can be drawn. Never its content or a way to it
+     */
+    200: SecureViewFileDto;
+};
+
+export type DescribeFileResponse = DescribeFileResponses[keyof DescribeFileResponses];
+
+export type RenderPageData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Page number, from 1 (a picture has one)
+         */
+        page: number;
+    };
+    query?: never;
+    url: '/api/secure-view/files/{id}/pages/{page}';
+};
+
+export type RenderPageErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * This organization has secure view turned off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file, or the caller may not view it
+     */
+    404: ApiErrorBody;
+    /**
+     * `CannotPreview`: not a picture or a PDF, too large, unreadable, password-protected, no such page, or too slow to draw
+     */
+    422: ApiErrorBody;
+    /**
+     * Every page renderer is busy; try again shortly
+     */
+    503: ApiErrorBody;
+};
+
+export type RenderPageError = RenderPageErrors[keyof RenderPageErrors];
+
+export type RenderPageResponses = {
+    /**
+     * The page drawn as PNG with the viewer's name, email and the time across it. Not cached by the browser
+     */
+    200: Array<number>;
+};
+
+export type RenderPageResponse = RenderPageResponses[keyof RenderPageResponses];
+
+export type ListFolderData = {
+    body?: never;
+    path: {
+        /**
+         * Folder id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/secure-view/folders/{id}';
+};
+
+export type ListFolderErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * This organization has secure view turned off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such folder, or the caller may not view it
+     */
+    404: ApiErrorBody;
+};
+
+export type ListFolderError = ListFolderErrors[keyof ListFolderErrors];
+
+export type ListFolderResponses = {
+    /**
+     * The folder's folders and files, by name; `kind` says which files can be opened
+     */
+    200: SecureViewFolderDto;
+};
+
+export type ListFolderResponse = ListFolderResponses[keyof ListFolderResponses];
 
 export type SetupAdminData = {
     body: SetupAdminDto;

@@ -70,7 +70,8 @@ pub struct ErrorResponse<'a> {
 ///     organization's administrators), `ScannerUnavailable` (503 with
 ///     `Retry-After`: the upload could not be scanned and was not stored),
 ///     `DataProtectionBlocked` (403: the organization's DLP policy keeps
-///     the content inside the organization).
+///     the content inside the organization), `CannotPreview` (422: a
+///     secure view of a file this server cannot draw).
 ///   * Handler-emitted literals: `PasswordLoginDisabled`,
 ///     `EmailNotVerified`, `RegistrationDisabled`,
 ///     `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -292,6 +293,8 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
         // The person is allowed to act on the item; the organization's
         // policy keeps its content inside. Asking again will not help.
         ErrorKind::DataProtectionBlocked => StatusCode::FORBIDDEN,
+        // The caller may see the file; this server cannot draw it.
+        ErrorKind::CannotPreview => StatusCode::UNPROCESSABLE_ENTITY,
     }
 }
 
