@@ -218,6 +218,22 @@ fn make_socket(addr: &SocketAddr, reuse_port: bool) -> std::io::Result<Socket> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // ── Secure-view page renderer (M3 phase F) ───────────────────────
+    //
+    // The server starts itself again under this hidden argument to draw
+    // one watermarked page of an untrusted file in a separate process
+    // with its own limits. First, before configuration, logging or a
+    // runtime: the helper needs none of them, and must not open the
+    // database or a socket. See
+    // `infrastructure/services/secure_view/child.rs`.
+    if std::env::args_os().nth(1).as_deref()
+        == Some(std::ffi::OsStr::new(
+            oxicloud::infrastructure::services::secure_view::child::SUBCOMMAND,
+        ))
+    {
+        std::process::exit(oxicloud::infrastructure::services::secure_view::child::run());
+    }
+
     // ── Operator subcommand dispatch ─────────────────────────────────
     //
     // If argv[1] matches a known subcommand domain, hand off to the

@@ -91,6 +91,11 @@ enable_video_thumbnails = true
 # antivirus_scanner = "clamav"
 # antivirus_clamav_socket = "tcp://clamav:3310"
 # antivirus_max_scan_size = "100MB"
+# Secure view: limits for drawing watermarked pages for people who may look
+# at a file but not download it. Each organization turns the role on for
+# itself. See docs/architecture/secure-view.md.
+# secure_view_max_input_size = "50MB"
+# secure_view_workers = 2
 
 [integrations.smtp]
 host = "smtp.example.org"

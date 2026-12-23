@@ -382,6 +382,12 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
     {
         return true;
     }
+    // Secure view (M3 phase F): read only. What it reads is tenant-scoped
+    // under row-level security, and whether the tenant allows it at all is
+    // its own switch (off until its administrator turns it on).
+    if (method == Method::GET || method == Method::HEAD) && under("/api/secure-view") {
+        return true;
+    }
     // Search (M3 phase A): names through row-level security, content through
     // the index, whose every query is scoped to the request's tenant
     // (`tantivy_content_index.rs`). Read only; the operator's cache flush

@@ -710,6 +710,13 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
         .nest("/search", search_router.policy(SCOPELESS))
         .nest("/shares", share_router.policy(SHARING))
         .nest("/grants", grants_router.policy(SHARING))
+        // View-only sharing (M3 phase F): GETs that draw watermarked
+        // pages, never bytes. `files` like every surface that displays a
+        // file; users and external users, no public-link visitor.
+        .nest(
+            "/secure-view",
+            crate::interfaces::api::handlers::secure_view_handler::routes().policy(FILES),
+        )
         .nest("/favorites", favorites_router.policy(FILES))
         .nest("/recent", recent_router.policy(FILES))
         .nest("/notifications", notifications_router.policy(ACCOUNT));

@@ -902,6 +902,9 @@ impl AppServiceFactory {
         network_rules_service: Arc<
             crate::application::services::network_rules_service::NetworkRulesService,
         >,
+        secure_view_service: Arc<
+            crate::application::services::secure_view_service::SecureViewService,
+        >,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
         // trait object so the wire remains stable across future bus
@@ -1150,6 +1153,7 @@ impl AppServiceFactory {
         ApplicationServices {
             dlp_service,
             network_rules_service,
+            secure_view_service,
             file_version_service,
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
@@ -2502,6 +2506,34 @@ impl AppServiceFactory {
                 crate::interfaces::middleware::trusted_proxy::proxies_trust_everyone(),
             ),
         );
+        // 3g. Secure view (M3 phase F): view-only sharing with watermarked
+        // pages. Off per organization until its administrators turn it
+        // on; the engine asks the same switch before it writes a
+        // secure-viewer grant. Pages are drawn by a helper process.
+        let secure_view_service = Arc::new(
+            crate::application::services::secure_view_service::SecureViewService::new(
+                Arc::new(
+                    crate::infrastructure::repositories::pg::secure_view_settings_pg_repository::SecureViewSettingsPgRepository::new(
+                        pool.clone(),
+                    ),
+                ),
+                Arc::new(
+                    crate::infrastructure::services::secure_view::source::SecureViewSource::new(
+                        repos.file_read_repository.clone(),
+                        repos.folder_repo_concrete.clone(),
+                        core.blob_handler.clone(),
+                    ),
+                ),
+                Arc::new(
+                    crate::infrastructure::services::secure_view::ProcessPageRenderer::new(
+                        self.config.secure_view.clone(),
+                    ),
+                ),
+                self.config.secure_view.max_input_size,
+            ),
+        );
+        authorization.set_secure_view_gate(secure_view_service.clone());
+
         if !self.config.network_rules_enforce {
             tracing::warn!(
                 target: "audit",
@@ -2554,6 +2586,7 @@ impl AppServiceFactory {
             &bus,
             dlp_service.clone(),
             network_rules_service,
+            secure_view_service,
         );
 
         // 5. Share service
@@ -4725,6 +4758,9 @@ pub struct ApplicationServices {
     /// until its administrators turn them on.
     pub network_rules_service:
         Arc<crate::application::services::network_rules_service::NetworkRulesService>,
+    /// View-only sharing with watermarked pages (M3 phase F).
+    pub secure_view_service:
+        Arc<crate::application::services::secure_view_service::SecureViewService>,
 }
 
 /// Container for authentication services

@@ -31,6 +31,7 @@ pub mod recent_changes_dto;
 pub mod recent_dto;
 pub mod scope_dto;
 pub mod search_dto;
+pub mod secure_view_dto;
 pub mod session_dto;
 pub mod settings_dto;
 pub mod share_dto;

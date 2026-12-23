@@ -11,9 +11,11 @@ import type { ShareRole } from '$lib/api/endpoints/grants';
 
 /**
  * Map a backend role string to the role the UI exposes. The server may emit the
- * full enum (`owner`/`editor`/`viewer`/`commenter`/`contributor`); the picker
- * only shows Owner/Editor/Viewer, so collapse the two unexposed roles to their
- * closest neighbour rather than render an unknown option.
+ * full enum (`owner`/`editor`/`viewer`/`commenter`/`contributor`/`secure_viewer`);
+ * the picker only shows Owner/Editor/Viewer, so collapse the unexposed roles to
+ * their closest neighbour rather than render an unknown option. Anything the
+ * picker does not know collapses DOWN to Viewer, never up: a secure viewer
+ * shown as an Editor would invite the owner to believe it can write.
  */
 export function displayRole(role: string | undefined): ShareRole {
 	if (role === 'owner' || role === 'editor' || role === 'viewer') return role;

@@ -279,10 +279,18 @@ export type DriveKind = 'personal' | 'shared';
  * Full role set from `storage.grant_role` — every value that can appear
  * on a `role_grants` row regardless of `resource_type` (drive, folder,
  * file, playlist, calendar, address_book, …). Use this for folder-level
- * and file-level `caller_role` fields where all five values are valid.
- * Matches `RoleDto` in the backend.
+ * and file-level `caller_role` fields where all six values are valid.
+ * Matches `RoleDto` in the backend. `secure_viewer` (view through
+ * `/api/secure-view` only, never the original bytes) is granted on files
+ * and folders alone, and only where the organization turned it on.
  */
-export type GrantRole = 'owner' | 'editor' | 'contributor' | 'commenter' | 'viewer';
+export type GrantRole =
+	| 'owner'
+	| 'editor'
+	| 'contributor'
+	| 'commenter'
+	| 'viewer'
+	| 'secure_viewer';
 
 /**
  * Role assignable at DRIVE scope — a strict subset of `GrantRole`.
@@ -297,8 +305,8 @@ export type GrantRole = 'owner' | 'editor' | 'contributor' | 'commenter' | 'view
  * not to a whole drive. Grants of those roles happen at folder or
  * file scope via a separate `role_grants` row, not at the drive
  * boundary. Do NOT widen this type without a matching backend
- * check — the DB ENUM permits all 5 today, so the constraint is
- * conventional.
+ * check — the DB ENUM permits all 6 today, so the constraint is
+ * conventional (the server refuses `secure_viewer` on a drive).
  *
  * Use `GrantRole` for folder/file-level `caller_role` fields.
  */

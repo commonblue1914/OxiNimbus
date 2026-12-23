@@ -183,6 +183,21 @@ rather than as a visible error.
 | `OXICLOUD_FILE_VERSIONS_RETENTION_DAYS` | `365` | The hourly `file_versions_retention` job deletes versions replaced longer ago than this (server clock — a client-asserted mtime cannot age a version out). `0` = no age limit. |
 | `OXICLOUD_WEBDAV_DRIVE_LISTING_PREFIX` | `@drive` | Native WebDAV URL segment that renders the caller's drive list. Sanitized by trimming leading/trailing `/`. Three shapes: (1) default `@drive` — `/webdav/…` addresses the caller's default personal drive (back-compat), `/webdav/@drive/` returns the drive listing, `/webdav/@drive/<uuid\|name>/…` targets a specific drive. (2) empty string `""` — `/webdav/` IS the drive listing, `/webdav/<uuid\|name>/…` targets a specific drive, no default-drive shortcut. (3) any other string (e.g. `drives`) — same shape as `@drive` with that segment substituted. Only drives the caller has Read on via `role_grants` resolve. |
 
+### Secure view (view-only sharing with watermarks)
+
+Each organization turns the secure viewer role on itself
+(`PUT /api/admin/tenant/secure-view`). These bound the helper process that
+draws a watermarked page, once per page view. See
+[secure view](../architecture/secure-view.md).
+
+| Variable | Default | Description |
+|---|---|---|
+| `OXICLOUD_SECURE_VIEW_MAX_INPUT_SIZE` | `50MB` | Larger files are not drawn (422 `CannotPreview`). As OpenCloud's `THUMBNAILS_MAX_INPUT_IMAGE_FILE_SIZE` |
+| `OXICLOUD_SECURE_VIEW_MAX_SIDE` | `1600` | Longest side of a drawn page, in pixels (pictures are never enlarged); kept within 256–4096 |
+| `OXICLOUD_SECURE_VIEW_RENDER_TIMEOUT_SECS` | `20` | Wall-clock and CPU time one page may take; a slower file is refused as one that cannot be drawn |
+| `OXICLOUD_SECURE_VIEW_RENDER_MEMORY` | `1GiB` | The helper's address-space limit (at least 256 MiB) |
+| `OXICLOUD_SECURE_VIEW_WORKERS` | `2` | Pages drawn at once across all organizations; more wait, then get 503 |
+
 ### Collab tuning (only relevant when `OXICLOUD_ENABLE_MARKDOWN_COLLAB=true`)
 
 The **debouncer** flushes CRDT text back to the file's blob on two thresholds: idle (no update for `IDLE_MS`) OR max age (continuously edited for `MAX_MS` since the first dirty edit). Idle bounds "how quiet before we flush"; max bounds worst-case staleness for WebDAV/download/search on a doc that never quiets down. `TICK_MS` is the actor's wake-up cadence — smaller = faster response to thresholds, more overhead. Production defaults are Y-Sweet-shaped (15 s / 60 s / 1 s); test suites shrink them to sub-second scales.

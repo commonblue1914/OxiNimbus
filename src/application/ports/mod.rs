@@ -36,6 +36,7 @@ pub mod recent_ports;
 pub mod resource_access_hook;
 pub mod resumable_upload_ports;
 pub mod scope_ports;
+pub mod secure_view_ports;
 pub mod share_ports;
 pub mod storage_ports;
 pub mod tenant_ports;

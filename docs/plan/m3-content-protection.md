@@ -1,7 +1,7 @@
 # Multi-tenant fork — M3 plan (content protection and OCR)
 
-Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A to D merged
-(D as PR 16, c09fcda); phase E built on `main` c09fcda (branch
+Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A to E merged
+(E as PR 17, f843500); phase F built on `main` f843500 (branch
 `claude/project-thread-3kyeia`), not yet merged.
 Inputs: [`multi-tenant-m2.md`](multi-tenant-m2.md),
 [`../architecture/multi-tenancy.md`](../architecture/multi-tenancy.md),
@@ -411,8 +411,8 @@ match):
   gated call), session refresh, the OIDC back-channel logout, health and
   metrics.
 
-**Result (built 2026-12-23 on main c09fcda, not yet merged).** Design:
-`docs/architecture/network-rules.md`.
+**Result (built 2026-12-23 on main c09fcda; merged as PR 17, f843500).**
+Design: `docs/architecture/network-rules.md`.
 
 - `GET`/`PUT /api/admin/tenant/network` (whole document, closed body,
   version bumped on every change). Migration
@@ -458,6 +458,71 @@ group. Known limits are in the design doc.
   page renderer runs as a separate process; its licence is checked first.
 - Evidence: a secure viewer tries every door and gets no original bytes.
 
+Decisions:
+
+- **A permission below `Read`.** `View` (may know it exists, see names,
+  see it drawn); the role `secure_viewer` holds only `View`. Every byte
+  door already asked for `Read`, so the role is refused on all of them
+  without touching any, and so is every door added later. The engine's
+  "403 or 404" probe now asks for `View`, so a secure viewer is told
+  "forbidden", not "not found", on a file they may view.
+- **Grants checked in one place**, `PgAclEngine::set_role`: files and
+  folders only (a drive grant would reach WebDAV and sync), people and
+  groups only (a link visitor has no name to watermark), and only while
+  the organization has it on.
+- **Off stops drawing, keeps grants.** Turning the switch off stops new
+  grants (409) and stops drawing (403) at once; grants are kept and work
+  again when it is turned back on. OpenCloud: the role exists but is not
+  in `GRAPH_AVAILABLE_ROLES` by default.
+- **PDF renderer: hayro** (pure Rust, Apache-2.0 OR MIT), chosen on
+  2026-12-23 so the work could go on, not yet confirmed by Coleman;
+  Pdfium can still replace it. MuPDF, Poppler and Ghostscript are
+  AGPL / GPL. The
+  renderer runs in a copy of the server binary started with a hidden
+  argument, with a cleared environment and limits on memory, CPU, files
+  and open files; replacing it touches the helper only.
+- **Pictures and PDFs first.** Office files answer `CannotPreview` until
+  the server checks WOPI proof keys (without them a WOPI token in the
+  viewer's browser could fetch the original).
+
+**Result (built 2026-12-23 on main f843500, not yet merged).** Design:
+`docs/architecture/secure-view.md`.
+
+- API: `GET /api/secure-view/files/{id}`, `…/files/{id}/pages/{page}`
+  (watermarked PNG, `private, no-store`), `…/folders/{id}`; switch at
+  `GET`/`PUT /api/admin/tenant/secure-view`. New error `422
+  CannotPreview`.
+- Migrations `20261224000000_grant_role_secure_viewer.sql` (adds the enum
+  value, alone in its file) and
+  `20261224000001_tenant_secure_view_settings.sql` (the switch, under
+  row-level security).
+- New crates: `hayro` 0.10, `ab_glyph` 0.2 (watermark text), `rustix` 1
+  (limits); DejaVu Sans Bold bundled with its licence. Five
+  `OXICLOUD_SECURE_VIEW_*` settings (size, page side, timeout, memory,
+  workers).
+- Audit: `grant.rejected` (reasons `secure_view_resource_kind`,
+  `secure_view_public_link`, `secure_view_off`,
+  `secure_view_unavailable`), `secure_view.rejected` (`secure_view_off`),
+  `secure_view.page_viewed`, `tenancy.secure_view_set`.
+- Checks: `cargo fmt`, `clippy --all-features -D warnings` clean;
+  frontend `npm run check` and Vitest 1,212; unit 1,934 (the role, the
+  grant gate, the service, the helper's request line, drawing, and the
+  "shared by me" label); integration 2,109 (including the switch store);
+  Hurl API 184 files / 4,882 requests, with `tests/api/secure_view.hurl`
+  (74 requests: off by default, administrators only, the role on a
+  folder and on a file for an external guest, watermarked pages, every
+  byte door refused with its exact status, the role refused on a shared
+  drive by both grant doors, off again); multi-tenant gate passes (26
+  files, 655 requests) with step 99: A's switch draws A's pages, B can
+  neither grant the role nor have a page drawn, and finds nothing of A's.
+- Found while testing: the "shared by me" listing labels grants from
+  their permissions, and a secure viewer's came back as "viewer" (the
+  role that downloads). Fixed, with a unit pin and an API pin.
+
+Not built: a web interface for the role and the viewer; office files
+through Collabora (needs WOPI proof keys); drawing text files. Known
+limits are in the design doc.
+
 ## Open choices (asked when the phase starts)
 
 - C (decided 2026-12-18): an infected upload is quarantined, not deleted.
@@ -470,7 +535,8 @@ group. Known limits are in the design doc.
 - E (taken 2026-12-23, see § E): five doors; sign-in and sync refused
   before credentials are read; no self-lockout; no rules on a server that
   trusts every proxy.
-- F: which PDF page renderer.
+- F (taken 2026-12-23, see § F; not yet confirmed by Coleman): hayro, in
+  its own process; Pdfium remains the alternative.
 
 ## Working rules
 

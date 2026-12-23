@@ -400,6 +400,22 @@ until they turn it on, in both modes.
 Details: [Network Rules](/architecture/network-rules). Gate step 98
 covers it.
 
+## Secure view (M3 phase F)
+
+Each tenant has its own secure-view switch (`GET`/`PUT
+/api/admin/tenant/secure-view`, any administrator of the tenant). Off
+until they turn it on, in both modes.
+
+- The switch is a row of the tenant (`storage.tenant_secure_view_settings`,
+  under row-level security), cached per tenant for 15 s in each process.
+- The grant gate and the page gate both read the caller's own tenant, so
+  one tenant turning it on lets nobody in another tenant grant the role
+  or have a page drawn.
+- Drawing limits (`OXICLOUD_SECURE_VIEW_*`) are the operator's, shared by
+  every tenant; the helper processes are counted per server process.
+
+Details: [Secure View](/architecture/secure-view). Gate step 99 covers it.
+
 ## Tenant administration
 
 `/api/platform/tenants` (default tenant, Owner role, admin scope):
@@ -450,4 +466,5 @@ at `/api/admin/tenant/link-policy` and their data-protection policy at
 | Virus scanning: off by default, one tenant's switch scans and refuses only its own uploads; quarantine rows, references and blob namespace per tenant; another tenant's item 404s; a release allows the bytes in that tenant only; a scanner outage refuses only where scanning is on | `tests/multitenant/95_antivirus.hurl`, `96_antivirus_outage.hurl` against `fake-clamd` + DB, disk, scan-log and audit checks in `run.sh` |
 | Data protection: off by default; one tenant's policy keeps its own copy of some bytes in and leaves another tenant's copy of the same bytes alone; verdict and policy rows per tenant; another tenant's file label 404s, its findings stay empty | `tests/multitenant/97_dlp.hurl` + DB and audit checks in `run.sh` |
 | Network rules: one tenant's rules refuse its own sync clients from outside its range, the other tenant's sync and the first tenant's web app keep working; switching off restores it | `tests/multitenant/98_network_rules.hurl` + audit checks in `run.sh` |
+| Secure view: one tenant's switch lets it grant the role and draw its pages; the other tenant can do neither, and finds nothing of the first's; switching off stops drawing | `tests/multitenant/99_secure_view.hurl` + DB and audit checks in `run.sh` |
 | Context rules, routing, hostname parsing, allowlist | unit tests in `tenant_context.rs`, `tenant_routed_blob_backend.rs`, `tenant_ports.rs`, `middleware/tenant.rs` |

@@ -1136,11 +1136,7 @@ impl ThumbnailService {
     /// Read EXIF orientation from the original bytes and rotate/flip the image.
     /// (Applied after shrink-on-load, so the rotation works on the small bitmap.)
     fn apply_exif_orientation(data: &[u8], img: image::DynamicImage) -> image::DynamicImage {
-        use crate::infrastructure::services::exif_service::{ExifService, apply_orientation};
-        let orientation = ExifService::extract(data)
-            .and_then(|m| m.orientation)
-            .unwrap_or(1);
-        apply_orientation(img, orientation)
+        crate::infrastructure::services::exif_service::orient_from_exif(data, img)
     }
 
     /// Aspect-ratio-preserving target dimensions so the longest side equals

@@ -3923,6 +3923,47 @@ impl Default for AntivirusConfig {
     }
 }
 
+/// Secure view (M3 phase F): drawing watermarked pages of a shared file
+/// for someone who may look at it but not download it. Each organization
+/// turns the role on itself (`PUT /api/admin/tenant/secure-view`); these
+/// settings bound the helper process that draws a page, which runs on
+/// every page view. Input limit as OpenCloud v9.1.1's thumbnailer
+/// (`THUMBNAILS_MAX_INPUT_IMAGE_FILE_SIZE`). Design:
+/// `docs/architecture/secure-view.md`.
+#[derive(Debug, Clone)]
+pub struct SecureViewConfig {
+    /// Larger files are not drawn (422 `CannotPreview`). Default 50 MB.
+    /// Env: `OXICLOUD_SECURE_VIEW_MAX_INPUT_SIZE`.
+    pub max_input_size: u64,
+    /// A page is drawn with its longest side this many pixels (pictures
+    /// are never enlarged). Default 1600, kept within 256–4096.
+    /// Env: `OXICLOUD_SECURE_VIEW_MAX_SIDE`.
+    pub max_side: u32,
+    /// Wall-clock time one page may take, and the helper's CPU limit.
+    /// Default 20 s.
+    /// Env: `OXICLOUD_SECURE_VIEW_RENDER_TIMEOUT_SECS`.
+    pub render_timeout_secs: u64,
+    /// The helper's address-space limit. Default 1 GiB, at least 256 MiB.
+    /// Env: `OXICLOUD_SECURE_VIEW_RENDER_MEMORY`.
+    pub render_memory: u64,
+    /// Pages drawn at once across all organizations; more wait, then get
+    /// 503. Default 2.
+    /// Env: `OXICLOUD_SECURE_VIEW_WORKERS`.
+    pub workers: usize,
+}
+
+impl Default for SecureViewConfig {
+    fn default() -> Self {
+        Self {
+            max_input_size: 50_000_000,
+            max_side: 1600,
+            render_timeout_secs: 20,
+            render_memory: 1024 * 1024 * 1024,
+            workers: 2,
+        }
+    }
+}
+
 impl AntivirusConfig {
     /// Whether the server has a scanner. Each organization still decides
     /// for itself whether its uploads must pass it (`TenantSwitchService`).
@@ -4227,6 +4268,8 @@ pub struct AppConfig {
     ///
     /// Env: `OXICLOUD_NETWORK_RULES_ENFORCE`. Default `true`.
     pub network_rules_enforce: bool,
+    /// Secure view's page drawing. See [`SecureViewConfig`].
+    pub secure_view: SecureViewConfig,
     /// Search-results cache configuration (byte-bounded moka cache)
     pub search_cache: SearchCacheConfig,
     /// WASM plugin runtime configuration
@@ -4390,6 +4433,7 @@ impl Default for AppConfig {
             content_search: ContentSearchConfig::default(),
             antivirus: AntivirusConfig::default(),
             network_rules_enforce: true,
+            secure_view: SecureViewConfig::default(),
             search_cache: SearchCacheConfig::default(),
             plugins: PluginConfig::default(),
             faces: FacesConfig::default(),
@@ -5553,6 +5597,48 @@ impl AppConfig {
             && val > 0
         {
             config.antivirus.workers = val;
+        }
+
+        // Secure view (M3 phase F). A value that is not a size or a number
+        // fails loud, as the scanner's: an operator who meant to tighten a
+        // limit must not run with the default unknowingly.
+        if let Ok(v) = env::var("OXICLOUD_SECURE_VIEW_MAX_INPUT_SIZE") {
+            match parse_byte_size(&v) {
+                Some(bytes) if bytes > 0 => config.secure_view.max_input_size = bytes,
+                _ => panic!(
+                    "OXICLOUD_SECURE_VIEW_MAX_INPUT_SIZE={v:?} is not a size above 0 (e.g. 50MB)"
+                ),
+            }
+        }
+        if let Ok(v) = env::var("OXICLOUD_SECURE_VIEW_MAX_SIDE") {
+            match v.trim().parse::<u32>() {
+                Ok(px) => config.secure_view.max_side = px.clamp(256, 4096),
+                Err(_) => panic!("OXICLOUD_SECURE_VIEW_MAX_SIDE={v:?} is not a number of pixels"),
+            }
+        }
+        if let Ok(v) = env::var("OXICLOUD_SECURE_VIEW_RENDER_TIMEOUT_SECS") {
+            match v.trim().parse::<u64>() {
+                Ok(secs) if secs > 0 => config.secure_view.render_timeout_secs = secs,
+                _ => panic!(
+                    "OXICLOUD_SECURE_VIEW_RENDER_TIMEOUT_SECS={v:?} is not a number of seconds above 0"
+                ),
+            }
+        }
+        if let Ok(v) = env::var("OXICLOUD_SECURE_VIEW_RENDER_MEMORY") {
+            match parse_byte_size(&v) {
+                Some(bytes) => {
+                    config.secure_view.render_memory = bytes.max(256 * 1024 * 1024);
+                }
+                None => panic!(
+                    "OXICLOUD_SECURE_VIEW_RENDER_MEMORY={v:?} is not a size (e.g. 1GiB, 1024MiB)"
+                ),
+            }
+        }
+        if let Ok(v) = env::var("OXICLOUD_SECURE_VIEW_WORKERS") {
+            match v.trim().parse::<usize>() {
+                Ok(n) if n > 0 => config.secure_view.workers = n,
+                _ => panic!("OXICLOUD_SECURE_VIEW_WORKERS={v:?} is not a number above 0"),
+            }
         }
 
         // Search-results cache (byte-bounded)

@@ -101,6 +101,10 @@ pub enum ErrorKind {
     /// Retrying will not change it; relabelling the file, an
     /// administrator's review or a policy change might.
     DataProtectionBlocked,
+    /// The file cannot be shown as a secure view: not a picture or a PDF,
+    /// over the size limit, or unreadable (M3 phase F). Maps to HTTP 422.
+    /// The person may see the file; this server cannot draw it.
+    CannotPreview,
 }
 
 impl ErrorKind {
@@ -136,6 +140,7 @@ impl ErrorKind {
             ErrorKind::ContentQuarantined => "ContentQuarantined",
             ErrorKind::ScannerUnavailable => "ScannerUnavailable",
             ErrorKind::DataProtectionBlocked => "DataProtectionBlocked",
+            ErrorKind::CannotPreview => "CannotPreview",
         }
     }
 
@@ -167,6 +172,7 @@ impl ErrorKind {
             ErrorKind::ContentQuarantined => "Content Quarantined",
             ErrorKind::ScannerUnavailable => "Scanner Unavailable",
             ErrorKind::DataProtectionBlocked => "Data Protection Blocked",
+            ErrorKind::CannotPreview => "Cannot Preview",
         }
     }
 }
@@ -299,6 +305,12 @@ impl DomainError {
     /// [`ErrorKind::DataProtectionBlocked`].
     pub fn data_protection_blocked<S: Into<String>>(entity_type: &'static str, message: S) -> Self {
         Self::new(ErrorKind::DataProtectionBlocked, entity_type, message)
+    }
+
+    /// This file cannot be shown as a secure view. See
+    /// [`ErrorKind::CannotPreview`].
+    pub fn cannot_preview<S: Into<String>>(message: S) -> Self {
+        Self::new(ErrorKind::CannotPreview, "SecureView", message)
     }
 
     /// Creates an internal error

@@ -42,6 +42,7 @@ use tokio::sync::oneshot;
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::collab_ports::CollabAuthzGate;
 use crate::application::ports::dlp_ports::{EgressAudience, EgressGuardPort};
+use crate::application::ports::secure_view_ports::SecureViewGatePort;
 use crate::common::errors::DomainError;
 use crate::domain::entities::drive::DrivePolicies;
 use crate::domain::entities::subject_group::INTERNAL_GROUP_ID;
@@ -274,6 +275,10 @@ pub struct PgAclEngine {
     /// (tests, tools) means no DLP. Members of the organization never reach
     /// it, so it costs them nothing.
     egress_guard: std::sync::OnceLock<Arc<dyn EgressGuardPort>>,
+    /// Secure view (M3 phase F): asked before a `SecureViewer` grant is
+    /// written, whether the organization turned the role on. Set once at
+    /// startup (`set_secure_view_gate`); unset refuses every such grant.
+    secure_view_gate: std::sync::OnceLock<Arc<dyn SecureViewGatePort>>,
 }
 
 /// One parked parent-resolution request: file id + reply slot. A dropped
@@ -327,6 +332,7 @@ impl PgAclEngine {
             group_repo: Some(group_repo),
             migration_readonly,
             egress_guard: std::sync::OnceLock::new(),
+            secure_view_gate: std::sync::OnceLock::new(),
             user_groups_cache: Cache::builder()
                 .max_capacity(50_000)
                 .time_to_live(Duration::from_secs(30))
@@ -450,6 +456,7 @@ impl PgAclEngine {
             parent_queries: Arc::new(AtomicU64::new(0)),
             migration_readonly: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             egress_guard: std::sync::OnceLock::new(),
+            secure_view_gate: std::sync::OnceLock::new(),
         }
     }
 
@@ -465,6 +472,78 @@ impl PgAclEngine {
     /// Install the DLP guard. Once; a second call is ignored.
     pub fn set_egress_guard(&self, guard: Arc<dyn EgressGuardPort>) {
         let _ = self.egress_guard.set(guard);
+    }
+
+    // ── Secure view ───────────────────────────────────────────────────
+
+    /// Install the secure-view gate. Once; a second call is ignored.
+    pub fn set_secure_view_gate(&self, gate: Arc<dyn SecureViewGatePort>) {
+        let _ = self.secure_view_gate.set(gate);
+    }
+
+    /// Every door that writes a grant ends in `set_role`, so a
+    /// `SecureViewer` grant is checked here, once, for all of them: only
+    /// on a file or a folder, never for a public link (a link visitor has
+    /// no name to watermark with), and only in an organization that
+    /// turned the role on. Refusals are audited as `grant.rejected`.
+    async fn require_secure_viewer_grant(
+        &self,
+        granted_by: Uuid,
+        subject: Subject,
+        resource: Resource,
+    ) -> Result<(), DomainError> {
+        use crate::common::errors::ErrorKind;
+        let refuse = |reason: &'static str, kind: ErrorKind, message: &'static str| {
+            tracing::info!(
+                target: "audit",
+                event = "grant.rejected",
+                reason,
+                granted_by = %granted_by,
+                subject_type = subject.type_str(),
+                subject_id = %subject.id(),
+                resource_type = resource.type_str(),
+                resource_id = %resource.id(),
+                "👮🏻‍♂️ secure-viewer grant refused: {message}",
+            );
+            Err(DomainError::new(kind, "Grant", message))
+        };
+        if !matches!(resource, Resource::File(_) | Resource::Folder(_)) {
+            return refuse(
+                "secure_view_resource_kind",
+                ErrorKind::InvalidInput,
+                "the secure viewer role is for files and folders only",
+            );
+        }
+        if matches!(subject, Subject::Token(_)) {
+            return refuse(
+                "secure_view_public_link",
+                ErrorKind::InvalidInput,
+                "a public link cannot have the secure viewer role",
+            );
+        }
+        match self.secure_view_gate.get() {
+            None => refuse(
+                "secure_view_off",
+                ErrorKind::Conflict,
+                "this organization has not turned secure view on",
+            ),
+            Some(gate) => match gate.role_enabled().await {
+                Ok(true) => Ok(()),
+                Ok(false) => refuse(
+                    "secure_view_off",
+                    ErrorKind::Conflict,
+                    "this organization has not turned secure view on",
+                ),
+                Err(e) => {
+                    tracing::warn!("secure view setting unreadable, refusing grant: {e}");
+                    refuse(
+                        "secure_view_unavailable",
+                        ErrorKind::TransientBackend,
+                        "the organization's secure view setting could not be read",
+                    )
+                }
+            },
+        }
     }
 
     /// Who `subject` is, as far as data protection goes: `None` for a
@@ -1464,7 +1543,7 @@ impl PgAclEngine {
     ///
     /// This is the cache-aware backbone of the permission-floor precheck.
     /// `Role::expand()` translates the returned role into its permission
-    /// bundle; callers ask `role.expand().contains(&permission)` to decide.
+    /// bundle; callers ask `role.allows(permission)` to decide.
     async fn caller_role_on_drive_cached(
         &self,
         subject: Subject,
@@ -1572,10 +1651,10 @@ impl PgAclEngine {
     /// admins out; it locks OWNERS out of membership mutation while the
     /// freeze holds, which is exactly the legal-hold guarantee.
     ///
-    /// Only `Read` passes: members can still list, download, and PROPFIND
-    /// the drive's contents.
+    /// Only `Read` (and `View`, which is less) passes: members can still
+    /// list, download, and PROPFIND the drive's contents.
     fn read_only_gate_applies(p: Permission) -> bool {
-        !matches!(p, Permission::Read)
+        !matches!(p, Permission::Read | Permission::View)
     }
 
     /// Look up a single role grant by id, returning the actors a revoke /
@@ -1758,7 +1837,7 @@ impl PgAclEngine {
             if let Some(role) = self
                 .caller_role_on_drive_cached(subject, drive_id, counters)
                 .await?
-                && role.expand().contains(&permission)
+                && role.allows(permission)
             {
                 return Ok(true);
             }
@@ -1806,7 +1885,7 @@ impl PgAclEngine {
                 Ok(self
                     .caller_role_on_drive_cached(subject, id, counters)
                     .await?
-                    .is_some_and(|r| r.expand().contains(&permission)))
+                    .is_some_and(|r| r.allows(permission)))
             }
             // Top-level resources with no cascade parent — the ACL
             // lives entirely on their own `role_grants` rows. Owner is
@@ -1856,7 +1935,9 @@ impl AuthorizationEngine for PgAclEngine {
         // After the grant decision, so a caller with no grant learns
         // nothing about the policy; only for outside callers (see
         // `egress_allows_read`).
-        if let (Ok(true), Permission::Read, Resource::File(file_id)) =
+        // `View` too: a picture of a file is its content, so a secure view
+        // follows the same rule as a download.
+        if let (Ok(true), Permission::Read | Permission::View, Resource::File(file_id)) =
             (&result, permission, resource)
             && !self.egress_allows_read(subject, file_id).await
         {
@@ -3159,6 +3240,10 @@ impl AuthorizationEngine for PgAclEngine {
         resource: Resource,
         expires_at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<Grant, DomainError> {
+        if role == Role::SecureViewer {
+            self.require_secure_viewer_grant(granted_by, subject, resource)
+                .await?;
+        }
         let row = sqlx::query_as::<
             _,
             (
@@ -3388,5 +3473,102 @@ impl CollabAuthzGate for PgAclEngine {
             Resource::File(file_id),
         )
         .await
+    }
+}
+
+/// The secure-viewer grant gate (M3 phase F). Every refusal happens
+/// before `set_role` touches the database, so a stub engine (its pool
+/// never connects) is enough. The gate itself is asked directly for the
+/// grants it lets through, which would otherwise go on to the stub pool.
+#[cfg(test)]
+mod secure_view_gate_tests {
+    use super::*;
+    use crate::common::errors::ErrorKind;
+
+    struct Gate(Result<bool, ErrorKind>);
+
+    #[async_trait::async_trait]
+    impl SecureViewGatePort for Gate {
+        async fn role_enabled(&self) -> Result<bool, DomainError> {
+            self.0
+                .map_err(|kind| DomainError::new(kind, "SecureView", "unreadable"))
+        }
+    }
+
+    fn engine(gate: Option<Result<bool, ErrorKind>>) -> PgAclEngine {
+        let engine = PgAclEngine::new_stub();
+        if let Some(answer) = gate {
+            engine.set_secure_view_gate(Arc::new(Gate(answer)));
+        }
+        engine
+    }
+
+    async fn grant(
+        engine: &PgAclEngine,
+        subject: Subject,
+        resource: Resource,
+    ) -> Result<Grant, DomainError> {
+        engine
+            .set_role(Uuid::nil(), subject, Role::SecureViewer, resource, None)
+            .await
+    }
+
+    fn user() -> Subject {
+        Subject::User(Uuid::from_u128(2))
+    }
+
+    fn folder() -> Resource {
+        Resource::Folder(Uuid::from_u128(3))
+    }
+
+    // Off until the organization turns it on: no gate installed, the
+    // gate saying off, and a gate that cannot read the setting all
+    // refuse in `set_role` itself, each with its own kind (409, 409, 503).
+    #[tokio::test]
+    async fn refused_unless_the_organization_turned_it_on() {
+        for (gate, kind) in [
+            (None, ErrorKind::Conflict),
+            (Some(Ok(false)), ErrorKind::Conflict),
+            (
+                Some(Err(ErrorKind::TransientBackend)),
+                ErrorKind::TransientBackend,
+            ),
+        ] {
+            let err = grant(&engine(gate), user(), folder()).await.unwrap_err();
+            assert_eq!((err.kind, err.entity_type), (kind, "Grant"), "{gate:?}");
+        }
+    }
+
+    // Files and folders only, and never a public link: a drive, a
+    // calendar or a link token is refused even with the role on.
+    #[tokio::test]
+    async fn only_files_and_folders_for_people() {
+        let on = engine(Some(Ok(true)));
+        for resource in [
+            Resource::Drive(Uuid::from_u128(4)),
+            Resource::Calendar(Uuid::from_u128(5)),
+            Resource::AddressBook(Uuid::from_u128(6)),
+            Resource::Playlist(Uuid::from_u128(7)),
+        ] {
+            let err = grant(&on, user(), resource).await.unwrap_err();
+            assert_eq!(err.kind, ErrorKind::InvalidInput, "{resource:?}");
+        }
+        let err = grant(&on, Subject::Token(Uuid::from_u128(8)), folder())
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidInput);
+    }
+
+    // With the role on, a person or a group on a file or a folder passes.
+    #[tokio::test]
+    async fn a_person_or_group_on_a_file_or_folder_passes_when_on() {
+        let on = engine(Some(Ok(true)));
+        for subject in [user(), Subject::Group(Uuid::from_u128(10))] {
+            for resource in [folder(), Resource::File(Uuid::from_u128(9))] {
+                on.require_secure_viewer_grant(Uuid::nil(), subject, resource)
+                    .await
+                    .unwrap();
+            }
+        }
     }
 }

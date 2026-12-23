@@ -17,4 +17,10 @@ describe('displayRole', () => {
 		expect(displayRole('mystery')).toBe('viewer');
 		expect(displayRole(undefined)).toBe('viewer');
 	});
+	// Pin: the view-only role (M3 phase F) has no option in the picker yet. A
+	// fallback that rounded unknown roles up would show it as an Editor; it
+	// must land on the weakest option the picker has.
+	it('shows a secure viewer as the weakest option the picker has', () => {
+		expect(displayRole('secure_viewer')).toBe('viewer');
+	});
 });

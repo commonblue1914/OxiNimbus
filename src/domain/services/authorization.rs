@@ -203,6 +203,14 @@ impl fmt::Display for Resource {
 pub enum Permission {
     /// View resource content / list folder contents.
     Read,
+    /// See that a file or folder exists, its metadata and children, and a
+    /// server-rendered, watermarked picture of it — never its bytes. Every
+    /// role with `Read` has it too ([`Role::allows`]); the `SecureViewer`
+    /// role has only this, so a door that hands out bytes and checks
+    /// `Read` refuses a secure viewer without knowing the role exists.
+    /// Checked only by the secure-view API (M3 phase F); nothing else asks
+    /// for it.
+    View,
     /// Create child resources inside (only meaningful on folders).
     Create,
     /// Grant permissions to other subjects.
@@ -228,8 +236,9 @@ pub enum Permission {
 impl Permission {
     /// Every permission, in a stable order. Used by `Role::expand()` and SQL
     /// `permission = ANY(...)` lookups.
-    pub const ALL: [Permission; 7] = [
+    pub const ALL: [Permission; 8] = [
         Permission::Read,
+        Permission::View,
         Permission::Create,
         Permission::Share,
         Permission::Comment,
@@ -241,6 +250,7 @@ impl Permission {
     pub fn as_str(&self) -> &'static str {
         match self {
             Permission::Read => "read",
+            Permission::View => "view",
             Permission::Create => "create",
             Permission::Share => "share",
             Permission::Comment => "comment",
@@ -255,6 +265,7 @@ impl Permission {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "read" => Some(Permission::Read),
+            "view" => Some(Permission::View),
             "create" => Some(Permission::Create),
             "share" => Some(Permission::Share),
             "comment" => Some(Permission::Comment),
@@ -311,6 +322,12 @@ pub enum Role {
     Contributor,
     Editor,
     Owner,
+    /// "Can view (secure)" (OpenCloud's name): sees the file and a
+    /// watermarked picture of it, never its bytes, on any door. Weaker
+    /// than `Viewer`. Granted on files and folders only, and only in an
+    /// organization that turned it on (`PgAclEngine::set_role`). M3 phase F,
+    /// `docs/architecture/secure-view.md`.
+    SecureViewer,
 }
 
 impl Role {
@@ -319,6 +336,7 @@ impl Role {
     /// through here (or its inverse, `roles_implying`).
     pub fn expand(self) -> &'static [Permission] {
         match self {
+            Role::SecureViewer => &[Permission::View],
             Role::Viewer => &[Permission::Read],
             Role::Commenter => &[Permission::Read, Permission::Comment],
             Role::Contributor => &[Permission::Read, Permission::Create],
@@ -349,7 +367,21 @@ impl Role {
             Role::Contributor => "contributor",
             Role::Editor => "editor",
             Role::Owner => "owner",
+            Role::SecureViewer => "secure_viewer",
         }
+    }
+
+    /// Whether this role allows `permission`: the bundle
+    /// ([`Self::expand`]), plus `View` for every role that can `Read`
+    /// (seeing a picture of a file is less than reading it). The one
+    /// decision function; the engine and [`roles_implying`] agree with it.
+    ///
+    /// `View` is derived rather than listed in each bundle so the
+    /// permission lists already on the wire (shared-with-me) keep their
+    /// shape for every existing role.
+    pub fn allows(self, permission: Permission) -> bool {
+        self.expand().contains(&permission)
+            || (permission == Permission::View && self.expand().contains(&Permission::Read))
     }
 
     /// Parse a role from its SQL discriminator. Returns `None` for unknown
@@ -362,6 +394,7 @@ impl Role {
             "contributor" => Some(Role::Contributor),
             "editor" => Some(Role::Editor),
             "owner" => Some(Role::Owner),
+            "secure_viewer" => Some(Role::SecureViewer),
             _ => None,
         }
     }
@@ -369,12 +402,13 @@ impl Role {
     /// Every role, in declaration order. Mirrors the `storage.grant_role`
     /// ENUM order in PG, which is weakest-to-strongest as written here for
     /// historical reasons (`storage.grant_role` declares strongest first).
-    pub const ALL: [Role; 5] = [
+    pub const ALL: [Role; 6] = [
         Role::Viewer,
         Role::Commenter,
         Role::Contributor,
         Role::Editor,
         Role::Owner,
+        Role::SecureViewer,
     ];
 }
 
@@ -392,6 +426,14 @@ pub fn roles_implying(permission: Permission) -> &'static [Role] {
     use Permission::*;
     match permission {
         Read => &[
+            Role::Viewer,
+            Role::Commenter,
+            Role::Contributor,
+            Role::Editor,
+            Role::Owner,
+        ],
+        View => &[
+            Role::SecureViewer,
             Role::Viewer,
             Role::Commenter,
             Role::Contributor,
@@ -586,6 +628,34 @@ mod tests {
         ] {
             let back = Resource::from_parts(r.type_str(), r.id()).unwrap();
             assert_eq!(r, back);
+        }
+    }
+
+    /// The secure viewer's whole point: it can see, never read. Every door
+    /// that hands out bytes checks `Read`, so this one line is what keeps
+    /// them all shut to it; `roles_implying` must agree for the SQL path.
+    #[test]
+    fn a_secure_viewer_can_view_and_nothing_else() {
+        for p in Permission::ALL {
+            assert_eq!(
+                Role::SecureViewer.allows(p),
+                p == Permission::View,
+                "secure viewer and {p}"
+            );
+        }
+        for role in Role::ALL {
+            assert!(role.allows(Permission::View), "{role} must view");
+            for p in Permission::ALL {
+                assert_eq!(
+                    roles_implying(p).contains(&role),
+                    role.allows(p),
+                    "roles_implying({p}) and {role}.allows disagree"
+                );
+            }
+        }
+        assert_eq!(Role::parse("secure_viewer"), Some(Role::SecureViewer));
+        for role in Role::ALL {
+            assert_eq!(Role::parse(role.as_str()), Some(role));
         }
     }
 
