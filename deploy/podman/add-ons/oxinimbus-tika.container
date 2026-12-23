@@ -1,0 +1,28 @@
+# OxiNimbus on Podman, optional OCR add-on: Apache Tika with Tesseract.
+# Quadlet unit; see README.md, "Add-ons".
+#
+# Turn it on in ~/.config/oxinimbus/oxinimbus.env:
+#     OXICLOUD_CONTENT_EXTRACTOR=tika
+#     OXICLOUD_TIKA_URL=http://tika:9998
+# Each organization then decides whether its files use it
+# (docs/architecture/content-extraction.md). Tika is Apache-2.0 and runs as
+# its own container; nothing of it is linked into OxiNimbus. It reads file
+# contents in plaintext, so it has no PublishPort. Keep the image tag in
+# step with docker-compose.yml.
+
+[Unit]
+Description=OxiNimbus OCR (Apache Tika)
+Before=oxinimbus.service
+
+[Container]
+ContainerName=oxinimbus-tika
+Image=docker.io/apache/tika:4.3.0-full
+Network=oxinimbus.network:alias=tika
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,41 @@
+# OxiNimbus on Podman: the server. Quadlet unit; see README.md.
+#
+# Runs the image built from this repository:
+#     podman build -t localhost/oxinimbus:local .
+# OxiNimbus publishes no image yet, so nothing is pulled. After a rebuild,
+# `podman auto-update` restarts the server on the new image.
+#
+# Settings come from ~/.config/oxinimbus/oxinimbus.env (a copy of
+# example.env). The image starts as root inside its user namespace, fixes
+# the owner of the storage volume and drops to the `oxicloud` user (UID
+# 1001). Under rootless Podman that root is your own user, not the host's.
+
+[Unit]
+Description=OxiNimbus
+Requires=oxinimbus-postgres.service
+After=oxinimbus-postgres.service
+
+[Container]
+ContainerName=oxinimbus
+Image=localhost/oxinimbus:local
+Pull=never
+AutoUpdate=local
+Network=oxinimbus.network
+PublishPort=8086:8086
+Volume=oxinimbus-storage.volume:/app/storage
+EnvironmentFile=%h/.config/oxinimbus/oxinimbus.env
+# /ready answers once the database is reachable; docker-compose.yml uses
+# the same probe.
+HealthCmd=wget -qO- http://127.0.0.1:8086/ready || exit 1
+HealthInterval=30s
+HealthTimeout=5s
+HealthStartPeriod=30s
+HealthRetries=3
+NoNewPrivileges=true
+
+[Service]
+Restart=always
+TimeoutStartSec=120
+
+[Install]
+WantedBy=default.target

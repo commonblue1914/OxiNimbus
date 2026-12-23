@@ -62,7 +62,7 @@
 			<div class="about-modal__links">
 				<a
 					class="about-modal__link"
-					href="https://github.com/commonblue1914/OxiCloud/"
+					href="https://github.com/commonblue1914/OxiNimbus"
 					target="_blank"
 					rel="noopener"
 					data-testid="appshell-about-github-link"
@@ -71,7 +71,7 @@
 				</a>
 				<a
 					class="about-modal__link"
-					href="https://github.com/commonblue1914/OxiCloud/blob/main/LICENSE"
+					href="https://github.com/commonblue1914/OxiNimbus/blob/main/LICENSE"
 					target="_blank"
 					rel="noopener"
 					data-testid="appshell-about-license-link"

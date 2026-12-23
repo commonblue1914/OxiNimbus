@@ -1,0 +1,9 @@
+# OxiNimbus on Podman: the PostgreSQL data. Quadlet unit; see README.md.
+#
+# Removing this volume deletes every account, share and file record.
+
+[Unit]
+Description=OxiNimbus database volume
+
+[Volume]
+VolumeName=oxinimbus-db

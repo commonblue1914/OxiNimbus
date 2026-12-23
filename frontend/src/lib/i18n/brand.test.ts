@@ -42,3 +42,26 @@ describe('product name in translations', () => {
 		});
 	}
 });
+
+/**
+ * The GitHub repository was renamed from OxiCloud to OxiNimbus after the
+ * About dialog's GitHub and license links were written, and they kept the
+ * old address for days because GitHub redirects it. An upstream merge can
+ * bring OxiCloud's own links back the same way. The credit line is the one
+ * link that should name OxiCloud.
+ */
+describe('About dialog links', () => {
+	const source = readFileSync('src/lib/components/AboutDialog.svelte', 'utf8');
+	const links = [...source.matchAll(/href="(https:\/\/github\.com\/[^"]+)"/g)].map((m) => m[1]);
+
+	it('points the GitHub and license links at the OxiNimbus repository', () => {
+		expect(links).toContain('https://github.com/commonblue1914/OxiNimbus');
+		expect(links).toContain('https://github.com/commonblue1914/OxiNimbus/blob/main/LICENSE');
+	});
+
+	it('names OxiCloud only in the upstream credit', () => {
+		expect(links.filter((href) => /oxicloud/i.test(href))).toEqual([
+			'https://github.com/AtalayaLabs/OxiCloud'
+		]);
+	});
+});

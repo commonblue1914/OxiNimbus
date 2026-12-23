@@ -1,0 +1,11 @@
+# OxiNimbus on Podman: the private network the containers share.
+# Quadlet unit; see README.md in this folder for the install steps.
+#
+# The containers find each other by the names Compose uses (postgres, tika,
+# clamav), so one settings file works for both ways of running OxiNimbus.
+
+[Unit]
+Description=OxiNimbus container network
+
+[Network]
+NetworkName=oxinimbus

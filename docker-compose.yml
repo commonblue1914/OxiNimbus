@@ -1,6 +1,22 @@
+# OxiNimbus with Compose: Podman first, Docker second. Both read this file.
+#
+#     cp example.env .env
+#     podman compose up -d          # Podman 4.9+, with podman-compose or docker-compose
+#     docker compose up -d          # Docker with Compose v2
+#
+# Add `--build` after pulling new code: podman-compose builds only when the
+# image is missing, whatever `pull_policy` says.
+#
+# Image names are fully qualified (docker.io/...) because Podman refuses an
+# ambiguous short name when it can't prompt; Docker reads them the same way.
+# For a Linux server, deploy/podman/ runs the same containers under systemd
+# with Quadlet instead (rootless, started at boot). `restart: always` brings
+# a container back after a crash with either engine; after a reboot Podman
+# needs `systemctl enable podman-restart.service` (or Quadlet) to start it.
+
 services:
   postgres:
-    image: postgres:18.2-alpine3.23
+    image: docker.io/library/postgres:18.2-alpine3.23
     restart: always
     environment:
       # Credentials parameterized via .env so operators can bake stronger
@@ -12,7 +28,7 @@ services:
       # role with `postgres` password baked in.
       #
       # Production hardening — set these in `.env` BEFORE the first
-      # `docker compose up`:
+      # `podman compose up` / `docker compose up`:
       #     POSTGRES_PASSWORD=$(openssl rand -base64 24)
       #
       # Changing POSTGRES_USER / POSTGRES_DB on an existing volume won't
@@ -43,12 +59,14 @@ services:
 
   oxicloud:
     # OxiNimbus publishes no image yet, so this tag is local only and
-    # `pull_policy: build` makes `docker compose up` build THIS checkout.
+    # `pull_policy: build` makes `compose up` build THIS checkout.
     # With a registry image here and no pull policy, Compose pulls first
     # and only builds when the pull fails: `diocrafts/oxicloud:latest`
     # pulled fine, so `docker compose up` silently ran upstream OxiCloud
-    # instead of this fork.
-    image: oxinimbus:local
+    # instead of this fork. `localhost/` is the name Podman gives a local
+    # build anyway, so the image is called the same under both engines and
+    # in deploy/podman/oxinimbus.container.
+    image: localhost/oxinimbus:local
     pull_policy: build
     restart: always
     environment:
@@ -62,10 +80,10 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-      # Route `docker compose up --build` / `docker compose build` through the
-      # cache-mount builder so repeat local builds recompile only changed crates
-      # (true incremental). Compose v2 uses BuildKit by default, which the
-      # Dockerfile already requires. The image is functionally identical to the
+      # Route `compose up --build` / `compose build` through the cache-mount
+      # builder so repeat local builds recompile only changed crates (true
+      # incremental). Podman (Buildah) and Docker (BuildKit) both support the
+      # cache mounts it uses. The image is functionally identical to the
       # default `builder` stage CI uses; only the build path differs.
       args:
         BUILDER: builder-cache
@@ -90,7 +108,7 @@ services:
 
   # Optional OCR add-on (M3): an Apache Tika server for pictures of text,
   # scanned PDFs and legacy formats. Off unless started with the profile:
-  #     docker compose --profile ocr up -d
+  #     podman compose --profile ocr up -d     (or docker compose ...)
   # and turned on in `.env`:
   #     OXICLOUD_CONTENT_EXTRACTOR=tika
   #     OXICLOUD_TIKA_URL=http://tika:9998
@@ -101,7 +119,7 @@ services:
   # organization then decides whether its files use it
   # (docs/architecture/content-extraction.md).
   tika:
-    image: apache/tika:4.3.0-full
+    image: docker.io/apache/tika:4.3.0-full
     profiles: ["ocr"]
     restart: always
     networks:
@@ -109,7 +127,7 @@ services:
 
   # Optional virus-scan add-on (M3): a ClamAV daemon that checks every
   # upload before it is stored. Off unless started with the profile:
-  #     docker compose --profile antivirus up -d
+  #     podman compose --profile antivirus up -d     (or docker compose ...)
   # and turned on in `.env`:
   #     OXICLOUD_ANTIVIRUS_SCANNER=clamav
   #     OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET=tcp://clamav:3310
@@ -125,7 +143,7 @@ services:
   # scan. Each organization then decides whether its uploads are scanned
   # (docs/architecture/virus-scanning.md).
   clamav:
-    image: clamav/clamav:1.5
+    image: docker.io/clamav/clamav:1.5
     profiles: ["antivirus"]
     restart: always
     environment:

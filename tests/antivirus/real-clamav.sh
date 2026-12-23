@@ -28,11 +28,12 @@
 # The EICAR string is built here at run time, never stored in the repo.
 #
 # Settings (environment):
-#   CLAMAV_IMAGE  (default: clamav/clamav:1.5, as docker-compose.yml)
+#   CLAMAV_IMAGE  (default: docker.io/clamav/clamav:1.5, as docker-compose.yml)
+#   CONTAINER_ENGINE  (default: podman when installed, else docker)
 #   CLAMD_PORT    host port for clamd (default 13311)
 #   OXICLOUD_BIN  server binary (default target/debug/oxicloud)
 #
-# Needs: docker, curl, jq, psql, hurl, and the debug server:
+# Needs: podman or docker, curl, jq, psql, hurl, and the debug server:
 # cargo build --features dev --bin oxicloud. Uses the API suite's port
 # and database, so it cannot run at the same time as tests/api/run.sh.
 set -euo pipefail
@@ -44,10 +45,11 @@ COMMON="$REPO_ROOT/tests/common"
 source "$REPO_ROOT/tests/api/test.env"
 BIN="${OXICLOUD_BIN:-$REPO_ROOT/target/debug/oxicloud}"
 [[ -x "$BIN" ]] || { echo "missing $BIN: cargo build --features dev --bin oxicloud"; exit 1; }
-for tool in docker curl jq psql hurl; do
+ENGINE="${CONTAINER_ENGINE:-$(command -v podman >/dev/null 2>&1 && echo podman || echo docker)}"
+for tool in "$ENGINE" curl jq psql hurl; do
   command -v "$tool" >/dev/null 2>&1 || { echo "missing tool: $tool"; exit 1; }
 done
-IMAGE="${CLAMAV_IMAGE:-clamav/clamav:1.5}"
+IMAGE="${CLAMAV_IMAGE:-docker.io/clamav/clamav:1.5}"
 CLAMD_PORT="${CLAMD_PORT:-13311}"
 CLAMD_NAME="oxicloud-av-proof-clamd"
 
@@ -55,7 +57,7 @@ WORK=$(mktemp -d /var/tmp/oxicloud-av-proof.XXXXXX)
 SERVER_PID=""
 cleanup() {
   [[ -n "$SERVER_PID" ]] && kill "$SERVER_PID" 2>/dev/null || true
-  docker rm -f "$CLAMD_NAME" >/dev/null 2>&1 || true
+  "$ENGINE" rm -f "$CLAMD_NAME" >/dev/null 2>&1 || true
   bash "$COMMON/stop-db.sh" >/dev/null 2>&1 || true
   rm -rf "$WORK"
 }
@@ -107,19 +109,19 @@ printf 'An ordinary text file for the ClamAV proof.\n' >"$WORK/clean.txt"
 { head -c 120000000 /dev/zero; printf 'whole'; } >"$WORK/big-whole.bin"
 
 log "── $IMAGE"
-docker rm -f "$CLAMD_NAME" >/dev/null 2>&1 || true
+"$ENGINE" rm -f "$CLAMD_NAME" >/dev/null 2>&1 || true
 # As the Compose profile, without freshclam: the image's own signatures
 # are enough for EICAR and keep the run off the network.
-docker run -d --name "$CLAMD_NAME" -p "127.0.0.1:$CLAMD_PORT:3310" \
+"$ENGINE" run -d --name "$CLAMD_NAME" -p "127.0.0.1:$CLAMD_PORT:3310" \
   -e CLAMD_CONF_StreamMaxLength=100M -e CLAMAV_NO_FRESHCLAMD=true "$IMAGE" >/dev/null
 for _ in $(seq 1 600); do
   clamd_ping 2>/dev/null && break
-  docker inspect -f '{{.State.Running}}' "$CLAMD_NAME" 2>/dev/null | grep -q true \
-    || { docker logs "$CLAMD_NAME" 2>&1 | tail -20; fail "clamd container stopped"; }
+  "$ENGINE" inspect -f '{{.State.Running}}' "$CLAMD_NAME" 2>/dev/null | grep -q true \
+    || { "$ENGINE" logs "$CLAMD_NAME" 2>&1 | tail -20; fail "clamd container stopped"; }
   sleep 1
 done
 clamd_ping || fail "clamd did not answer PING"
-log "$(docker exec "$CLAMD_NAME" clamd --version)"
+log "$("$ENGINE" exec "$CLAMD_NAME" clamd --version)"
 
 bash "$COMMON/stop-db.sh" >/dev/null 2>&1 || true
 bash "$COMMON/spawn-db.sh" >"$WORK/db.log" 2>&1 || { tail -20 "$WORK/db.log"; exit 1; }

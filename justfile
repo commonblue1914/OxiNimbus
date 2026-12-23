@@ -44,16 +44,23 @@ release:
 run:
     cargo run --features dev
 
-# ── Docker image builds ──────────────────────────────────────────────────────
-# Build the runtime image locally with BuildKit cargo cache mounts so repeat
-# builds recompile only the crates that changed (true incremental). Routes the
-# runtime stage to the `builder-cache` stage. A plain `docker build .` defaults
-# to the slower `builder` stage that CI relies on for GitHub Actions layer
-# caching — locally that recompiles the whole app crate on every source change,
-# so prefer this recipe for iterating on the image. The cargo registry + target
-# cache mounts persist in the local BuildKit cache across runs.
-docker-build tag="oxicloud:dev":
-    DOCKER_BUILDKIT=1 docker build \
+# ── Container image builds: Podman first, Docker second ──────────────────────
+# `podman` when it is installed, otherwise `docker`; set CONTAINER_ENGINE to
+# choose. Both build the same OCI image from the Dockerfile, and both read
+# docker-compose.yml (docs/architecture/containers.md).
+container := env("CONTAINER_ENGINE", `command -v podman >/dev/null 2>&1 && echo podman || echo docker`)
+
+# Build the runtime image locally with cargo cache mounts so repeat builds
+# recompile only the crates that changed (true incremental). Routes the
+# runtime stage to the `builder-cache` stage. A plain `podman build .` /
+# `docker build .` defaults to the slower `builder` stage that CI relies on
+# for GitHub Actions layer caching — locally that recompiles the whole app
+# crate on every source change, so prefer this recipe for iterating on the
+# image. The cargo registry + target cache mounts persist in the local build
+# cache (Buildah's or BuildKit's) across runs. DOCKER_BUILDKIT is ignored by
+# Podman.
+image-build tag="localhost/oxinimbus:dev":
+    DOCKER_BUILDKIT=1 {{container}} build \
         --build-arg BUILDER=builder-cache \
         --build-arg BIN_DIR=/app/bin \
         --tag {{tag}} \
@@ -62,13 +69,24 @@ docker-build tag="oxicloud:dev":
 # Same incremental image but keeps the `data-testid` hooks (VITE_E2E=1) so the
 # resulting image can back the Playwright e2e flow. Mirrors the build args the
 # Testcontainers fixture passes (tests/e2e/fixtures/oxicloud-stack.ts).
-docker-build-e2e tag="oxicloud-e2e:latest":
-    DOCKER_BUILDKIT=1 docker build \
+image-build-e2e tag="oxicloud-e2e:latest":
+    DOCKER_BUILDKIT=1 {{container}} build \
         --build-arg BUILDER=builder-cache \
         --build-arg BIN_DIR=/app/bin \
         --build-arg VITE_E2E=1 \
         --tag {{tag}} \
         .
+
+# The names these recipes had before they built with Podman too.
+alias docker-build := image-build
+alias docker-build-e2e := image-build-e2e
+
+# Keep the container files Podman-first: no Docker-only instructions in the
+# Dockerfile, fully qualified image names, and docker-compose.yml and the
+# Quadlet units in deploy/podman/ agreeing. Pure Node, no container engine.
+check-containers:
+    node --test scripts/check-container-files.test.mjs
+    node scripts/check-container-files.mjs
 
 run-debug:
     RUST_LOG=debug cargo run --features dev
@@ -624,10 +642,10 @@ gen-openapi: gen-openapi-schema
 gen-fe-api: gen-openapi gen-asyncapi
 
 db:
-    docker compose up -d postgres
+    {{container}} compose up -d postgres
 
 db-down:
-    docker compose down
+    {{container}} compose down
 
 # Frontend design-system / a11y guardrails (pure Node, no deps). The entry
 # point the UI/UX workflow uses; delegates to `front-design`.
@@ -879,4 +897,4 @@ test-docker-tags:
 
 # Check and test everything
 # recommanded before pull request
-pre-pull-request: test-docker-tags check fe-check audit check-migrations check-asyncapi-gen check-openapi-gen check-openapi-lint test test-integration fe-test build test-bundle test-api fe-build-e2e  front-test
+pre-pull-request: test-docker-tags check-containers check fe-check audit check-migrations check-asyncapi-gen check-openapi-gen check-openapi-lint test test-integration fe-test build test-bundle test-api fe-build-e2e  front-test

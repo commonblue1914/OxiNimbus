@@ -1,0 +1,10 @@
+# OxiNimbus on Podman: the file store (the bytes of every uploaded file).
+# Quadlet unit; see README.md.
+#
+# Removing this volume deletes the contents of every file.
+
+[Unit]
+Description=OxiNimbus file storage volume
+
+[Volume]
+VolumeName=oxinimbus-storage

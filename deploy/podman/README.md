@@ -1,0 +1,172 @@
+# Running OxiNimbus with Podman
+
+Podman is the first way OxiNimbus is built, run and tested; Docker is the
+second and keeps working. There are two ways to run it with Podman:
+
+- **Quadlet** (this folder): systemd units for a Linux server. Rootless,
+  restarted when they fail, started at boot, logs in the journal. Use this
+  for a server that stays up.
+- **`podman compose`** with the repository's `docker-compose.yml`, on Linux,
+  Windows or macOS (Podman Desktop). Use this to try OxiNimbus out or on a
+  desktop. The steps are in the top-level [README](../../README.md#quick-start).
+
+Both use the same image, the same container names for the database and the
+add-ons (`postgres`, `tika`, `clamav`) and the same settings file, so you can
+move from one to the other.
+
+Requires Podman 4.9 or later (Ubuntu 24.04, Debian 13, Fedora, RHEL 9 and
+its rebuilds). Podman 4.3 on Debian 12 has no Quadlet.
+
+## Install
+
+The commands run as the user that will own OxiNimbus, not as root.
+
+### 1. Build the image
+
+OxiNimbus publishes no image yet, so build it from this repository. The first
+build compiles the server: about an hour on 4 cores, with a peak of about
+8 GB of memory.
+If it stops with `rustc-LLVM ERROR: out of memory` while memory is free,
+raise the kernel's memory-map limit with
+`sudo sysctl -w vm.max_map_count=1048576` and build again
+([why](../../docs/architecture/containers.md#build-memory)).
+
+```bash
+git clone https://github.com/commonblue1914/OxiNimbus.git oxinimbus
+cd oxinimbus
+podman build -t localhost/oxinimbus:local .
+```
+
+### 2. Database password and settings
+
+The database password is a Podman secret, so it is not written to a file
+that the database container can read. The server's settings file has to
+carry it too, in the connection string.
+
+```bash
+DB_PASSWORD="$(openssl rand -hex 24)"
+printf '%s' "$DB_PASSWORD" | podman secret create oxinimbus-db-password -
+
+mkdir -p ~/.config/oxinimbus
+cp example.env ~/.config/oxinimbus/oxinimbus.env
+chmod 600 ~/.config/oxinimbus/oxinimbus.env
+sed -i -e "s|^OXICLOUD_DB_CONNECTION_STRING=.*|OXICLOUD_DB_CONNECTION_STRING=postgres://postgres:${DB_PASSWORD}@postgres/oxicloud|" \
+    -e '/^DATABASE_URL=/d' ~/.config/oxinimbus/oxinimbus.env
+unset DB_PASSWORD
+```
+
+(`DATABASE_URL` is only needed to build from source; the running server
+reads `OXICLOUD_DB_CONNECTION_STRING`.)
+
+If users will reach OxiNimbus through a domain or a reverse proxy, set
+`OXICLOUD_BASE_URL` in that file before the first login. Every other setting
+is described in `example.env`.
+
+### 3. Install the units and start
+
+```bash
+mkdir -p ~/.config/containers/systemd
+cp deploy/podman/*.network deploy/podman/*.volume deploy/podman/*.container \
+    ~/.config/containers/systemd/
+systemctl --user daemon-reload
+systemctl --user start oxinimbus
+
+# Keep it running after you log out, and start it at boot.
+loginctl enable-linger "$USER"
+```
+
+Starting `oxinimbus` starts the network, the volumes and PostgreSQL first.
+Open `http://localhost:8086`.
+
+### Check on it
+
+```bash
+systemctl --user status oxinimbus oxinimbus-postgres
+podman ps                                  # the STATUS column shows (healthy)
+journalctl --user -u oxinimbus -f          # server log
+curl -fsS http://localhost:8086/ready      # answers once the database is up
+```
+
+## Add-ons
+
+OCR and virus scanning are optional. Each is one more unit in
+`deploy/podman/add-ons/`, plus two lines in the settings file. Both read file
+contents in plaintext, so neither publishes a port.
+
+| Add-on         | Copy into `~/.config/containers/systemd/`                    | Add to `oxinimbus.env`                                                                    |
+| -------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| OCR (Tika)     | `oxinimbus-tika.container`                                   | `OXICLOUD_CONTENT_EXTRACTOR=tika`<br>`OXICLOUD_TIKA_URL=http://tika:9998`                  |
+| Virus scanning | `oxinimbus-clamav.container`<br>`oxinimbus-clamav.volume`    | `OXICLOUD_ANTIVIRUS_SCANNER=clamav`<br>`OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET=tcp://clamav:3310` |
+
+Then:
+
+```bash
+systemctl --user daemon-reload
+systemctl --user start oxinimbus-tika        # or oxinimbus-clamav
+systemctl --user restart oxinimbus           # reads the new settings
+```
+
+ClamAV needs about 1.5 GB of memory and a few minutes to load its signatures
+on the first start. Until it answers, uploads of the organizations that turned
+scanning on are refused with a retry hint, never stored unscanned. Each
+organization's administrators then decide whether to use an add-on; see
+[content extraction](../../docs/architecture/content-extraction.md) and
+[virus scanning](../../docs/architecture/virus-scanning.md).
+
+## Update
+
+```bash
+git pull
+podman build -t localhost/oxinimbus:local .
+podman auto-update        # restarts oxinimbus on the new image
+```
+
+`podman auto-update --dry-run` shows what it would restart. Database
+migrations run when the server starts.
+
+The PostgreSQL image is pinned in `oxinimbus-postgres.container`. A new
+patch release of the same major version is a tag change and a restart; a new
+major version needs a dump and restore, as with any PostgreSQL upgrade.
+
+## Back up
+
+```bash
+podman exec oxinimbus-postgres pg_dump -U postgres -Fc oxicloud > oxinimbus-db.dump
+podman volume export oxinimbus-storage > oxinimbus-storage.tar
+```
+
+Take both at the same time, with the server stopped
+(`systemctl --user stop oxinimbus`) if you want them to match exactly. The
+database without the storage volume, or the reverse, does not restore your
+files.
+
+## Variations
+
+**Files in a host folder instead of a volume.** Replace the `Volume=` line in
+`oxinimbus.container` and map your user to the image's `oxicloud` user, so
+the files on the host belong to you:
+
+```ini
+Volume=/srv/oxinimbus/storage:/app/storage:Z
+UserNS=keep-id:uid=1001,gid=1001
+```
+
+`:Z` relabels the folder for SELinux (Fedora, RHEL); it does nothing where
+SELinux is off.
+
+**Rootful.** Copy the units to `/etc/containers/systemd/` instead, and run
+`systemctl` without `--user`. `%h` is then `/root`, so the settings file is
+`/root/.config/oxinimbus/oxinimbus.env`. Rootless is the safer default: a
+container escape lands in your user account, not in root.
+
+**Ports below 1024.** Rootless Podman can't publish them. Put a reverse proxy
+(Caddy, Traefik, nginx) in front on 443 and keep OxiNimbus on 8086; see the
+[deployment guide](../../docs/config/deployment.md#reverse-proxy--subpath-deployments)
+for the settings a proxy needs.
+
+## Docker
+
+These units are for Podman. With Docker, use `docker compose` and the
+repository's `docker-compose.yml`, as in the top-level
+[README](../../README.md#quick-start); the image and the settings file are the
+same.

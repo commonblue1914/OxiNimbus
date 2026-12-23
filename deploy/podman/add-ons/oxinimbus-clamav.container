@@ -1,0 +1,33 @@
+# OxiNimbus on Podman, optional virus-scan add-on: the ClamAV daemon.
+# Quadlet unit; see README.md, "Add-ons".
+#
+# Turn it on in ~/.config/oxinimbus/oxinimbus.env:
+#     OXICLOUD_ANTIVIRUS_SCANNER=clamav
+#     OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET=tcp://clamav:3310
+# Each organization then decides whether its uploads are scanned
+# (docs/architecture/virus-scanning.md). ClamAV is GPL-2.0 and runs as its
+# own container; nothing of it is linked into OxiNimbus. freshclam keeps the
+# signatures current (outbound HTTPS to database.clamav.net). clamd takes a
+# few minutes and about 1.5 GB of memory to load them; until it answers,
+# uploads of the organizations that turned scanning on are refused with 503,
+# never stored unscanned. StreamMaxLength is raised from clamd's 25M so the
+# first 100 MB of a file fit in one scan. No PublishPort: it reads file
+# contents in plaintext. Keep the image tag in step with docker-compose.yml.
+
+[Unit]
+Description=OxiNimbus virus scanning (ClamAV)
+Before=oxinimbus.service
+
+[Container]
+ContainerName=oxinimbus-clamav
+Image=docker.io/clamav/clamav:1.5
+Network=oxinimbus.network:alias=clamav
+Volume=oxinimbus-clamav.volume:/var/lib/clamav
+Environment=CLAMD_CONF_StreamMaxLength=100M
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+
+[Install]
+WantedBy=default.target

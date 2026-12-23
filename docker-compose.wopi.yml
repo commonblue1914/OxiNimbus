@@ -1,10 +1,12 @@
 # WOPI editor services for local development.
-# Usage: docker compose -f docker-compose.dev.yml -f docker-compose.wopi.yml up -d
+# Usage: podman compose -f docker-compose.wopi.yml up -d   (or docker compose ...)
 # Then run OxiCloud natively: cargo run
+# host.docker.internal reaches the host from the container under both
+# engines (Podman also calls it host.containers.internal).
 
 services:
   collabora:
-    image: collabora/code:latest
+    image: docker.io/collabora/code:latest
     restart: unless-stopped
     cap_add:
       - MKNOD
@@ -21,7 +23,7 @@ services:
 
   # Uncomment to use OnlyOffice instead of / alongside Collabora:
   # onlyoffice:
-  #   image: onlyoffice/documentserver:latest
+  #   image: docker.io/onlyoffice/documentserver:latest
   #   restart: unless-stopped
   #   environment:
   #     - "WOPI_ENABLED=true"
