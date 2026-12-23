@@ -8,6 +8,8 @@ use crate::application::ports::file_ports::{FileUploadUseCase, StoredBlob};
 use crate::application::ports::resource_access_hook::ResourceAccessHook;
 use crate::application::ports::resumable_upload_ports::{SaveKind, StalePolicy};
 use crate::application::ports::storage_ports::{FileReadPort, FileWritePort, StorageUsagePort};
+use crate::application::services::external_mount_router::{MountRouter, ResolvedId};
+use crate::application::services::mount_dto::audit_mount_refusal;
 use crate::application::services::storage_usage_service::StorageUsageService;
 use crate::common::errors::DomainError;
 use crate::domain::errors::ErrorKind;
@@ -67,6 +69,9 @@ pub struct FileUploadService {
     /// build the service without a bus; a `None` bus is a silent no-op
     /// on the publish path.
     bus: Option<Arc<dyn crate::application::ports::message_bus_ports::MessageBus>>,
+    /// Tells the top folder of an external mount from a regular one, see
+    /// [`Self::refuse_mount_folder`]. `None` in minimal test wiring.
+    mount_router: Option<Arc<MountRouter>>,
 }
 
 /// Everything the instant-upload path needs beyond the upload service's own
@@ -90,6 +95,7 @@ impl FileUploadService {
             authorization: None,
             instant_upload: None,
             bus: None,
+            mount_router: None,
         }
     }
 
@@ -108,6 +114,7 @@ impl FileUploadService {
             authorization: None,
             instant_upload: None,
             bus: None,
+            mount_router: None,
         }
     }
 
@@ -131,6 +138,41 @@ impl FileUploadService {
     ) -> Self {
         self.bus = Some(bus);
         self
+    }
+
+    /// Wires the external-mount router.
+    pub fn with_mount_router(mut self, router: Arc<MountRouter>) -> Self {
+        self.mount_router = Some(router);
+        self
+    }
+
+    /// Refuses a regular file in the top folder of an external mount.
+    ///
+    /// That folder has a row like any other, so the insert would work. But
+    /// nothing reaches the mount: no listing ever shows the file, while a
+    /// lookup by path finds it BEFORE the mount's own file of that name. So
+    /// `Create` alone, or an upload link, was enough to put other content in
+    /// front of a file for everybody who comes over WebDAV or Nextcloud.
+    ///
+    /// Both inserts of this service ask here, after the permission check.
+    /// `POST /api/files/upload` is the door that writes into a mount
+    /// (`ExternalUploadService`).
+    fn refuse_mount_folder(
+        &self,
+        folder_id: Option<&str>,
+        name: &str,
+        caller_id: Uuid,
+    ) -> Result<(), DomainError> {
+        if let (Some(router), Some(folder_id)) = (&self.mount_router, folder_id)
+            && let ResolvedId::MountRoot { cfg } = router.classify(folder_id)
+        {
+            audit_mount_refusal("upload", "unsupported_door", &cfg, caller_id, "", name);
+            return Err(DomainError::operation_not_supported(
+                "ExternalMount",
+                "this kind of upload into an external mount is not supported",
+            ));
+        }
+        Ok(())
     }
 
     /// Wires the authorization engine, dedup index and quota service that
@@ -705,6 +747,7 @@ impl FileUploadService {
                 create_resource,
             )
             .await?;
+        self.refuse_mount_folder(parent_id.as_deref(), filename, caller_id)?;
         Ok(StreamingTarget::Create {
             parent_id,
             filename: filename.to_string(),
@@ -1095,6 +1138,10 @@ impl FileUploadService {
         source_modified_at: Option<i64>,
         on_conflict: ConflictPolicy,
     ) -> Result<FileDto, DomainError> {
+        if let Err(e) = self.refuse_mount_folder(folder_id.as_deref(), &name, caller_id) {
+            self.file_write.release_uncommitted_blob(&blob.hash).await;
+            return Err(e);
+        }
         let file = self
             .file_write
             .save_file_with_blob_on_conflict(

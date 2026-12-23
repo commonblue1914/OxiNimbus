@@ -286,6 +286,15 @@ seed_mount_fixtures() {
   printf old-1 > "$r/b/y1.txt"
   printf old-2 > "$r/b/y2.txt"
   printf old-t > "$r/b/t/old.txt"
+  # external_mounts_upload.hurl: a mount with symlinks out of it, and the
+  # place they lead to.
+  local u="$MOUNT_FIXTURE_ROOT/upload" o="$MOUNT_FIXTURE_ROOT/upload-outside"
+  mkdir -p "$u/sub" "$o"
+  printf real > "$u/taken.txt"
+  printf real-sub > "$u/sub/taken.txt"
+  printf secret > "$o/secret.txt"
+  ln -s ../upload-outside/secret.txt "$u/link.txt"
+  ln -s ../upload-outside/created.txt "$u/dangling.txt"
 }
 
 cleanup() {
@@ -732,6 +741,7 @@ HURL_FILES=( \
   "$API_DIR/external_mounts_rest.hurl" \
   "$API_DIR/external_mounts_webdav.hurl" \
   "$API_DIR/external_mounts_replace.hurl" \
+  "$API_DIR/external_mounts_upload.hurl" \
   "$API_DIR/chunked_upload_cap.hurl" \
   "$API_DIR/nc_auth_failures.hurl" \
   "$API_DIR/dedup_create.hurl" \
@@ -882,6 +892,8 @@ hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test 
   --variable "mount_rest_root=$MOUNT_FIXTURE_ROOT/rest" \
   --variable "mount_webdav_root=$MOUNT_FIXTURE_ROOT/webdav" \
   --variable "mount_replace_root=$MOUNT_FIXTURE_ROOT/replace" \
+  --variable "mount_upload_root=$MOUNT_FIXTURE_ROOT/upload" \
+  --variable "mount_upload_outside=$MOUNT_FIXTURE_ROOT/upload-outside" \
   --variable "mount_mtime_file=$MOUNT_FIXTURE_MTIME_FILE" \
   "${SELECTED_HURL[@]}"
 

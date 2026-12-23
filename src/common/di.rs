@@ -986,7 +986,9 @@ impl AppServiceFactory {
             // Bus fan-out — every successful `upload_file_streaming`
             // publishes a `FileCreated` event on the parent folder's
             // topic so open folder views refresh live.
-            .with_message_bus(bus_trait.clone());
+            .with_message_bus(bus_trait.clone())
+            // Keeps regular files out of the top folder of a mount.
+            .with_mount_router(mount_router.clone());
             if let Some(hook) = resource_access_hook.clone() {
                 svc = svc.with_resource_access_hook(hook);
             }

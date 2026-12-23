@@ -327,6 +327,11 @@ impl ShareDropService {
                     ErrorKind::NotFound => {
                         Self::refuse("folder_gone", ticket.share_id, DropError::NotFound)
                     }
+                    // The top folder of an external mount: an upload link
+                    // cannot write there.
+                    ErrorKind::UnsupportedOperation => {
+                        Self::refuse("folder_is_a_mount", ticket.share_id, DropError::NotFound)
+                    }
                     ErrorKind::InvalidInput => {
                         Self::refuse("bad_name", ticket.share_id, DropError::BadName)
                     }
