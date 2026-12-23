@@ -568,6 +568,22 @@ for needle in 'tenancy.dlp_policy_set' 'dlp.denied.*matched_rule'; do
 done
 echo "   ok: verdict and policy rows in A only"
 
+echo "── 98 network rules: A guards its sync door, B is untouched (M3 phase E)"
+# Loopback plays the reverse proxy, so X-Forwarded-For carries the
+# client's address; read right to left.
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server OXICLOUD_TRUST_PROXY_CIDR=127.0.0.0/8
+hurl --test "${VARS[@]}" 98_network_rules.hurl
+# Rules rows: A's only (B's switch-off wrote an empty row of B's own).
+db_sql -c "SELECT count(*) FROM auth.tenant_network_rules
+           WHERE tenant_id = '$TENANT_A' AND NOT enabled" | grep -qx 1
+db_sql -c "SELECT count(*) FROM auth.tenant_network_rules
+           WHERE tenant_id NOT IN ('$TENANT_A', '$TENANT_B')" | grep -qx 0
+for needle in 'tenancy.network_rules_set' 'network.denied.*address_not_allowed.*doors.*sync'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: A's rules refused A's sync clients only"
+
 echo "── server log: no panics, no blob access without a tenant"
 # (`! grep` would never fail the script: `set -e` ignores a negated command.)
 if grep -E "panicked|blob_access_without_tenant" "$WORK/server.log"; then exit 1; fi

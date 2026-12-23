@@ -206,7 +206,7 @@ recommended shape — without it, cookies, DPoP, OIDC callbacks and share
 links all travel in clear text.
 
 OxiCloud runs happily behind any reverse proxy (nginx, Apache, Caddy, Traefik).
-Two rules apply to every proxy setup:
+Three rules apply to every proxy setup:
 
 1. Set `OXICLOUD_BASE_URL` to the public URL (e.g. `https://cloud.example.com`)
    so share links, OIDC callbacks and WOPI URLs are generated correctly, and
@@ -214,6 +214,13 @@ Two rules apply to every proxy setup:
 2. Forward `X-Forwarded-Proto` and `X-Forwarded-Host` — the DPoP middleware
    reconstructs the browser-visible URL from them; without them every bound
    request fails with `dpop.verify_failed reason=wrong_htu`.
+3. Set `OXICLOUD_TRUST_PROXY_CIDR` to your proxies' own addresses, and
+   only those. `X-Forwarded-For` is read from the right, skipping those
+   proxies, so a proxy that appends to it (nginx's
+   `$proxy_add_x_forwarded_for`) or one that replaces it both give the
+   real client address. `0.0.0.0/0` would let any client name its own
+   address; organizations' [network rules](../architecture/network-rules.md)
+   refuse to switch on then.
 
 ### Traefik (Docker Compose, same host)
 

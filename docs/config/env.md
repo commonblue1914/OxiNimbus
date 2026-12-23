@@ -491,8 +491,9 @@ Today's shipped locales: `ar, de, en, es, fa, fr, hi, it, ja, ko, nl, pl, pt, ru
 
 | Variable | Default | Description |
 |---|---|---|
-| `OXICLOUD_TRUST_PROXY_CIDR` | — | Comma-separated list of trusted proxy CIDRs; enables `X-Forwarded-For` / `X-Real-IP` extraction for those source IPs |
-| `OXICLOUD_TRUST_PROXY_HEADERS` | — | **Deprecated.** Use `OXICLOUD_TRUST_PROXY_CIDR` instead |
+| `OXICLOUD_TRUST_PROXY_CIDR` | — | Comma-separated list of trusted proxy CIDRs; enables `X-Forwarded-For` / `X-Real-IP` extraction for those source IPs. `X-Forwarded-For` is read from the right: the client is the first entry that is not one of these proxies. List only your proxies: `0.0.0.0/0` lets any client name its own address, and network rules refuse to work then |
+| `OXICLOUD_TRUST_PROXY_HEADERS` | — | **Deprecated.** Use `OXICLOUD_TRUST_PROXY_CIDR` instead (trusts every address, like `0.0.0.0/0`) |
+| `OXICLOUD_NETWORK_RULES_ENFORCE` | `true` | `false` stops enforcing organizations' network rules (kept, not refused), to get back in after an organization locked its administrators out. See [network rules](../architecture/network-rules.md) |
 
 Example: `OXICLOUD_TRUST_PROXY_CIDR=127.0.0.1/32,10.0.0.0/8,172.16.0.0/12`
 

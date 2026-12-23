@@ -899,6 +899,9 @@ impl AppServiceFactory {
         >,
         bus: &Arc<crate::infrastructure::services::in_process_message_bus::InProcessMessageBus>,
         dlp_service: Arc<crate::application::services::dlp_service::DlpService>,
+        network_rules_service: Arc<
+            crate::application::services::network_rules_service::NetworkRulesService,
+        >,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
         // trait object so the wire remains stable across future bus
@@ -1146,6 +1149,7 @@ impl AppServiceFactory {
 
         ApplicationServices {
             dlp_service,
+            network_rules_service,
             file_version_service,
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
@@ -2484,6 +2488,29 @@ impl AppServiceFactory {
         ));
         authorization.set_egress_guard(dlp_service.clone());
 
+        // 3f. Network rules (M3 phase E). Asked by the request gates
+        // (`interfaces::middleware::network_rules`) on every request; off
+        // per organization until its administrators turn them on.
+        let network_rules_service = Arc::new(
+            crate::application::services::network_rules_service::NetworkRulesService::new(
+                Arc::new(
+                    crate::infrastructure::repositories::pg::network_rules_pg_repository::NetworkRulesPgRepository::new(
+                        pool.clone(),
+                    ),
+                ),
+                self.config.network_rules_enforce,
+                crate::interfaces::middleware::trusted_proxy::proxies_trust_everyone(),
+            ),
+        );
+        if !self.config.network_rules_enforce {
+            tracing::warn!(
+                target: "audit",
+                event = "config.network_rules_not_enforced",
+                "OXICLOUD_NETWORK_RULES_ENFORCE=false: organizations' network rules are \
+                 kept but NOT enforced; every address is admitted on every door",
+            );
+        }
+
         // Single plugin manager, surfaced as its two ports: the dispatch port
         // (shared by every event bridge — file uploads here, user logins at the
         // auth-services wiring below) and the management port (stored on
@@ -2526,6 +2553,7 @@ impl AppServiceFactory {
             Some(resource_access_hook.clone()),
             &bus,
             dlp_service.clone(),
+            network_rules_service,
         );
 
         // 5. Share service
@@ -4693,6 +4721,10 @@ pub struct ApplicationServices {
     /// Data protection and sensitivity labels (M3 phase D). Always built:
     /// off per organization until its administrators turn it on.
     pub dlp_service: Arc<crate::application::services::dlp_service::DlpService>,
+    /// Network rules (M3 phase E). Always built: off per organization
+    /// until its administrators turn them on.
+    pub network_rules_service:
+        Arc<crate::application::services::network_rules_service::NetworkRulesService>,
 }
 
 /// Container for authentication services

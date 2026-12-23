@@ -182,6 +182,7 @@ struct RpcNotification<'a> {
 pub async fn rt_ws_handler(
     ws: WebSocketUpgrade,
     State(state): State<Arc<AppState>>,
+    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
     headers: HeaderMap,
 ) -> Response {
     let auth = match authenticate_upgrade(&headers, &state).await {
@@ -199,6 +200,17 @@ pub async fn rt_ws_handler(
     let caller_id = auth.caller_id;
     let presented = auth.token;
     let scopes = auth.scopes;
+    // The organization's network rules (M3 phase E). This door
+    // authenticates itself outside the policy gate, so it asks here, once,
+    // at upgrade: a member's socket is `web`, a guest's is `guests`.
+    let client = crate::interfaces::middleware::trusted_proxy::client_addr(&headers, Some(peer));
+    if let Err(refused) = crate::interfaces::middleware::network_rules::check_socket_upgrade(
+        &state, client, caller_id, presented,
+    )
+    .await
+    {
+        return refused;
+    }
     // If the caller reached us via the ticket path, echo the exact
     // subprotocol they sent back on the 101 response — RFC 6455 §4.2.2
     // requires this or the client fails the connection.

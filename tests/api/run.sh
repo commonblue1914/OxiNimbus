@@ -704,6 +704,10 @@ HURL_FILES=( \
   # member and guest, deleted at the end (the member's drive passes to
   # the admin).
   "$API_DIR/dlp.hurl" \
+  # M3 phase E. This server trusts every address as a proxy, so switching
+  # network rules on is refused here; the rules are only ever stored off.
+  # Enforcement has its own pass (section 10).
+  "$API_DIR/network_rules.hurl" \
   "$API_DIR/nc_second_user_setup.hurl" \
   "$API_DIR/nc_admin_views_other_user.hurl" \
   "$API_DIR/admin_user_ops.hurl" \
@@ -1143,6 +1147,33 @@ if selected antivirus_scan || selected antivirus_scanner_down || selected antivi
     || die "scanner-back pass failed"
   stop_fake_clamd
   rm -f "$CLAMD_LOG"
+fi
+
+# ── 10. Fourth server pass — network rules enforced (M3 phase E) ────
+# The main pass trusts every address as a proxy (server.env:
+# OXICLOUD_TRUST_PROXY_CIDR=0.0.0.0/0) so scenarios can name a client
+# address, and on such a server any client could, so network rules refuse
+# to switch on there. This pass trusts loopback only: Hurl's connection
+# plays the reverse proxy and X-Forwarded-For carries the address it saw,
+# read right to left. OPAQUE is off for the reason given in section 8.
+#
+# Selector name: network_rules_enforced.
+if selected network_rules_enforced; then
+  log "Restarting OxiCloud trusting only loopback as a proxy..."
+  if [[ -n "$SERVER_PID" ]]; then
+    kill "$SERVER_PID" 2>/dev/null || true
+    wait "$SERVER_PID" 2>/dev/null || true
+  fi
+  OXICLOUD_TRUST_PROXY_CIDR=127.0.0.0/8 \
+  OXICLOUD_AUTH_OPAQUE_MODE=off \
+    "$OXICLOUD_BIN" --config "$COMMON/server.env" &
+  SERVER_PID=$!
+  wait_for_http "$base_url/ready" 120
+  log "Server is ready trusting only loopback."
+
+  hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
+    "$API_DIR/network_rules_enforced.hurl" \
+    || die "network rules pass failed"
 fi
 
 if (( ${#SELECTORS[@]} > 0 )); then

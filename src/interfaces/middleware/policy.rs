@@ -252,7 +252,7 @@ fn deny(denial: Denial) -> Response {
 /// only a `Public` policy admits — not "pass through", which is the
 /// fail-open arm `require_internal_user_layer` still carries.
 pub async fn policy_gate_layer(
-    State(_state): State<Arc<AppState>>,
+    State(state): State<Arc<AppState>>,
     request: Request,
     next: Next,
 ) -> Response {
@@ -350,6 +350,24 @@ pub async fn policy_gate_layer(
             "👮🏻‍♂️ policy gate refused the caller",
         );
         return deny(denial);
+    }
+
+    // The organization's network rules for this caller (M3 phase E): a
+    // member's REST call is `web` (+ `admin` when the operation needs an
+    // administrator), an external user's or a link visitor's is `guests`.
+    // Here because the same path is a member's call or a visitor's, and
+    // only the caller says which. DAV operations were gated by path before
+    // any credential was read (`network_rules::path_doors`).
+    if matches!(op, Op::Rest(..))
+        && let Err(refused) = super::network_rules::check_caller(
+            &state,
+            super::trusted_proxy::client_addr_of(&request),
+            &policy,
+            caller.as_deref(),
+        )
+        .await
+    {
+        return refused;
     }
 
     next.run(request).await

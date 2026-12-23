@@ -1491,6 +1491,19 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
                 );
         }
 
+        // ── Network rules by path (M3 phase E): the sign-in, sync and
+        //    link-visitor doors of the request's organization, decided
+        //    before any credential is read. Inside the request span, so
+        //    its `network.denied` lines carry the request id and client
+        //    address; inside the tenant binding (added below), so the
+        //    organization is known. REST calls by a signed-in caller are
+        //    gated by the policy gate instead, which knows who is calling.
+        //    See `interfaces::middleware::network_rules`.
+        app = app.layer(axum::middleware::from_fn_with_state(
+            app_state.clone(),
+            oxicloud::interfaces::middleware::network_rules::network_rules_layer,
+        ));
+
         // ── Trace + request-id layers applied LAST so every route
         //    merged above (including the conditional NC and WOPI
         //    surfaces) is wrapped. New protocol routers added later
