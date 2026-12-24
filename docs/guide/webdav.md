@@ -93,6 +93,26 @@ request.
 | `DELETE` | Delete a file/folder |
 | `LOCK` / `UNLOCK` | File locking |
 
+## The Nextcloud address
+
+With `OXICLOUD_ENABLE_NEXTCLOUD=true` the same files are also at
+`/remote.php/dav/files/<username>/`, the address Nextcloud clients use.
+The methods above work there too, and a lock taken at one address holds at
+the other. One difference: the Nextcloud address shows one drive, not the
+drive listing.
+
+rclone, in its Nextcloud mode (large files in chunks, modification times
+and checksums):
+
+```
+[oxicloud]
+type = webdav
+url = https://your-server/remote.php/dav/files/<username>
+vendor = nextcloud
+user = <username>
+pass = <the app password, through rclone obscure>
+```
+
 ## Common Operations
 
 ### List a directory

@@ -23,6 +23,7 @@ use crate::interfaces::api::handlers::webdav_handler::{
     enforce_native_lock, put_scan_target, put_target, store_put,
 };
 use crate::interfaces::errors::AppError;
+use crate::interfaces::nextcloud::checksums::DeclaredChecksum;
 use crate::interfaces::nextcloud::tus_handler;
 use crate::interfaces::nextcloud::webdav_handler::with_nc_write_headers;
 use crate::interfaces::upload_ingest::{
@@ -501,6 +502,7 @@ async fn handle_assemble(
     // filter on. `user_id` is not passed explicitly — the request-scope
     // span already carries it.
     let oc_mtime = super::parse_client_mtime(req.headers(), "upload")?;
+    let checksum = DeclaredChecksum::from_headers(req.headers());
 
     // Strip the destination URL prefix using the SESSION's raw username
     // (`admin~<drive-uuid>` on non-home drives), NOT `user.username`
@@ -586,10 +588,16 @@ async fn handle_assemble(
         &filename,
         "application/octet-stream",
         usize::MAX,
-        None,
+        checksum.as_ref().map(DeclaredChecksum::tee),
     )
     .await?;
 
+    // A checksum the client declared is checked before the scan, so a
+    // corrupted transfer is refused as such and never reaches quarantine.
+    let ingested = match &checksum {
+        Some(checksum) => checksum.verify(&state, ingested, user.id, drive_id).await?,
+        None => ingested,
+    };
     // ── Virus scan (M3 phase C) ──────────────────────────────────────
     // The new file's folder is looked up only when the scan may need it
     // (a release delivers there).
@@ -664,6 +672,9 @@ async fn handle_assemble(
     )
     .await
     .map_err(AppError::from)?;
+    if let Some(checksum) = &checksum {
+        checksum.keep(&state, &dto.content_hash).await;
+    }
     // Cleanup session.
     let _ = nc.chunked_uploads.cleanup(&user.username, upload_id).await;
 

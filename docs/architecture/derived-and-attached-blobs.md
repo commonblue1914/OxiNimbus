@@ -80,7 +80,8 @@ the result fits in the row.
 
 Today: `storage.content_metadata` (capture date, GPS, camera,
 dimensions), `audio.content_metadata` (ID3 / Vorbis tags),
-`storage.blob_extracted_text`, `faces.faces`.
+`storage.content_checksums` (SHA-1 and MD5 for the sync clients that
+compare those), `storage.blob_extracted_text`, `faces.faces`.
 
 Two consequences, both easy to get wrong:
 

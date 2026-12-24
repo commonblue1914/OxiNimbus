@@ -22,6 +22,26 @@ existing drive, normally the configuring administrator's personal drive. To
 make one available through a shared drive, remove it and recreate it with that
 shared drive selected; removing the old mount does not remove host content.
 
+## Uploading
+
+Only the direct upload (`POST /api/files/upload`, which the web app uses) writes
+into a mount. It needs the permission to create files there, and it only ever
+creates: a name that is taken, by a file, a folder or a symbolic link, is
+refused (409) for everybody. To replace a file, delete it first, which needs the
+permission to delete. An upload that breaks off leaves nothing behind, unless
+the server itself stops at that moment.
+
+WebDAV `PUT`, the Nextcloud upload ways, resumable and chunked uploads, and
+upload links cannot write into a mount. They are refused (405; 400 for resumable
+uploads, 404 for an upload link), and the attempt is in the audit log as
+`external_mount.write_rejected`. They used to answer 201 in the mount's top
+folder and store a regular file there, which no listing shows. If a WebDAV or
+Nextcloud client sees other content in a mount file than the web app does, such
+a file is in front of it: a `DELETE` at that WebDAV address, by an Owner,
+removes it and leaves the mount's own file alone. Look at what the address
+returns before you repeat it, because the second `DELETE` would remove the real
+file.
+
 ## Moving and renaming
 
 Renaming or moving a file or folder inside a mount never replaces another one:

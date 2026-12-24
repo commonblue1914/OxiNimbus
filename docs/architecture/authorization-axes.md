@@ -669,6 +669,15 @@ else belongs in that file — and never a copy of a list that exists
 elsewhere, since a cross-check test over two copies defends the
 duplication instead of removing it.
 
+**Declarations never carry `OXICLOUD_BASE_PATH`; what axum reports does.**
+The whole application is nested under the base path, and `MatchedPath` and
+`OriginalUri` keep that prefix. The gate therefore strips it first
+(`config::without_base_path`). It did not until M2 phase E: on a server
+with a base path no operation matched its declaration, all of them fell
+back to the default policy (any user, any scope), and a plain user reached
+`/api/admin`. Anything new that compares a route with one of those two
+values must strip it as well (`tests/multitenant/73_base_path.hurl`).
+
 ## How the axes compose — worked, in the planned form
 
 > **Partly implemented.** The `.policy([...])` syntax below exists

@@ -90,7 +90,8 @@ pub fn is_protected_property(qn: &QualifiedName) -> bool {
         // live emitter → add its name here.
         "http://owncloud.org/ns" => matches!(
             qn.name.as_str(),
-            "favorite"
+            "checksums"
+                | "favorite"
                 | "fileid"
                 | "id"
                 | "owner-id"
@@ -662,12 +663,7 @@ impl WebDavAdapter {
     ///
     /// Written AFTER the live-property propstats inside a `<D:response>`.
     /// Only emitted when `dead_props` is non-empty.
-    ///
-    /// `pub(crate)` so the NextCloud-compatible handler
-    /// (`interfaces::nextcloud::webdav_handler`) can append the same
-    /// dead-property block to its own bespoke PROPFIND writers instead
-    /// of duplicating this XML shape.
-    pub(crate) fn write_dead_props_propstat<W: Write>(
+    fn write_dead_props_propstat<W: Write>(
         xml_writer: &mut Writer<W>,
         dead_props: &[(QualifiedName, Option<String>)],
     ) -> Result<()> {
@@ -676,6 +672,26 @@ impl WebDavAdapter {
         }
         xml_writer.write_event(Event::Start(BytesStart::new("D:propstat")))?;
         xml_writer.write_event(Event::Start(BytesStart::new("D:prop")))?;
+        Self::write_dead_props(xml_writer, dead_props)?;
+        xml_writer.write_event(Event::End(BytesEnd::new("D:prop")))?;
+        xml_writer.write_event(Event::Start(BytesStart::new("D:status")))?;
+        xml_writer.write_event(Event::Text(BytesText::new("HTTP/1.1 200 OK")))?;
+        xml_writer.write_event(Event::End(BytesEnd::new("D:status")))?;
+        xml_writer.write_event(Event::End(BytesEnd::new("D:propstat")))?;
+        Ok(())
+    }
+
+    /// Write the dead properties themselves, for a caller that has a `prop`
+    /// element open. Each declares its own namespace, so the caller's
+    /// prefixes do not matter.
+    ///
+    /// `pub(crate)` for the Nextcloud-compatible handler
+    /// (`interfaces::nextcloud::webdav_handler`), whose listings need them
+    /// in the same `prop` as the live properties.
+    pub(crate) fn write_dead_props<W: Write>(
+        xml_writer: &mut Writer<W>,
+        dead_props: &[(QualifiedName, Option<String>)],
+    ) -> Result<()> {
         for (name, value) in dead_props {
             let tag = if name.namespace.is_empty() {
                 name.name.clone()
@@ -697,11 +713,6 @@ impl WebDavAdapter {
                 }
             }
         }
-        xml_writer.write_event(Event::End(BytesEnd::new("D:prop")))?;
-        xml_writer.write_event(Event::Start(BytesStart::new("D:status")))?;
-        xml_writer.write_event(Event::Text(BytesText::new("HTTP/1.1 200 OK")))?;
-        xml_writer.write_event(Event::End(BytesEnd::new("D:status")))?;
-        xml_writer.write_event(Event::End(BytesEnd::new("D:propstat")))?;
         Ok(())
     }
 

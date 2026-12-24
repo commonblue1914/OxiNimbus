@@ -20,7 +20,7 @@ use std::pin::Pin;
 use uuid::Uuid;
 
 use crate::application::adapters::webdav_adapter::{
-    LockInfo, PropFindRequest, PropPatchOp, QualifiedName, WebDavAdapter, is_protected_property,
+    PropFindRequest, PropPatchOp, QualifiedName, WebDavAdapter, is_protected_property,
 };
 use crate::application::dtos::display_helpers::ResourceCategory;
 use crate::application::dtos::file_dto::FileDto;
@@ -41,6 +41,10 @@ use crate::domain::services::path_service::normalize_storage_name;
 use crate::infrastructure::services::path_resolver_service::ResolvedResource;
 use crate::infrastructure::services::webdav_dead_property_store::{DeadPropertyStore, ResourceRef};
 use crate::infrastructure::services::webdav_lock_service::lock_key;
+use crate::interfaces::api::handlers::dav_ops::{
+    DavTarget, copy_resource, lock_resource, mkcol_target_exists, require_empty_mkcol_body,
+    target_exists, unlock_resource,
+};
 use crate::interfaces::api::handlers::dav_transfer::{self, DavSpot, Transfer};
 use crate::interfaces::api::handlers::sync_collection;
 use crate::interfaces::errors::AppError;
@@ -139,15 +143,11 @@ fn webdav_collection_href(path: &str) -> String {
 
 // Create a custom DAV header since it's not in the standard headers
 const HEADER_DAV: HeaderName = HeaderName::from_static("dav");
-const HEADER_LOCK_TOKEN: HeaderName = HeaderName::from_static("lock-token");
 // const HEADER_IF: HeaderName = HeaderName::from_static("if");
 
 /// Maximum body size for XML-based WebDAV requests (PROPFIND, PROPPATCH, LOCK).
 /// 1 MB is generous — a typical PROPFIND body is < 1 KB.
-const MAX_XML_BODY: usize = 1_048_576;
-
-/// Maximum body size for MKCOL requests (RFC 4918: body must be empty).
-const MAX_MKCOL_BODY: usize = 4096;
+pub(crate) const MAX_XML_BODY: usize = 1_048_576;
 
 /// Batch size for streaming PROPFIND — files and folders are fetched in pages
 /// of this size to keep memory constant regardless of folder contents.
@@ -281,6 +281,15 @@ struct DriveScope {
     /// Path in `storage.folders.path` format (drive-root name is the
     /// leading segment; that prefix is stored per D7).
     db_path: String,
+}
+
+impl From<DriveScope> for DavTarget {
+    fn from(scope: DriveScope) -> Self {
+        Self {
+            drive_id: scope.drive_id,
+            path: scope.db_path,
+        }
+    }
 }
 
 /// Borrow-only `s.strip_prefix(&format!("{prefix}/"))` — the prefix tests
@@ -1854,56 +1863,32 @@ pub(crate) fn enforce_native_lock(
     });
 
     let active_lock_token = entry.as_ref().map(|e| e.info.token.as_str());
-    let locked = entry.is_some();
-
     let lists = if_header.map(parse_if_header).unwrap_or_default();
-
-    // No parseable If: header at all.
-    if lists.is_empty() {
-        // Locked without an If: header → 423 Locked (§9.10.4).
-        if locked {
-            return Some(
-                Response::builder()
-                    .status(StatusCode::LOCKED)
-                    .body(Body::empty())
-                    .unwrap(),
-            );
-        }
-        return None;
-    }
-
+    // No parseable `If:` evaluates to true and submits nothing.
     let (header_true, submitted_active_lock) =
         evaluate_if_header(&lists, active_lock_token, current_etag);
 
-    if header_true {
-        // Header preconditions satisfied. If the resource is locked but
-        // the satisfying List did so via etag / Not-token alone (never
-        // presenting the real lock token), still return 423 — §10.4.9's
-        // "matching lock token" rule.
-        if locked && !submitted_active_lock {
-            return Some(
-                Response::builder()
-                    .status(StatusCode::LOCKED)
-                    .body(Body::empty())
-                    .unwrap(),
-            );
-        }
-        return None;
-    }
-
-    // Header evaluates false. 423 if the resource is locked and the
-    // caller never presented its lock token; otherwise 412.
-    if locked && !submitted_active_lock {
-        return Some(
-            Response::builder()
-                .status(StatusCode::LOCKED)
-                .body(Body::empty())
-                .unwrap(),
+    // 423 comes first: §10.4.9 wants the matching lock token whether the
+    // rest of the header holds (it may have matched on an etag or a
+    // Not-token alone) or not.
+    let status = if entry.is_some() && !submitted_active_lock {
+        tracing::info!(
+            target: "audit",
+            event = "webdav.write_refused",
+            reason = "locked",
+            drive_id = %drive_id,
+            lock_owner_id = ?entry.as_ref().and_then(|e| e.caller_user_id),
+            "👮🏻‍♂️ write refused: the resource is locked and the request does not carry its lock token",
         );
-    }
+        StatusCode::LOCKED
+    } else if !header_true {
+        StatusCode::PRECONDITION_FAILED
+    } else {
+        return None;
+    };
     Some(
         Response::builder()
-            .status(StatusCode::PRECONDITION_FAILED)
+            .status(status)
             .body(Body::empty())
             .unwrap(),
     )
@@ -2098,6 +2083,7 @@ async fn handle_put(
         &filename,
         &content_type,
         max_upload,
+        None,
     )
     .await?;
 
@@ -2715,37 +2701,7 @@ async fn handle_mkcol(
     // `exists_in_drive` further down returns 405 per RFC 4918 §9.3.1).
     // Both configs end at 405 without a special-case.
 
-    // Extract content-type before consuming the body.
-    let req_content_type = req
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    // RFC 4918 §9.3.1: MKCOL body MUST be empty. A non-empty body with a
-    // recognised XML content-type is 400 Bad Request (malformed MKCOL body);
-    // a non-empty body with an unrecognised content-type is 415 Unsupported
-    // Media Type. We read up to MAX_MKCOL_BODY bytes to distinguish the two.
-    let body_bytes = {
-        let body = req.into_body();
-        body::to_bytes(body, MAX_MKCOL_BODY)
-            .await
-            .map_err(|e| AppError::payload_too_large(format!("MKCOL body too large: {}", e)))?
-    };
-
-    if !body_bytes.is_empty() {
-        // A body whose content-type looks like XML → 400 (client sent a MKCOL
-        // extended request we don't support); anything else → 415.
-        let ct = req_content_type.as_deref().unwrap_or("");
-        if ct.contains("xml") {
-            return Err(AppError::bad_request(
-                "MKCOL with XML body is not supported",
-            ));
-        }
-        return Err(AppError::unsupported_media_type(
-            "MKCOL request body must be empty",
-        ));
-    }
+    require_empty_mkcol_body(req).await?;
 
     // Capture the URL-path segments BEFORE scope-resolution rewrites `path`
     // to `scope.db_path` — we need the original request URL to reconstruct
@@ -2764,41 +2720,20 @@ async fn handle_mkcol(
     // This handler only creates a single collection (the last path segment).
     // It does NOT auto-create intermediate ancestors ("mkdir -p" semantics
     // violate the RFC and were causing the test failures).
-    let scope = resolve_webdav_scope_or_405(&state, user.id, &path).await?;
-    let drive_id = scope.drive_id;
-    let path = scope.db_path;
-    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let target: DavTarget = resolve_webdav_scope_or_405(&state, user.id, &path)
+        .await?
+        .into();
+    let drive_id = target.drive_id;
+    let segments: Vec<&str> = target.path.split('/').filter(|s| !s.is_empty()).collect();
 
     if segments.is_empty() {
         return Err(AppError::conflict("Root folder already exists"));
     }
 
-    // Check whether the target itself already exists (file or folder → 405).
-    // `exists_in_drive` is an existence-only probe (returns a bool), so no
-    // per-resource authz is applicable here — the create call below is
-    // authorised via `Permission::Create` on the parent.
-    if let Some(resolver) = &state.path_resolver {
-        if resolver
-            .exists_in_drive(&path, drive_id)
-            .await
-            .unwrap_or(false)
-        {
-            return Err(AppError::new(
-                StatusCode::METHOD_NOT_ALLOWED,
-                "Collection already exists",
-                "AlreadyExists",
-            ));
-        }
-    } else if folder_service
-        .get_folder_by_path(&path, drive_id)
-        .await
-        .is_ok()
-    {
-        return Err(AppError::new(
-            StatusCode::METHOD_NOT_ALLOWED,
-            "Collection already exists",
-            "AlreadyExists",
-        ));
+    // Existence only, so no per-resource authz applies here: the create
+    // call below is authorised via `Permission::Create` on the parent.
+    if target_exists(&state, &target).await {
+        return Err(mkcol_target_exists());
     }
 
     // Resolve the parent path. RFC 4918 §9.3.1: if the parent does not
@@ -3180,15 +3115,6 @@ async fn handle_copy(
     let user = extract_user(&req)?;
     let source_path = path;
 
-    // Captured up front (cheap; used below for the destination lock guard).
-    // COPY doesn't mutate the source, so no source lock check — only the
-    // destination needs to clear (RFC 4918 §9.10.4).
-    let if_header_owned = req
-        .headers()
-        .get("If")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
     // Get destination from Destination header
     let destination = req
         .headers()
@@ -3196,8 +3122,6 @@ async fn handle_copy(
         .and_then(|v| v.to_str().ok())
         .ok_or_else(|| AppError::bad_request("Destination header required"))?
         .to_string();
-
-    let overwrite = dav_transfer::overwrite_allowed(req.headers());
 
     // Extract destination path from URL and percent-decode it
     let destination_path = if let Some(webdav_prefix) = destination.find("/webdav/") {
@@ -3217,61 +3141,13 @@ async fn handle_copy(
     // take a target folder id and don't care which drive it lives in;
     // the D5 `forbid_cross_drive_move` policy applies to MOVE only,
     // never to COPY (copying is non-destructive on the source side).
-    // Downstream probes need the right drive per side, so we thread
-    // `src_drive_id` for source probes and `dst_drive_id` for
-    // destination probes.
-    let src_scope = resolve_webdav_scope_or_405(&state, user.id, &source_path).await?;
-    let dst_scope = resolve_webdav_scope_or_405(&state, user.id, &destination_path).await?;
-    let src_drive_id = src_scope.drive_id;
-    let dst_drive_id = dst_scope.drive_id;
-    let source_path = src_scope.db_path;
-    let destination_path = dst_scope.db_path;
-
-    // COPY to self → 403, into own subtree / onto own ancestor → 409 (#906).
-    if src_drive_id == dst_drive_id
-        && let Some(err) =
-            super::dav_paths::move_copy_overlap_error(&source_path, &destination_path)
-    {
-        return Err(err);
-    }
-
-    // Active-lock guard on the destination (RFC 4918 §9.10.4).
-    if let Some(resp) = enforce_native_lock(
-        &state.webdav_lock_store,
-        dst_drive_id,
-        if_header_owned.as_deref(),
-        &destination_path,
-        None,
-    ) {
-        return Ok(resp);
-    }
-
-    let with_members = req
-        .headers()
-        .get("Depth")
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|depth| depth.trim() != "0");
-
-    let copied = dav_transfer::transfer(
-        &state,
-        user.id,
-        Transfer::Copy { with_members },
-        DavSpot {
-            drive_id: src_drive_id,
-            path: &source_path,
-        },
-        DavSpot {
-            drive_id: dst_drive_id,
-            path: &destination_path,
-        },
-        overwrite,
-    )
-    .await?;
-
-    Ok(Response::builder()
-        .status(copied.status())
-        .body(Body::empty())
-        .unwrap())
+    let source = resolve_webdav_scope_or_405(&state, user.id, &source_path)
+        .await?
+        .into();
+    let destination = resolve_webdav_scope_or_405(&state, user.id, &destination_path)
+        .await?
+        .into();
+    copy_resource(&state, user.id, req.headers(), &source, &destination).await
 }
 
 /**
@@ -3305,217 +3181,24 @@ async fn handle_lock(
     // The pseudo-root has no drive: each caller sees their own, so a lock
     // on it is keyed by the caller. Keyed by a shared nil id, one user's
     // `LOCK /webdav/` answered 423 to every other user of the server.
-    let (drive_id, path) = if path.is_empty() || path == "/" {
-        (user.id, String::new())
-    } else {
-        let scope = resolve_webdav_scope_or_405(&state, user.id, &path).await?;
-        (scope.drive_id, scope.db_path)
-    };
-    let lock_key = lock_key(drive_id, &path);
-
-    // Determine collection-vs-file for href shape AND resolve the
-    // target for AuthZ. Root + known folders → collection; existing
-    // files → file; missing path → lock-null (RFC 4918 §7.3 /
-    // §9.10.1, used by Office save flows). AuthZ per case:
-    //   * Existing folder / file → `Update` on the resource.
-    //   * Lock-null (target doesn't exist yet) → `Create` on the
-    //     parent folder (the lock reserves the URL for a future PUT
-    //     that would need `Create` anyway; deny here so a Viewer
-    //     can't create a lock-null placeholder on someone else's
-    //     namespace).
-    // Denial routes through `NotFound` (anti-enum), matching the
-    // rest of the WebDAV surface.
-    let (is_collection, lockable_resource) = if path.is_empty() {
-        (true, None)
-    } else if let Ok(folder) = state
-        .applications
-        .folder_service
-        .get_folder_by_path(&path, drive_id)
-        .await
-    {
-        let uuid = Uuid::parse_str(&folder.id)
-            .map_err(|e| AppError::internal_error(format!("Folder id is not a UUID: {e}")))?;
-        state
-            .authorization
-            .require(
-                Subject::User(user.id),
-                Permission::Update,
-                Resource::Folder(uuid),
-            )
-            .await?;
-        (true, Some(Resource::Folder(uuid)))
-    } else if let Ok(file) = state
-        .applications
-        .file_retrieval_service
-        .get_file_by_path(&path, drive_id)
-        .await
-    {
-        let uuid = Uuid::parse_str(&file.id)
-            .map_err(|e| AppError::internal_error(format!("File id is not a UUID: {e}")))?;
-        state
-            .authorization
-            .require(
-                Subject::User(user.id),
-                Permission::Update,
-                Resource::File(uuid),
-            )
-            .await?;
-        (false, Some(Resource::File(uuid)))
-    } else {
-        // Lock-null: authorise on the parent folder. The last `/` in
-        // `path` splits parent from name; empty parent means the drive
-        // root (which itself was already resolved above — the caller
-        // must have Read on it to have gotten this far via
-        // `resolve_webdav_scope`).
-        let parent_path = path.rfind('/').map(|i| &path[..i]).unwrap_or("");
-        if !parent_path.is_empty() {
-            let parent = state
-                .applications
-                .folder_service
-                .get_folder_by_path(parent_path, drive_id)
-                .await
-                .map_err(|_| AppError::conflict("Parent folder not found for lock-null"))?;
-            let parent_uuid = Uuid::parse_str(&parent.id).map_err(|e| {
-                AppError::internal_error(format!("Parent folder id is not a UUID: {e}"))
-            })?;
-            state
-                .authorization
-                .require(
-                    Subject::User(user.id),
-                    Permission::Create,
-                    Resource::Folder(parent_uuid),
-                )
-                .await?;
+    let target = if path.is_empty() || path == "/" {
+        DavTarget {
+            drive_id: user.id,
+            path: String::new(),
         }
-        // No resource to authorise directly — the lock reserves the URL,
-        // downstream PUT will re-authorise via its own Create/Update.
-        (false, None)
-    };
-    let _ = lockable_resource;
-
-    // Get the headers that we need
-    let depth = req
-        .headers()
-        .get("Depth")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("infinity")
-        .to_string();
-
-    let timeout = req
-        .headers()
-        .get("Timeout")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    let if_header_value = req
-        .headers()
-        .get("If")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    // Extract the body separately to avoid borrow issues
-    let body_bytes = {
-        // Convert the request into a body
-        let body = req.into_body();
-
-        // Read request body (LOCK is XML, 1 MB is more than enough)
-        body::to_bytes(body, MAX_XML_BODY)
-            .await
-            .map_err(|e| AppError::bad_request(format!("Failed to read request body: {}", e)))?
-    };
-
-    let lock_store = &state.webdav_lock_store;
-
-    // Check if this is a lock refresh (If header with a lock token)
-    if let Some(if_header) = if_header_value {
-        // Extract lock token from If header
-        let token = if_header
-            .trim()
-            .trim_start_matches("(<")
-            .trim_end_matches(">)")
-            .to_string();
-
-        // Refresh the lock in the store (extends TTL). Only its owner,
-        // and only through a URL the lock covers (RFC 4918 §9.10.2); every
-        // other case is the same 412 as a token that does not exist.
-        let entry = lock_store
-            .refresh(&token, &lock_key, user.id, timeout.as_deref())
-            .map_err(|denied| {
-                tracing::info!(
-                    target: "audit",
-                    event = "webdav.lock_refresh_denied",
-                    reason = denied.as_str(),
-                    caller_id = %user.id,
-                    drive_id = %drive_id,
-                    "👮🏻‍♂️ LOCK refresh refused",
-                );
-                AppError::precondition_failed(format!("Lock token not found or expired: {}", token))
-            })?;
-
-        // Generate response — collection vs file href chosen above.
-        let href = if is_collection {
-            webdav_collection_href(&path)
-        } else {
-            webdav_href(&path)
-        };
-        let mut response_body = Vec::new();
-        WebDavAdapter::generate_lock_response(&mut response_body, &entry.info, &href).map_err(
-            |e| AppError::internal_error(format!("Failed to generate LOCK response: {}", e)),
-        )?;
-
-        Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
-            .header(HEADER_LOCK_TOKEN, format!("<{}>", entry.info.token))
-            .body(Body::from(response_body))
-            .unwrap())
-    } else if !body_bytes.is_empty() {
-        // Parse lock request
-        let (scope, type_, owner) = WebDavAdapter::parse_lockinfo(body_bytes.reader())
-            .map_err(|e| AppError::bad_request(format!("Failed to parse LOCK request: {}", e)))?;
-
-        let token = format!("opaquelocktoken:{}", Uuid::new_v4());
-        let lock_info = LockInfo {
-            token,
-            owner: owner.or(Some(user.id.to_string())),
-            depth: depth.to_string(),
-            timeout,
-            scope,
-            type_,
-        };
-
-        // Try to acquire the lock (conflict detection via moka store).
-        // `caller_user_id` is stamped on the entry so `handle_unlock`
-        // can enforce RFC 4918 §9.11's owner-only rule.
-        let entry = lock_store
-            .acquire(&lock_key, lock_info, Some(user.id))
-            .map_err(|existing| {
-                AppError::locked(format!(
-                    "Resource already locked by token {}",
-                    existing.info.token
-                ))
-            })?;
-
-        // Generate response — collection vs file href chosen above.
-        let href = if is_collection {
-            webdav_collection_href(&path)
-        } else {
-            webdav_href(&path)
-        };
-        let mut response_body = Vec::new();
-        WebDavAdapter::generate_lock_response(&mut response_body, &entry.info, &href).map_err(
-            |e| AppError::internal_error(format!("Failed to generate LOCK response: {}", e)),
-        )?;
-
-        Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
-            .header(HEADER_LOCK_TOKEN, format!("<{}>", entry.info.token))
-            .body(Body::from(response_body))
-            .unwrap())
     } else {
-        Err(AppError::bad_request("Invalid LOCK request"))
-    }
+        resolve_webdav_scope_or_405(&state, user.id, &path)
+            .await?
+            .into()
+    };
+    lock_resource(&state, user.id, req, &target, |is_collection| {
+        if is_collection {
+            webdav_collection_href(&target.path)
+        } else {
+            webdav_href(&target.path)
+        }
+    })
+    .await
 }
 
 /**
@@ -3536,93 +3219,18 @@ async fn handle_unlock(
     path: String,
 ) -> Result<Response<Body>, AppError> {
     let user = extract_user(&req)?;
-
-    // Get lock token from Lock-Token header
-    let lock_token = req
-        .headers()
-        .get("Lock-Token")
-        .and_then(|v| v.to_str().ok())
-        .ok_or_else(|| AppError::bad_request("Lock-Token header required"))?;
-
-    // Extract token from header value (format: <token>)
-    let token = lock_token
-        .trim()
-        .trim_start_matches('<')
-        .trim_end_matches('>')
-        .to_string();
-
-    // RFC 4918 §9.11 owner-only check. `LockEntry.caller_user_id`
-    // was stamped by `handle_lock` at acquire time. When the lock
-    // exists AND we know the acquirer, only that user can UNLOCK.
-    // Denial routes through the standard authz `NotFound` anti-enum
-    // — a caller who neither holds the lock nor has any perm on the
-    // resource shouldn't learn whether the lock exists.
-    //
-    // Approximations preserved:
-    //   * Lock entries seeded by tests (`caller_user_id = None`) fall
-    //     through to the Update-based check below — they were never
-    //     bound to a real user.
-    //   * If the token isn't in the store at all (expired, never
-    //     existed) we skip the owner check and let the `release`
-    //     call below return the RFC-standard 409.
-    let lock_entry = state.webdav_lock_store.get_by_token(&token);
-    if let Some(entry) = &lock_entry
-        && let Some(owner_id) = entry.caller_user_id
-        && owner_id != user.id
-    {
-        tracing::info!(
-            target: "audit",
-            event = "webdav.unlock_denied",
-            reason = "not_lock_owner",
-            caller_id = %user.id,
-            lock_owner_id = %owner_id,
-            token = %token,
-            "👮🏻‍♂️ UNLOCK refused: caller does not own the lock",
-        );
-        return Err(AppError::not_found(format!(
-            "Lock token not found or already expired: {}",
-            token
-        )));
-    }
-
-    // Defence-in-depth for the test-seeded / legacy `caller_user_id
-    // = None` case: require `Update` on the target resource so a
-    // Read-only grantee still can't unlock. Uses the URL path (the
-    // lock's target) to resolve the resource. Missing target → skip
-    // (lock-null unlock is legitimate).
-    if let Some(entry) = &lock_entry
-        && entry.caller_user_id.is_none()
-        && !path.is_empty()
-        && path != "/"
-    {
-        let scope = resolve_webdav_scope_or_405(&state, user.id, &path).await?;
-        let drive_id = scope.drive_id;
-        let db_path = scope.db_path;
-        if let Some(resource) = match resolve_or_legacy(&state, &db_path, drive_id).await {
-            Some(ResolvedResource::Folder(f)) => Uuid::parse_str(&f.id).ok().map(Resource::Folder),
-            Some(ResolvedResource::File(f)) => Uuid::parse_str(&f.id).ok().map(Resource::File),
-            None => None,
-        } {
-            state
-                .authorization
-                .require(Subject::User(user.id), Permission::Update, resource)
-                .await?;
+    unlock_resource(&state, user.id, req.headers(), async {
+        if path.is_empty() || path == "/" {
+            return Ok(DavTarget {
+                drive_id: user.id,
+                path: String::new(),
+            });
         }
-    }
-
-    // Remove the lock from the store
-    if !state.webdav_lock_store.release(&token) {
-        // RFC 4918 §9.11.1: If the lock does not exist, return 409 Conflict
-        return Err(AppError::conflict(format!(
-            "Lock token not found or already expired: {}",
-            token
-        )));
-    }
-
-    Ok(Response::builder()
-        .status(StatusCode::NO_CONTENT)
-        .body(Body::empty())
-        .unwrap())
+        Ok(resolve_webdav_scope_or_405(&state, user.id, &path)
+            .await?
+            .into())
+    })
+    .await
 }
 
 #[cfg(test)]

@@ -396,25 +396,7 @@ fn unix_seconds_to_millis(raw: &str) -> Option<i64> {
 /// e.g. `sha1 2fd4e1c6…`. The WebDAV spelling `SHA1:<hex>` is accepted
 /// too. Verified when the upload completes.
 fn parse_declared_checksum(raw: &str) -> Result<(ChecksumAlg, String), String> {
-    let raw = raw.trim();
-    let (alg, digest) = raw
-        .split_once(' ')
-        .or_else(|| raw.split_once(':'))
-        .ok_or("Upload-Metadata: checksum must be '<algorithm> <hex digest>'")?;
-    let alg = ChecksumAlg::parse_tus(&alg.trim().to_ascii_lowercase()).ok_or_else(|| {
-        format!(
-            "Upload-Metadata: unsupported checksum algorithm '{alg}' (supported: {})",
-            ChecksumAlg::TUS_ALGORITHMS
-        )
-    })?;
-    let digest = digest.trim().to_ascii_lowercase();
-    if digest.len() != alg.hex_len() || !digest.chars().all(|c| c.is_ascii_hexdigit()) {
-        return Err(format!(
-            "Upload-Metadata: checksum is not a {} digest in hex",
-            alg.as_str()
-        ));
-    }
-    Ok((alg, digest))
+    ChecksumAlg::parse_declared(raw).map_err(|e| format!("Upload-Metadata: {e}"))
 }
 
 /// The declared whole-file checksum of a stored upload, if it has one.

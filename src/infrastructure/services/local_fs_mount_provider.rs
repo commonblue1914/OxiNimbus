@@ -338,34 +338,28 @@ impl ExternalMountProvider for LocalFsMountProvider {
         self.ensure_writable()?;
         validate_name(name)?;
         let parent_path = self.resolve_parent(parent).await?;
-        let target = parent_path.join(name);
 
-        // Stream to disk; on ANY error (create / stream / write / flush) the
-        // partial file is removed so a retry starts from a clean slate.
-        let write_result = async {
-            let mut file = tokio::fs::File::create(&target)
+        // Every way out before `keep` removes the partial file, so a retry
+        // starts from a clean slate.
+        let mut partial = PartialFile::create(parent_path.join(name))
+            .await
+            .map_err(|e| map_io_err(e, name))?;
+        while let Some(chunk) = body.next().await {
+            let bytes: Bytes = chunk.map_err(|e| {
+                DomainError::internal_error("ExternalMount", format!("upload stream error: {e}"))
+            })?;
+            partial
+                .file
+                .write_all(&bytes)
                 .await
                 .map_err(|e| map_io_err(e, name))?;
-            while let Some(chunk) = body.next().await {
-                let bytes: Bytes = chunk.map_err(|e| {
-                    DomainError::internal_error(
-                        "ExternalMount",
-                        format!("upload stream error: {e}"),
-                    )
-                })?;
-                file.write_all(&bytes)
-                    .await
-                    .map_err(|e| map_io_err(e, name))?;
-            }
-            file.flush().await.map_err(|e| map_io_err(e, name))?;
-            Ok::<(), DomainError>(())
         }
-        .await;
-
-        if let Err(e) = write_result {
-            let _ = tokio::fs::remove_file(&target).await;
-            return Err(e);
-        }
+        partial
+            .file
+            .flush()
+            .await
+            .map_err(|e| map_io_err(e, name))?;
+        partial.keep();
 
         let node_id = Self::child_node_id(parent.as_str(), name);
         self.stat(&node_id).await
@@ -417,6 +411,74 @@ impl ExternalMountProvider for LocalFsMountProvider {
                 .map_err(|e| map_io_err(e, node_id.as_str()))
         }
     }
+}
+
+/// The file an upload is writing. Dropping it before [`Self::keep`] removes
+/// it: after an error, and also when the client disconnects and the request
+/// is dropped between two awaits. Left behind, half a file would hold the name
+/// against the retry.
+///
+/// It is always a file this upload created. A plain `File::create` empties a
+/// file that has the name, follows a symlink of that name out of the mount,
+/// and cleaning up after a broken upload then deleted the file that had been
+/// there. With nothing but `Create` on the mount.
+struct PartialFile {
+    file: tokio::fs::File,
+    path: PathBuf,
+    /// Device and inode of what was created.
+    id: (u64, u64),
+    keep: bool,
+}
+
+impl PartialFile {
+    /// `AlreadyExists` when anything has the name, a symlink included, also
+    /// one that leads nowhere: `O_EXCL` does not follow it.
+    async fn create(path: PathBuf) -> std::io::Result<Self> {
+        // One blocking task that returns the guard: dropped half-way, the
+        // task still ends, and so does the file.
+        tokio::task::spawn_blocking(move || {
+            let file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)?;
+            let id = file_id(&file.metadata()?);
+            Ok(Self {
+                file: tokio::fs::File::from_std(file),
+                path,
+                id,
+                keep: false,
+            })
+        })
+        .await
+        .map_err(std::io::Error::other)?
+    }
+
+    fn keep(mut self) {
+        self.keep = true;
+    }
+}
+
+impl Drop for PartialFile {
+    fn drop(&mut self) {
+        // Somebody may have moved it away meanwhile and put another file
+        // there. `file` is still open, so its inode cannot have a new owner.
+        let still_ours = !self.keep
+            && std::fs::symlink_metadata(&self.path).is_ok_and(|meta| file_id(&meta) == self.id);
+        if still_ours && let Err(e) = std::fs::remove_file(&self.path) {
+            tracing::warn!(
+                target: "oxicloud::external_mount",
+                error = %e,
+                left_at = %self.path.display(),
+                "the partial file of a broken upload could not be removed"
+            );
+        }
+    }
+}
+
+/// Device and inode: what makes two paths the same entry.
+fn file_id(meta: &std::fs::Metadata) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    (meta.dev(), meta.ino())
 }
 
 /// Renames `from` to `target`. An entry already at `target` is refused with
@@ -503,7 +565,6 @@ fn put_in_place_blocking(from: &Path, target: &Path, replace: bool) -> std::io::
 /// letter case of the name on storage that ignores it (many network shares).
 /// Nothing can be lost there, so it must not count as a taken name.
 fn is_same_entry(from: &Path, target: &Path) -> bool {
-    use std::os::unix::fs::MetadataExt;
     if from == target {
         return true;
     }
@@ -515,7 +576,7 @@ fn is_same_entry(from: &Path, target: &Path) -> bool {
         std::fs::symlink_metadata(from),
         std::fs::symlink_metadata(target),
     ) {
-        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        (Ok(a), Ok(b)) => file_id(&a) == file_id(&b),
         _ => false,
     }
 }
@@ -931,22 +992,98 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn write_overwrites_existing_file() {
+    async fn an_upload_never_touches_what_has_the_name() {
         use futures::stream;
         let dir = tempdir().unwrap();
-        std::fs::write(dir.path().join("f.txt"), b"old-and-longer").unwrap();
-        let p = provider(dir.path());
-        let body: MountByteStream<'static> =
-            Box::pin(stream::once(async { Ok(Bytes::from_static(b"new")) }));
-        let s = p
-            .write_stream(&NodeId("".into()), "f.txt", body)
-            .await
-            .unwrap();
-        assert_eq!(s.size, 3);
+        let mount = dir.path().join("mount");
+        std::fs::create_dir_all(mount.join("folder")).unwrap();
+        std::fs::write(dir.path().join("outside.txt"), b"outside").unwrap();
+        std::fs::write(mount.join("f.txt"), b"old").unwrap();
+        let link = |to: &str, name: &str| std::os::unix::fs::symlink(to, mount.join(name)).unwrap();
+        link("../outside.txt", "out.txt");
+        link("../not-there.txt", "dangling.txt");
+        link("f.txt", "inside.txt");
+        let p = provider(&mount);
+
+        for name in ["f.txt", "folder", "out.txt", "dangling.txt", "inside.txt"] {
+            // Whole, and broken off: the second one used to delete the file.
+            for body in [
+                vec![Ok(Bytes::from_static(b"new"))],
+                vec![
+                    Ok(Bytes::from_static(b"new")),
+                    Err(std::io::Error::other("gone")),
+                ],
+            ] {
+                let err = p
+                    .write_stream(&NodeId("".into()), name, Box::pin(stream::iter(body)))
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    err.kind,
+                    crate::domain::errors::ErrorKind::AlreadyExists,
+                    "{name}"
+                );
+            }
+            assert!(mount.join(name).symlink_metadata().is_ok(), "{name}");
+        }
+        assert_eq!(std::fs::read(mount.join("f.txt")).unwrap(), b"old");
         assert_eq!(
-            std::fs::read(dir.path().join("f.txt")).unwrap(),
-            b"new".to_vec()
+            std::fs::read(dir.path().join("outside.txt")).unwrap(),
+            b"outside"
         );
+        assert!(!dir.path().join("not-there.txt").exists());
+    }
+
+    /// A client that hangs up drops the request between two awaits, where no
+    /// error path runs. The half file would hold the name against the retry.
+    #[tokio::test]
+    async fn a_dropped_upload_leaves_the_name_free() {
+        use futures::stream;
+        let dir = tempdir().unwrap();
+        let p = provider(dir.path());
+        let root = NodeId("".into());
+        let body: MountByteStream<'static> = Box::pin(
+            stream::once(async { Ok(Bytes::from_static(b"half")) }).chain(stream::pending()),
+        );
+        let upload = p.write_stream(&root, "f.txt", body);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), upload)
+                .await
+                .is_err()
+        );
+        assert!(!dir.path().join("f.txt").exists());
+
+        let body: MountByteStream<'static> =
+            Box::pin(stream::once(async { Ok(Bytes::from_static(b"whole")) }));
+        p.write_stream(&root, "f.txt", body).await.unwrap();
+        assert_eq!(std::fs::read(dir.path().join("f.txt")).unwrap(), b"whole");
+    }
+
+    /// The cleanup removes the file this upload created, not whatever has the
+    /// name by then.
+    #[tokio::test]
+    async fn a_broken_upload_leaves_a_file_that_took_the_name_meanwhile() {
+        use futures::stream;
+        let dir = tempdir().unwrap();
+        let p = provider(dir.path());
+        let spot = dir.path().join("f.txt");
+        let aside = dir.path().join("aside.txt");
+        let (at, to) = (spot.clone(), aside.clone());
+        let body: MountByteStream<'static> = Box::pin(
+            stream::once(async { Ok(Bytes::from_static(b"half")) }).chain(stream::once(
+                async move {
+                    std::fs::rename(&at, &to).unwrap();
+                    std::fs::write(&at, b"someone else's").unwrap();
+                    Err(std::io::Error::other("gone"))
+                },
+            )),
+        );
+        assert!(
+            p.write_stream(&NodeId("".into()), "f.txt", body)
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&spot).unwrap(), b"someone else's");
     }
 
     #[tokio::test]

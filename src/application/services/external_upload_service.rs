@@ -10,9 +10,11 @@ use std::sync::Arc;
 use crate::application::dtos::file_dto::FileDto;
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::external_mount_ports::MountByteStream;
-use crate::application::services::mount_dto::{audit_mount_write, mount_file_dto, mount_parent_id};
+use crate::application::services::mount_dto::{
+    audit_mount_refusal, audit_mount_write, mount_file_dto, mount_parent_id,
+};
 use crate::application::services::mount_registry::MountConfig;
-use crate::common::errors::DomainError;
+use crate::common::errors::{DomainError, ErrorKind};
 use crate::domain::services::authorization::{Permission, Resource, Subject};
 use crate::domain::services::external_mount_id::NodeId;
 use crate::infrastructure::services::pg_acl_engine::PgAclEngine;
@@ -31,6 +33,9 @@ impl ExternalUploadService {
 
     /// Authorize (`Create` on the mount root) then stream `body` to the provider
     /// as `name` under `parent_node`. Returns the synthesized `FileDto`.
+    ///
+    /// Only ever creates: a taken name is `AlreadyExists`, as in the regular
+    /// storage. Replacing would need `Update` on the file, not `Create`.
     pub async fn write_file(
         &self,
         cfg: &MountConfig,
@@ -47,7 +52,16 @@ impl ExternalUploadService {
             )
             .await?;
 
-        let stat = cfg.provider.write_stream(parent_node, name, body).await?;
+        let stat = match cfg.provider.write_stream(parent_node, name, body).await {
+            Ok(stat) => stat,
+            Err(e) => {
+                if e.kind == ErrorKind::AlreadyExists {
+                    let at = parent_node.as_str();
+                    audit_mount_refusal("upload", "name_taken", cfg, caller_id, at, name);
+                }
+                return Err(e);
+            }
+        };
         audit_mount_write("upload", cfg, caller_id, stat.node_id.as_str());
         let parent = mount_parent_id(cfg, stat.node_id.as_str());
         Ok(mount_file_dto(cfg, &parent, &stat))

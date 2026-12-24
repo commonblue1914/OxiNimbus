@@ -123,6 +123,10 @@ Content-Type: application/xml; charset=utf-8
 HTTP 207
 [Asserts]
 xpath "string(//*[local-name()='testlabel'])" == "hello-nc-dead-property"
+# Beside the size and the ETag, not in a block of its own: the Nextcloud
+# client keeps only the last 200 block and refused to sync the file.
+xpath "count(//*[local-name()='propstat'])" == 1
+xpath "//*[local-name()='prop'][*[local-name()='testlabel']]/*[local-name()='getetag']" exists
 
 
 # ─────────────────────────────────────────────────────────────

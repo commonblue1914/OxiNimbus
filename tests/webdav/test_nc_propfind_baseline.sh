@@ -108,15 +108,15 @@ HEADERS=$(nc_curl -i -X OPTIONS "$NC_FILES_BASE/" | tr -d '\r')
 STATUS=$(awk 'NR==1{print $2}' <<< "$HEADERS")
 [[ "$STATUS" == "200" ]] \
     || fail "D1: OPTIONS expected 200, got $STATUS"
-grep -qi '^dav:.*1.*3' <<< "$HEADERS" \
-    || fail "D1: OPTIONS missing 'DAV: 1, 3' header"
+grep -qi '^dav: 1, 2, 3$' <<< "$HEADERS" \
+    || fail "D1: OPTIONS missing 'DAV: 1, 2, 3' header"
 grep -qi '^allow:.*PROPFIND' <<< "$HEADERS" \
     || fail "D1: Allow header missing PROPFIND"
 grep -qi '^allow:.*PUT'      <<< "$HEADERS" \
     || fail "D1: Allow header missing PUT"
 grep -qi '^allow:.*REPORT'   <<< "$HEADERS" \
     || fail "D1: Allow header missing REPORT"
-pass "D1: OPTIONS advertises DAV 1, 3 + Allow includes PROPFIND/PUT/REPORT"
+pass "D1: OPTIONS advertises DAV 1, 2, 3 + Allow includes PROPFIND/PUT/REPORT"
 
 # ─────────────────────────────────────────────────────────────
 # D2 — PROPFIND Depth: 0 home

@@ -1,5 +1,6 @@
 pub mod avatar_handler;
 pub mod basic_auth_middleware;
+mod checksums;
 pub mod login_v2_handler;
 pub mod ocs_handler;
 pub mod preview_handler;
@@ -19,7 +20,7 @@ use axum::http::HeaderMap;
 
 use crate::application::dtos::timestamp_helpers::validate_client_mtime;
 use crate::infrastructure::repositories::pg::file_metadata_repository::{
-    FileMetadataRepository, StoredMetadata,
+    ContentFacts, FileMetadataRepository,
 };
 use crate::interfaces::errors::AppError;
 
@@ -57,18 +58,16 @@ use crate::interfaces::errors::AppError;
 /// Guessing a file clock instead would turn "unknown" into a confident
 /// wrong answer.
 ///
-/// Both absence forms collapse here: no `file_metadata` row at all, and a
-/// row whose `captured_at` is NULL. A pre-epoch claim clamps to `0`, which
+/// Both absence forms collapse here: nothing known about the content at
+/// all, and a row whose `created_at` is NULL. A pre-epoch claim clamps to `0`, which
 /// lands in the same "unknown" bucket rather than emitting a negative.
-pub(crate) fn nc_creation_time(
-    meta: &HashMap<String, StoredMetadata>,
-    file_id: &str,
-) -> Option<i64> {
-    meta.get(file_id)?.created_at.map(|t| t.timestamp().max(0))
+pub(crate) fn nc_creation_time(facts: Option<&ContentFacts>) -> Option<i64> {
+    facts?.created_at.map(|t| t.timestamp().max(0))
 }
 
-/// Batch-read the content metadata backing `nc:creation_time`, degrading
-/// to an empty map on failure.
+/// Batch-read what is known about the content of the files of a listing
+/// (`nc:creation_time`, `oc:checksums`), degrading to an empty map on
+/// failure.
 ///
 /// Shared by all four PROPFIND/REPORT emit sites, which previously each
 /// wrote their own `.unwrap_or_default()`. Centralised for one reason
@@ -77,13 +76,13 @@ pub(crate) fn nc_creation_time(
 /// without this warning a broken query is indistinguishable from correct
 /// "unknown" output — including to the Hurl guard, which asserts `0`.
 ///
-/// Degrading rather than propagating is deliberate: the property is
-/// presentational, and no sync client acts on it, so a metadata outage
-/// must not deny a listing.
-pub(crate) async fn nc_creation_times(
+/// Degrading rather than propagating is deliberate: the creation time is
+/// presentational, and a client that misses a checksum asks for it
+/// (`X-Recalculate-Hash`), so a metadata outage must not deny a listing.
+pub(crate) async fn nc_content_facts(
     repo: &FileMetadataRepository,
     file_ids: &[&str],
-) -> HashMap<String, StoredMetadata> {
+) -> HashMap<String, ContentFacts> {
     match repo.get_batch(file_ids).await {
         Ok(map) => map,
         Err(e) => {
@@ -91,7 +90,7 @@ pub(crate) async fn nc_creation_times(
                 target: "oxicloud::nextcloud",
                 error = %e,
                 file_count = file_ids.len(),
-                "⚠️ content-metadata read failed; nc:creation_time degrades to 0 for these rows",
+                "⚠️ content-facts read failed; nc:creation_time degrades to 0 and oc:checksums is left out for these rows",
             );
             HashMap::new()
         }
@@ -165,8 +164,8 @@ fn log_unhandled_oc_headers(headers: &HeaderMap, surface: &str) {
     // when a header starts being handled, or the probe reports it as
     // unknown forever. `oc-total-length` counts when chunks are assembled
     // (`uploads_handler::require_all_chunks`); on a whole-file PUT it
-    // stays advisory, as above.
-    const HANDLED: &[&str] = &["x-oc-mtime", "oc-total-length"];
+    // stays advisory, as above. `oc-checksum`: see `checksums`.
+    const HANDLED: &[&str] = &["x-oc-mtime", "oc-total-length", "oc-checksum"];
 
     // No "known but ignored" list on purpose. The probe is DEBUG-only and
     // run deliberately, so reporting everything is cheaper than keeping a

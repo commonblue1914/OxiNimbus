@@ -198,6 +198,13 @@ pub fn nextcloud_routes_with_state(state: Arc<AppState>) -> Router<Arc<AppState>
             "/remote.php/dav/uploads/{user}/{upload_id}",
             any(handle_dav_uploads_root),
         )
+        // An upload is a collection, so its URL may end in a slash (RFC
+        // 4918 §5.2). rclone writes it so, and got a 404 for every large
+        // file: `{*rest}` above does not match an empty rest.
+        .route(
+            "/remote.php/dav/uploads/{user}/{upload_id}/",
+            any(handle_dav_uploads_root),
+        )
         // Trashbin WebDAV
         .route(
             "/remote.php/dav/trashbin/{user}/{*subpath}",

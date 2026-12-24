@@ -337,6 +337,7 @@ async fn put_file(
         &file.name,
         &content_type,
         usize::MAX,
+        None,
     )
     .await
     {

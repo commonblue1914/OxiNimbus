@@ -27,8 +27,13 @@ use crate::common::di::AppState;
 use crate::common::mime_detect::filename_from_path;
 use crate::domain::services::authorization::{Permission, Resource, Subject};
 use crate::domain::services::path_service::normalize_storage_name;
+use crate::infrastructure::repositories::pg::file_metadata_repository::ContentFacts;
 use crate::infrastructure::services::path_resolver_service::ResolvedResource;
 use crate::infrastructure::services::webdav_dead_property_store::ResourceRef;
+use crate::interfaces::api::handlers::dav_ops::{
+    DavTarget, copy_resource, lock_resource, mkcol_target_exists, require_empty_mkcol_body,
+    target_exists, unlock_resource,
+};
 use crate::interfaces::api::handlers::dav_transfer::{self, DavSpot, Transfer};
 use crate::interfaces::api::handlers::webdav_handler::{
     PROPFIND_BATCH_SIZE, cas_write_patch, dead_props_for, enforce_native_lock, file_dead_props,
@@ -37,6 +42,7 @@ use crate::interfaces::api::handlers::webdav_handler::{
     patch_scan_target, put_scan_target, put_target, splice_patch_streams, store_put,
 };
 use crate::interfaces::errors::AppError;
+use crate::interfaces::nextcloud::checksums::{self, DeclaredChecksum};
 use crate::interfaces::range_requests::{not_modified_response, range_response};
 use crate::interfaces::upload_ingest::{
     PatchIngestBudget, UploadOrigin, conflicted_copy_put_response, ingest_body_to_cas,
@@ -55,6 +61,11 @@ impl<T, E: std::fmt::Display> XmlResultExt<T> for Result<T, E> {
 }
 
 const HEADER_DAV: HeaderName = HeaderName::from_static("dav");
+
+/// The WebDAV compliance classes this address implements (RFC 4918 §18).
+/// Class 2 is LOCK/UNLOCK (the macOS Finder mounts an address without it
+/// read-only), class 3 is RFC 4918 itself.
+const DAV_CLASSES: &str = "1, 2, 3";
 
 /// Resolve the internal OxiCloud path from a NextCloud DAV subpath
 /// and the storage chroot the request is confined to.
@@ -283,9 +294,12 @@ pub async fn handle_nc_webdav(
             crate::interfaces::nextcloud::tus_handler::handle_create(state, req, &session, &subpath)
                 .await
         }
-        "MKCOL" => handle_mkcol(state, &session, &subpath).await,
-        "DELETE" => handle_delete(state, &session, &subpath).await,
+        "MKCOL" => handle_mkcol(state, req, &session, &subpath).await,
+        "DELETE" => handle_delete(state, req, &session, &subpath).await,
         "MOVE" => handle_move(state, req, &session, &subpath).await,
+        "COPY" => handle_copy(state, req, &session, &subpath).await,
+        "LOCK" => handle_lock(state, req, &session, &subpath).await,
+        "UNLOCK" => handle_unlock(state, req, &session, &subpath).await,
         "HEAD" => handle_head(state, &session, &subpath).await,
         "PROPPATCH" => handle_proppatch(state, req, &session, &subpath).await,
         "REPORT" | "SEARCH" => {
@@ -304,21 +318,13 @@ pub async fn handle_nc_webdav(
 // ──────────────────── OPTIONS ────────────────────
 
 fn handle_options() -> Result<Response<Body>, AppError> {
-    // Advertise WebDAV compliance classes 1 + 3 only.
-    // Class 2 (LOCK/UNLOCK) is intentionally omitted because the NC
-    // surface has no LOCK/UNLOCK dispatch arm — claiming class 2
-    // would invite clients (notably the NC desktop sync engine) to
-    // start sending LOCK requests we then 405. Class 3 covers the
-    // weak-resource-validators behaviour PROPFIND already implements.
-    // If LOCK is ever wired in here, restore "1, 2, 3" in the same
-    // commit as the LOCK arm — never split the advertisement from
-    // the implementation.
     Ok(Response::builder()
         .status(StatusCode::OK)
-        .header(HEADER_DAV, "1, 3")
+        .header(HEADER_DAV, DAV_CLASSES)
         .header(
             header::ALLOW,
-            "OPTIONS, GET, HEAD, PUT, PATCH, DELETE, MKCOL, MOVE, PROPFIND, PROPPATCH, REPORT, SEARCH",
+            "OPTIONS, GET, HEAD, PUT, PATCH, DELETE, MKCOL, COPY, MOVE, PROPFIND, PROPPATCH, LOCK, \
+             UNLOCK, REPORT, SEARCH",
         )
         .body(Body::empty())
         .unwrap())
@@ -440,15 +446,12 @@ async fn handle_propfind(
             // rather than a second `get`-shaped query, so this path and the
             // listing path share one SQL statement and one sparse-map
             // contract. Degrades to "unknown" on error — see
-            // `super::nc_creation_time`.
-            let creation_time = {
-                let meta = super::nc_creation_times(
-                    &state.repositories.file_metadata_repository,
-                    &[file.id.as_str()],
-                )
-                .await;
-                super::nc_creation_time(&meta, &file.id)
-            };
+            // `super::nc_content_facts`.
+            let facts = super::nc_content_facts(
+                &state.repositories.file_metadata_repository,
+                &[file.id.as_str()],
+            )
+            .await;
 
             let mut buf = Vec::new();
             write_nc_file_multistatus(
@@ -458,7 +461,7 @@ async fn handle_propfind(
                 &user.username,
                 subpath,
                 file_id_svc,
-                (&favorite_ids, &dead_props, creation_time),
+                (&favorite_ids, &dead_props, facts.get(&file.id)),
             )
             .await
             .map_err(|e| AppError::internal_error(format!("XML generation failed: {}", e)))?;
@@ -518,7 +521,7 @@ async fn handle_get(
     if subpath.is_empty() || subpath == "/" {
         return Ok(Response::builder()
             .status(StatusCode::OK)
-            .header("DAV", "1, 3")
+            .header(HEADER_DAV, DAV_CLASSES)
             .body(Body::empty())
             .unwrap());
     }
@@ -547,7 +550,7 @@ async fn handle_get(
                 .await?;
             return Ok(Response::builder()
                 .status(StatusCode::OK)
-                .header("DAV", "1, 3")
+                .header(HEADER_DAV, DAV_CLASSES)
                 .body(Body::empty())
                 .unwrap());
         }
@@ -636,7 +639,7 @@ async fn handle_head(
     if subpath.is_empty() || subpath == "/" {
         return Ok(Response::builder()
             .status(StatusCode::OK)
-            .header("DAV", "1, 3")
+            .header(HEADER_DAV, DAV_CLASSES)
             .body(Body::empty())
             .unwrap());
     }
@@ -662,7 +665,7 @@ async fn handle_head(
                 .await?;
             return Ok(Response::builder()
                 .status(StatusCode::OK)
-                .header("DAV", "1, 3")
+                .header(HEADER_DAV, DAV_CLASSES)
                 .body(Body::empty())
                 .unwrap());
         }
@@ -722,6 +725,7 @@ async fn handle_proppatch(
     let user = &session.user;
     let chroot = session.require_chroot()?;
     let url_user = &session.raw_username;
+    let if_header = header_string(&req, "If");
     let body_bytes = body::to_bytes(req.into_body(), 64 * 1024)
         .await
         .map_err(|e| AppError::bad_request(format!("Failed to read body: {}", e)))?;
@@ -747,42 +751,77 @@ async fn handle_proppatch(
     // `authz.require(Read, …)` on the returned resource before
     // reading its type. The favorite mutation below itself doesn't
     // require additional authz (favorites are per-user; the caller can
-    // favourite any resource they can see).
-    let (resource_ref, item_id, item_type, is_collection) =
-        match nc_resolve_or_fallback(&state, &internal_path, chroot.drive_id).await {
-            Some(ResolvedResource::File(file)) => {
-                let id = Uuid::parse_str(&file.id)
-                    .map_err(|_| AppError::not_found("Resource not found"))?;
-                state
-                    .authorization
-                    .require(Subject::User(user.id), Permission::Read, Resource::File(id))
-                    .await?;
-                (ResourceRef::File(id), file.id, "file", false)
-            }
-            Some(ResolvedResource::Folder(folder)) => {
-                let id = Uuid::parse_str(&folder.id)
-                    .map_err(|_| AppError::not_found("Resource not found"))?;
-                state
-                    .authorization
-                    .require(
-                        Subject::User(user.id),
-                        Permission::Read,
-                        Resource::Folder(id),
-                    )
-                    .await?;
-                (ResourceRef::Folder(id), folder.id, "folder", true)
-            }
-            None => return Err(AppError::not_found("Resource not found")),
-        };
+    // favourite any resource they can see). Custom properties do, see
+    // below.
+    let resolved = nc_resolve_or_fallback(&state, &internal_path, chroot.drive_id).await;
+    let etag = resolved.as_ref().map(|r| r.etag().to_string());
+    let (resource_ref, item_id, item_type, is_collection) = match resolved {
+        Some(ResolvedResource::File(file)) => {
+            let id =
+                Uuid::parse_str(&file.id).map_err(|_| AppError::not_found("Resource not found"))?;
+            state
+                .authorization
+                .require(Subject::User(user.id), Permission::Read, Resource::File(id))
+                .await?;
+            (ResourceRef::File(id), file.id, "file", false)
+        }
+        Some(ResolvedResource::Folder(folder)) => {
+            let id = Uuid::parse_str(&folder.id)
+                .map_err(|_| AppError::not_found("Resource not found"))?;
+            state
+                .authorization
+                .require(
+                    Subject::User(user.id),
+                    Permission::Read,
+                    Resource::Folder(id),
+                )
+                .await?;
+            (ResourceRef::Folder(id), folder.id, "folder", true)
+        }
+        None => return Err(AppError::not_found("Resource not found")),
+    };
 
     let ops = WebDavAdapter::parse_proppatch(body_bytes.reader())
         .map_err(|e| AppError::bad_request(format!("Failed to parse PROPPATCH request: {}", e)))?;
 
+    let is_favorite =
+        |name: &QualifiedName| name.namespace == OC_FAVORITE_NS && name.name == "favorite";
+
+    // A custom property belongs to the file, so everyone who sees the file
+    // sees it. Setting one changes the file: it takes `Update`, and the lock
+    // token when the file is locked, as at `/webdav/`. `Read` was enough
+    // here before, so a viewer could write properties onto a file that had
+    // only been shared with them for reading.
+    let writes_custom_properties = ops.iter().any(|op| {
+        let name = match op {
+            PropPatchOp::Set(pv) => &pv.name,
+            PropPatchOp::Remove(name) => name,
+        };
+        !is_favorite(name) && !is_protected_property(name)
+    });
+    if writes_custom_properties {
+        if let Some(resp) = enforce_native_lock(
+            &state.webdav_lock_store,
+            chroot.drive_id,
+            if_header.as_deref(),
+            &internal_path,
+            etag.as_deref(),
+        ) {
+            return Ok(resp);
+        }
+        let resource = match resource_ref {
+            ResourceRef::Folder(id) => Resource::Folder(id),
+            ResourceRef::File(id) => Resource::File(id),
+        };
+        state
+            .authorization
+            .require(Subject::User(user.id), Permission::Update, resource)
+            .await?;
+    }
+
     let dead_props = &state.webdav_dead_props;
     let mut results: Vec<(&QualifiedName, bool)> = Vec::new();
     for op in &ops {
-        let is_favorite =
-            |name: &QualifiedName| name.namespace == OC_FAVORITE_NS && name.name == "favorite";
         match op {
             PropPatchOp::Set(pv) if is_favorite(&pv.name) => {
                 if let Some(fav_svc) = state.favorites_service.as_ref() {
@@ -892,6 +931,7 @@ async fn handle_put(
     // logged in one shared place so this surface and the chunked-assemble
     // surface cannot drift apart.
     let oc_mtime = super::parse_client_mtime(req.headers(), "webdav_put")?;
+    let checksum = DeclaredChecksum::from_headers(req.headers());
 
     // Extract before consuming `req` into the body stream further down.
     let if_header = req
@@ -1003,8 +1043,18 @@ async fn handle_put(
         &filename,
         &claimed_type,
         max_upload,
+        checksum.as_ref().map(DeclaredChecksum::tee),
     )
     .await?;
+    // A declared checksum is checked before the scan (see uploads_handler).
+    let ingested = match &checksum {
+        Some(checksum) => {
+            checksum
+                .verify(&state, ingested, session.user.id, chroot.drive_id)
+                .await?
+        }
+        None => ingested,
+    };
     // ── Virus scan (M3 phase C) ──────────────────────────────────────
     let admitted = crate::interfaces::upload_ingest::admit(
         &state.core.upload_scan,
@@ -1045,6 +1095,9 @@ async fn handle_put(
     )
     .await
     .map_err(AppError::from)?;
+    if let Some(checksum) = &checksum {
+        checksum.keep(&state, &stored.content_hash).await;
+    }
     if save_kind == SaveKind::ConflictedCopy {
         return Ok(conflicted_copy_put_response(&stored));
     }
@@ -1096,6 +1149,12 @@ async fn handle_patch(
         return Err(AppError::bad_request("Cannot PATCH the root folder"));
     }
 
+    // Not a change at all: Nextcloud uses PATCH to ask for a checksum.
+    if req.headers().contains_key(checksums::RECALCULATE_HASH) {
+        let file = find_file_to_patch(&state, &internal_path, chroot.drive_id).await?;
+        return checksums::recalculate(&state, req.headers(), &file.id, session.user.id).await;
+    }
+
     // RFC 5789 doesn't define Content-Range semantics; this server uses a
     // dedicated `X-Update-Range` header instead (see `parse_update_range`)
     // to avoid ambiguity with HTTP Range-Request semantics.
@@ -1143,30 +1202,8 @@ async fn handle_patch(
 
     // ── Existence check ───────────────────────────────────────────────
     // Unlike PUT, PATCH requires an existing file — a partial update of
-    // nothing isn't meaningful. On lookup failure, distinguish "it's a
-    // directory" (409, matching the plain WebDAV surface) from "it
-    // doesn't exist at all" (404) instead of collapsing both to 404.
-    let file = match file_service
-        .get_file_by_path(&internal_path, chroot.drive_id)
-        .await
-    {
-        Ok(file) => file,
-        Err(_) => {
-            if state
-                .applications
-                .folder_service
-                .get_folder_by_path(&internal_path, chroot.drive_id)
-                .await
-                .is_ok()
-            {
-                return Err(AppError::conflict("Cannot PATCH a directory"));
-            }
-            return Err(AppError::not_found(format!(
-                "File not found: {}",
-                internal_path
-            )));
-        }
-    };
+    // nothing isn't meaningful.
+    let file = find_file_to_patch(&state, &internal_path, chroot.drive_id).await?;
 
     // `get_file_by_path` performs no authorization check (see its own
     // doc comment) — mirrors the plain WebDAV surface's explicit
@@ -1296,10 +1333,40 @@ async fn handle_patch(
     .unwrap())
 }
 
+/// The file a PATCH names. On lookup failure, distinguish "it's a
+/// directory" (409, matching the plain WebDAV surface) from "it doesn't
+/// exist at all" (404) instead of collapsing both to 404.
+async fn find_file_to_patch(
+    state: &Arc<AppState>,
+    internal_path: &str,
+    drive_id: Uuid,
+) -> Result<FileDto, AppError> {
+    let apps = &state.applications;
+    if let Ok(file) = apps
+        .file_retrieval_service
+        .get_file_by_path(internal_path, drive_id)
+        .await
+    {
+        return Ok(file);
+    }
+    if apps
+        .folder_service
+        .get_folder_by_path(internal_path, drive_id)
+        .await
+        .is_ok()
+    {
+        return Err(AppError::conflict("Cannot PATCH a directory"));
+    }
+    Err(AppError::not_found(format!(
+        "File not found: {internal_path}"
+    )))
+}
+
 // ──────────────────── MKCOL ────────────────────
 
 async fn handle_mkcol(
     state: Arc<AppState>,
+    req: Request<Body>,
     session: &crate::interfaces::nextcloud::session::NcSession,
     subpath: &str,
 ) -> Result<Response<Body>, AppError> {
@@ -1310,8 +1377,10 @@ async fn handle_mkcol(
     let folder_service = &state.applications.folder_service;
     let internal_path = nc_to_internal_path(chroot, subpath)?;
 
+    require_empty_mkcol_body(req).await?;
+
     // RFC 4918 §9.3.1:
-    //   - target already exists                                → 405 Method Not Allowed
+    //   - target already exists, as a folder or a file         → 405 Method Not Allowed
     //   - parent collection of the target does NOT exist       → 409 Conflict
     //   - parent exists and target does not                    → 201 Created
     //
@@ -1322,15 +1391,12 @@ async fn handle_mkcol(
     // walks ancestors one MKCOL at a time anyway, so dropping the
     // auto-create doesn't break real clients.
 
-    if folder_service
-        .get_folder_by_path(&internal_path, chroot.drive_id)
-        .await
-        .is_ok()
-    {
-        return Ok(Response::builder()
-            .status(StatusCode::METHOD_NOT_ALLOWED)
-            .body(Body::empty())
-            .unwrap());
+    let target = DavTarget {
+        drive_id: chroot.drive_id,
+        path: internal_path,
+    };
+    if target_exists(&state, &target).await {
+        return Err(mkcol_target_exists());
     }
 
     let segments: Vec<&str> = subpath.split('/').filter(|s| !s.is_empty()).collect();
@@ -1411,6 +1477,7 @@ async fn handle_mkcol(
 
 async fn handle_delete(
     state: Arc<AppState>,
+    req: Request<Body>,
     session: &crate::interfaces::nextcloud::session::NcSession,
     subpath: &str,
 ) -> Result<Response<Body>, AppError> {
@@ -1428,6 +1495,18 @@ async fn handle_delete(
     let resolved = nc_resolve_or_fallback(&state, &internal_path, chroot.drive_id)
         .await
         .ok_or_else(|| AppError::not_found("Resource not found"))?;
+
+    // Removing a file changes it as much as writing to it does (RFC 4918
+    // §7.5.1): a lock taken at either WebDAV address holds here too.
+    if let Some(resp) = enforce_native_lock(
+        &state.webdav_lock_store,
+        chroot.drive_id,
+        header_string(&req, "If").as_deref(),
+        &internal_path,
+        Some(resolved.etag()),
+    ) {
+        return Ok(resp);
+    }
 
     match resolved {
         ResolvedResource::Folder(folder) => {
@@ -1532,6 +1611,21 @@ async fn handle_move(
         return Err(err);
     }
 
+    // A MOVE changes both ends (RFC 4918 §9.9.1), so a lock on either holds.
+    let if_header = header_string(&req, "If");
+    for path in [&src_internal, &dest_internal] {
+        let resource = nc_resolve_or_fallback(&state, path, chroot.drive_id).await;
+        if let Some(resp) = enforce_native_lock(
+            &state.webdav_lock_store,
+            chroot.drive_id,
+            if_header.as_deref(),
+            path,
+            resource.as_ref().map(|r| r.etag()),
+        ) {
+            return Ok(resp);
+        }
+    }
+
     let moved = dav_transfer::transfer(
         &state,
         user.id,
@@ -1566,6 +1660,82 @@ async fn handle_move(
             .header("oc-etag", format!("\"{}\"", file.etag));
     }
     Ok(builder.body(Body::empty()).unwrap())
+}
+
+// ──────────────────── COPY, LOCK, UNLOCK ────────────────────
+//
+// What these do is in `api/handlers/dav_ops.rs`, shared with `/webdav/`.
+
+/// A request header as an owned string, for handlers that go on to consume
+/// the request.
+fn header_string(req: &Request<Body>, name: &str) -> Option<String> {
+    req.headers()
+        .get(name)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string)
+}
+
+/// The resource `subpath` names for this session.
+fn nc_target(
+    session: &crate::interfaces::nextcloud::session::NcSession,
+    subpath: &str,
+) -> Result<DavTarget, AppError> {
+    let chroot = session.require_chroot()?;
+    Ok(DavTarget {
+        drive_id: chroot.drive_id,
+        path: nc_to_internal_path(chroot, subpath)?,
+    })
+}
+
+async fn handle_copy(
+    state: Arc<AppState>,
+    req: Request<Body>,
+    session: &crate::interfaces::nextcloud::session::NcSession,
+    subpath: &str,
+) -> Result<Response<Body>, AppError> {
+    let destination = header_string(&req, "Destination")
+        .ok_or_else(|| AppError::bad_request("Missing Destination header"))?;
+    // The session's own name for the drive, as in `handle_move`: a
+    // destination in another account's or another drive's tree is refused.
+    let dest_subpath = extract_nc_subpath_from_dest(&destination, &session.raw_username)
+        .ok_or_else(|| AppError::bad_request("Invalid Destination URL"))?;
+    copy_resource(
+        &state,
+        session.user.id,
+        req.headers(),
+        &nc_target(session, subpath)?,
+        &nc_target(session, &dest_subpath)?,
+    )
+    .await
+}
+
+async fn handle_lock(
+    state: Arc<AppState>,
+    req: Request<Body>,
+    session: &crate::interfaces::nextcloud::session::NcSession,
+    subpath: &str,
+) -> Result<Response<Body>, AppError> {
+    let target = nc_target(session, subpath)?;
+    lock_resource(&state, session.user.id, req, &target, |is_collection| {
+        if is_collection {
+            nc_collection_href(&session.raw_username, subpath)
+        } else {
+            nc_href(&session.raw_username, subpath)
+        }
+    })
+    .await
+}
+
+async fn handle_unlock(
+    state: Arc<AppState>,
+    req: Request<Body>,
+    session: &crate::interfaces::nextcloud::session::NcSession,
+    subpath: &str,
+) -> Result<Response<Body>, AppError> {
+    unlock_resource(&state, session.user.id, req.headers(), async {
+        nc_target(session, subpath)
+    })
+    .await
 }
 
 /// Extract the subpath from a Destination header URL.
@@ -1630,15 +1800,15 @@ fn write_nc_multistatus_open<W: std::io::Write>(xml: &mut Writer<W>) -> Result<(
 /// decorations fetched by the caller — to stay under clippy's
 /// argument-count lint.
 /// Per-row side channels for a single-file NC PROPFIND: the caller's
-/// favorites set, the file's dead properties, and the content's claimed
-/// creation time (`None` → `nc:creation_time` of `0`).
+/// favorites set, the file's dead properties, and what is known about its
+/// content (`None` → `nc:creation_time` of `0`, no `oc:checksums`).
 ///
 /// Bundled into one parameter because each is sourced by a separate
 /// batched read at the call site and none of them belongs on `FileDto`.
 type NcFileExtras<'a> = (
     &'a HashSet<String>,
     &'a [(QualifiedName, Option<String>)],
-    Option<i64>,
+    Option<&'a ContentFacts>,
 );
 
 async fn write_nc_file_multistatus<W: std::io::Write>(
@@ -1650,7 +1820,7 @@ async fn write_nc_file_multistatus<W: std::io::Write>(
     file_id_svc: Option<&Arc<NextcloudFileIdService>>,
     extras: NcFileExtras<'_>,
 ) -> Result<(), String> {
-    let (favorite_ids, dead_props, creation_time) = extras;
+    let (favorite_ids, dead_props, facts) = extras;
     let (file_id_map, _) = batch_resolve_ids(file_id_svc, &[file.id.as_str()], &[]).await;
 
     let mut xml = Writer::new(writer);
@@ -1672,7 +1842,7 @@ async fn write_nc_file_multistatus<W: std::io::Write>(
         username,
         favorite_ids,
         dead_props,
-        creation_time,
+        facts,
     )?;
 
     xml.write_event(Event::End(BytesEnd::new("d:multistatus")))
@@ -1787,7 +1957,7 @@ fn build_nc_streaming_propfind(
                 let fav_items: Vec<(&str, &str)> =
                     batch.iter().map(|f| (f.id.as_str(), "file")).collect();
                 let file_uuids: Vec<&str> = batch.iter().map(|f| f.id.as_str()).collect();
-                let (favs, (file_id_map, _), file_deads, file_meta) = tokio::join!(
+                let (favs, (file_id_map, _), file_deads, file_facts) = tokio::join!(
                     async {
                         if let Some(fav) = fav_svc {
                             fav.batch_check_favorites(user_id, &fav_items)
@@ -1799,7 +1969,7 @@ fn build_nc_streaming_propfind(
                     },
                     batch_resolve_ids(file_id_svc, &file_uuids, &[]),
                     files_dead_props_map(&state.webdav_dead_props, &batch),
-                    super::nc_creation_times(
+                    super::nc_content_facts(
                         &state.repositories.file_metadata_repository,
                         &file_uuids,
                     ),
@@ -1838,7 +2008,7 @@ fn build_nc_streaming_propfind(
                             &username,
                             &favs,
                             dead,
-                            super::nc_creation_time(&file_meta, &file.id),
+                            file_facts.get(&file.id),
                         )
                         .map_err(std::io::Error::other)?;
                     }
@@ -2048,13 +2218,15 @@ pub fn write_folder_response<W: std::io::Write>(
     xml.write_event(Event::Empty(BytesStart::new("oc:share-types")))
         .xml_err()?;
 
+    // In the same block as the rest: the Nextcloud client keeps only the last
+    // 200 `propstat` of a response.
+    WebDavAdapter::write_dead_props(xml, dead_props).xml_err()?;
+
     xml.write_event(Event::End(BytesEnd::new("d:prop")))
         .xml_err()?;
     write_text_element(xml, "d:status", "HTTP/1.1 200 OK")?;
     xml.write_event(Event::End(BytesEnd::new("d:propstat")))
         .xml_err()?;
-
-    WebDavAdapter::write_dead_props_propstat(xml, dead_props).xml_err()?;
 
     xml.write_event(Event::End(BytesEnd::new("d:response")))
         .xml_err()?;
@@ -2065,13 +2237,11 @@ pub fn write_folder_response<W: std::io::Write>(
 /// See `write_folder_response` for why `(file_id, oc_id)` are bundled
 /// into `oc_ids`.
 ///
-/// `creation_time` is the content's own claimed creation date in epoch
-/// seconds, from `super::nc_creation_time` — `None` when the content
-/// claims none, which emits `0`. It is deliberately a caller-supplied
-/// side channel rather than a `FileDto` field: it lives in
-/// `storage.content_metadata`, it is sparse (media only, until the extractor
-/// widens), and the callers already batch three other per-row reads over
-/// the same id set.
+/// `facts` is what is known about the content: its own claimed creation
+/// date (see `super::nc_creation_time`; none emits `0`) and its SHA-1 /
+/// MD5. It is deliberately a caller-supplied side channel rather than a
+/// field of `FileDto`: both live in sparse tables keyed by content, and the
+/// callers already batch three other per-row reads over the same id set.
 #[allow(
     clippy::too_many_arguments,
     reason = "XML emitter fed by four independent per-row side channels \
@@ -2087,7 +2257,7 @@ pub fn write_file_response<W: std::io::Write>(
     owner: &str,
     favorite_ids: &HashSet<String>,
     dead_props: &[(QualifiedName, Option<String>)],
-    creation_time: Option<i64>,
+    facts: Option<&ContentFacts>,
 ) -> Result<(), String> {
     let (file_id, oc_id) = oc_ids;
     xml.write_event(Event::Start(BytesStart::new("d:response")))
@@ -2179,7 +2349,10 @@ pub fn write_file_response<W: std::io::Write>(
         write_text_element(
             xml,
             "nc:creation_time",
-            crate::common::fmt::u64_str(&mut buf, creation_time.unwrap_or(0).max(0) as u64),
+            crate::common::fmt::u64_str(
+                &mut buf,
+                super::nc_creation_time(facts).unwrap_or(0) as u64,
+            ),
         )?;
         // §0: `created_at`, NOT `modified_at`. "Upload time" is when the
         // server received the file — `created_at` is exactly that, and it is
@@ -2199,14 +2372,25 @@ pub fn write_file_response<W: std::io::Write>(
             crate::common::fmt::u64_str(&mut buf, file.created_at.timestamp().max(0) as u64),
         )?;
     }
+    // Only when known, like Nextcloud. A client that misses it asks
+    // (`PATCH` + `X-Recalculate-Hash`); rclone does so after every upload.
+    if let Some(checksums) = checksums::known_checksums(facts) {
+        xml.write_event(Event::Start(BytesStart::new("oc:checksums")))
+            .xml_err()?;
+        write_text_element(xml, "oc:checksum", &checksums)?;
+        xml.write_event(Event::End(BytesEnd::new("oc:checksums")))
+            .xml_err()?;
+    }
+
+    // In the same block as the rest: the Nextcloud client keeps only the last
+    // 200 `propstat` of a response.
+    WebDavAdapter::write_dead_props(xml, dead_props).xml_err()?;
 
     xml.write_event(Event::End(BytesEnd::new("d:prop")))
         .xml_err()?;
     write_text_element(xml, "d:status", "HTTP/1.1 200 OK")?;
     xml.write_event(Event::End(BytesEnd::new("d:propstat")))
         .xml_err()?;
-
-    WebDavAdapter::write_dead_props_propstat(xml, dead_props).xml_err()?;
 
     xml.write_event(Event::End(BytesEnd::new("d:response")))
         .xml_err()?;
@@ -2695,6 +2879,7 @@ mod wire_shape_tests {
     use super::*;
     use crate::application::dtos::file_dto::FileDto;
     use crate::application::dtos::timestamp_helpers::epoch_to_datetime;
+    use crate::infrastructure::repositories::pg::content_checksum_pg_repository::ContentChecksums;
     use quick_xml::Writer;
     use std::collections::HashSet;
     use std::io::Cursor;
@@ -2713,6 +2898,21 @@ mod wire_shape_tests {
     }
 
     fn render_file_response_with(file: FileDto, creation_time: Option<i64>) -> String {
+        render_file_response_full(
+            file,
+            &ContentFacts {
+                created_at: creation_time.map(|t| epoch_to_datetime(t as u64)),
+                ..Default::default()
+            },
+            &[],
+        )
+    }
+
+    fn render_file_response_full(
+        file: FileDto,
+        facts: &ContentFacts,
+        dead_props: &[(QualifiedName, Option<String>)],
+    ) -> String {
         let mut buf = Cursor::new(Vec::<u8>::new());
         let mut xml = Writer::new(&mut buf);
         write_nc_multistatus_open(&mut xml).expect("multistatus open");
@@ -2723,10 +2923,12 @@ mod wire_shape_tests {
             (Some(42), Some("00000042ocxyz")),
             "alice",
             &HashSet::new(),
-            &[],
-            creation_time,
+            dead_props,
+            Some(facts),
         )
         .expect("write_file_response");
+        xml.write_event(Event::End(BytesEnd::new("d:multistatus")))
+            .expect("multistatus close");
         String::from_utf8(buf.into_inner()).expect("utf-8")
     }
 
@@ -2742,6 +2944,93 @@ mod wire_shape_tests {
         dto.content_hash = "abcdef0123456789".to_string();
         dto.etag = "abcdef0123456789-1700086400".to_string();
         dto
+    }
+
+    /// A custom property made a listing useless twice over. Its block was
+    /// written with the `D:` prefix of `/webdav/` into a document that
+    /// declares `d:`, so the whole of it was not XML (litmus `propget`). With
+    /// that fixed, `nextcloudcmd` still failed on the file ("Server reported
+    /// no size, permission, ETag, file id"): it keeps only the last 200
+    /// `propstat` of a response, and the properties had one of their own.
+    /// The Hurl tests match on `local-name()` and noticed neither.
+    #[test]
+    fn custom_properties_are_listed_where_clients_look_for_them() {
+        let dead = [
+            (
+                QualifiedName::new("http://example.org/ns", "color"),
+                Some("red".to_string()),
+            ),
+            (QualifiedName::new("", "no-namespace"), None),
+        ];
+        let file = render_file_response_full(fixture_file(), &ContentFacts::default(), &dead);
+
+        let mut buf = Vec::new();
+        let mut xml = Writer::new(&mut buf);
+        write_nc_multistatus_open(&mut xml).expect("multistatus open");
+        write_folder_response(
+            &mut xml,
+            &FolderDto::empty(),
+            "/remote.php/dav/files/alice/docs/",
+            (Some(43), Some("00000043ocxyz")),
+            "alice",
+            &HashSet::new(),
+            None,
+            &dead,
+        )
+        .expect("write_folder_response");
+        xml.write_event(Event::End(BytesEnd::new("d:multistatus")))
+            .expect("multistatus close");
+        let folder = String::from_utf8(buf).expect("utf-8");
+
+        for xml in [file, folder] {
+            let mut reader = quick_xml::NsReader::from_str(&xml);
+            let mut propstats = 0;
+            let mut custom = false;
+            loop {
+                use quick_xml::name::{Namespace, ResolveResult};
+                // Resolves every prefix, as a client's XML parser does.
+                let (ns, event) = reader.read_resolved_event().expect("well-formed XML");
+                assert!(
+                    !matches!(ns, ResolveResult::Unknown(_)),
+                    "undeclared prefix in {event:?}; XML:\n{xml}"
+                );
+                match event {
+                    Event::Eof => break,
+                    Event::Start(e) | Event::Empty(e) => {
+                        let is = |uri: &str, name: &[u8]| {
+                            ns == ResolveResult::Bound(Namespace(uri.as_bytes()))
+                                && e.local_name().as_ref() == name
+                        };
+                        propstats += usize::from(is("DAV:", b"propstat"));
+                        custom |= is("http://example.org/ns", b"color");
+                    }
+                    _ => {}
+                }
+            }
+            assert_eq!(propstats, 1, "one block for everything; XML:\n{xml}");
+            assert!(custom, "custom property missing; XML:\n{xml}");
+        }
+    }
+
+    /// rclone reads `SHA1:` / `MD5:` out of one `oc:checksum` element and
+    /// treats a missing one as "ask the server". An empty element would be
+    /// neither.
+    #[test]
+    fn checksums_are_listed_only_when_known() {
+        let facts = |sha1: Option<&str>, md5: Option<&str>| ContentFacts {
+            created_at: None,
+            checksums: ContentChecksums {
+                sha1: sha1.map(str::to_string),
+                md5: md5.map(str::to_string),
+            },
+        };
+        let render = |f: ContentFacts| render_file_response_full(fixture_file(), &f, &[]);
+        assert!(
+            render(facts(Some("aa"), Some("bb")))
+                .contains("<oc:checksums><oc:checksum>SHA1:aa MD5:bb</oc:checksum></oc:checksums>")
+        );
+        assert!(render(facts(None, Some("bb"))).contains("<oc:checksum>MD5:bb</oc:checksum>"));
+        assert!(!render(facts(None, None)).contains("oc:checksum"));
     }
 
     #[test]

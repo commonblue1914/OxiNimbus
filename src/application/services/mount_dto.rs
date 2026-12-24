@@ -39,6 +39,30 @@ pub fn audit_mount_write(action: &str, cfg: &MountConfig, caller_id: Uuid, node_
     );
 }
 
+/// Emit the audit line for a write into a mount that was refused although the
+/// caller has the permission it asks for. Denials by the ACL engine have their
+/// own line (`authz.denied`).
+pub fn audit_mount_refusal(
+    action: &str,
+    reason: &str,
+    cfg: &MountConfig,
+    caller_id: Uuid,
+    parent_node_id: &str,
+    name: &str,
+) {
+    tracing::info!(
+        target: "audit",
+        event = "external_mount.write_rejected",
+        reason,
+        action,
+        mount_id = %cfg.mount_id,
+        caller_id = %caller_id,
+        parent_node_id = %parent_node_id,
+        name,
+        "👮🏻‍♂️ write into an external mount refused",
+    );
+}
+
 /// The id-string of a mount entry's parent: the parent's `ext:` id, or the
 /// mount-root folder UUID when the entry is a direct child of the root.
 pub fn mount_parent_id(cfg: &MountConfig, node_id: &str) -> String {

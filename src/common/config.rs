@@ -6409,6 +6409,20 @@ pub fn server_base_path() -> &'static str {
     })
 }
 
+/// `path` as the routes are written: without the base path in front.
+///
+/// `main.rs` nests the whole application under `OXICLOUD_BASE_PATH`. Axum
+/// strips that prefix from `request.uri()` but keeps it in `MatchedPath`
+/// and `OriginalUri`, so whatever compares one of those two with a route
+/// has to go through here.
+pub fn without_base_path<'a>(path: &'a str, base_path: &str) -> &'a str {
+    match path.strip_prefix(base_path) {
+        Some("") => "/",
+        Some(rest) if rest.starts_with('/') => rest,
+        _ => path,
+    }
+}
+
 /// Normalize and validate an `OXICLOUD_BASE_PATH` value.
 ///
 /// An empty value or `/` (common .env shapes for "no prefix") maps to the
@@ -6677,6 +6691,20 @@ mod tests {
     #[should_panic(expected = "no empty, '.' or '..' segments")]
     fn base_path_rejects_empty_segments() {
         parse_base_path("/cloud//oxicloud");
+    }
+
+    #[test]
+    fn without_base_path_gives_back_the_route() {
+        assert_eq!(without_base_path("/api/files", ""), "/api/files");
+        assert_eq!(
+            without_base_path("/cloud/api/files", "/cloud"),
+            "/api/files"
+        );
+        // Stripped once: a route may start like the base path.
+        assert_eq!(without_base_path("/api/api/files", "/api"), "/api/files");
+        assert_eq!(without_base_path("/cloud", "/cloud"), "/");
+        // Not under the base path: left alone.
+        assert_eq!(without_base_path("/clouds/api", "/cloud"), "/clouds/api");
     }
 
     #[test]
