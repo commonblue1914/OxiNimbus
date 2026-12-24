@@ -20,7 +20,8 @@
 		type NotifyOutcome,
 		type ShareRole
 	} from '$lib/api/endpoints/grants';
-	import { displayRole } from '$lib/utils/grantFormat';
+	import { displayRole, offeredRoles, shareRoles } from '$lib/utils/grantFormat';
+	import { secureView } from '$lib/stores/secureView.svelte';
 	import { emitRowFlags } from '$lib/utils/listActions';
 	import { expiryToIso, todayIso } from '$lib/utils/dateInput';
 	import {
@@ -104,22 +105,33 @@
 	});
 	let directoryAvailable = $state(true);
 
-	const ROLES: { v: ShareRole; l: string; icon: string }[] = [
-		{ v: 'owner', l: t('share.role.canManage', 'Can manage'), icon: 'crown' },
-		{ v: 'editor', l: t('share.role.canEdit', 'Can edit'), icon: 'pencil-alt' },
-		{ v: 'viewer', l: t('share.role.canView', 'Can view'), icon: 'eye' }
-	];
-	const ROLE_ORDER: ShareRole[] = ['owner', 'editor', 'viewer'];
+	// One list for this dialog and the "Shared by me" page: `shareRoles()`.
+	const ROLES = shareRoles();
+	const ROLE_ORDER: ShareRole[] = ROLES.map((r) => r.v);
 	/**
-	 * `ROLES` reversed: view → edit → manage.
+	 * `ROLES` reversed: (secure view →) view → edit → manage.
 	 *
 	 * The member list sorts most-privileged first, which is the right order
 	 * for reading who can do what. A picker is the opposite job — the safest
 	 * option should be the one you land on first — so the add form walks up
 	 * instead of down. Derived from `ROLES` rather than written out again, so
-	 * a new role cannot appear in one and not the other.
+	 * a new role cannot appear in one and not the other. The secure option
+	 * is there only where the server would accept it (`offeredRoles`).
 	 */
-	const roleChoices = [...ROLES].reverse();
+	const roleChoices = $derived(
+		offeredRoles([...ROLES].reverse(), {
+			kind: item?.kind ?? '',
+			secureEnabled: secureView.enabled
+		})
+	);
+	/** The roles a member's own picker offers: theirs is always among them. */
+	function memberRoleChoices(m: Member) {
+		return offeredRoles(ROLES, {
+			kind: item?.kind ?? '',
+			secureEnabled: secureView.enabled,
+			current: m.role
+		});
+	}
 	function roleLabel(r: ShareRole): string {
 		return ROLES.find((x) => x.v === r)?.l ?? r;
 	}
@@ -193,6 +205,12 @@
 	let query = $state('');
 	let results = $state<Recipient[]>([]);
 	let newRole = $state<ShareRole>('viewer');
+	// Re-pointing the dialog (to a drive, say) or the switch going off can
+	// take away the role that was picked; fall back to the plain viewer
+	// rather than submit a choice that is no longer on screen.
+	$effect(() => {
+		if (!roleChoices.some((r) => r.v === newRole)) newRole = 'viewer';
+	});
 	let newExpiry = $state<string | null>(null);
 	/**
 	 * Recipients chosen from the search results, not yet granted.
@@ -869,6 +887,9 @@
 		if (open && item) {
 			void loadGrants();
 			void loadShares();
+			// Whether to offer "Secure view": asked on every open, since an
+			// administrator can turn it on or off under an open tab.
+			void secureView.refresh();
 			// Idempotent and usually already resolved (the sidebar picker
 			// loads it at boot). Needed because the link form reads the
 			// owning drive's effective policies out of it.
@@ -1096,6 +1117,7 @@
 									role="radio"
 									aria-checked={newRole === r.v}
 									data-testid={`share-dialog-role-${r.v}-btn`}
+									title={r.hint}
 									onclick={() => (newRole = r.v)}
 								>
 									<Icon name={r.icon} />
@@ -1263,7 +1285,8 @@
 											value={m.role}
 											onchange={(e) => changeRole(m, e.currentTarget.value as ShareRole)}
 										>
-											{#each ROLES as r (r.v)}<option value={r.v}>{r.l}</option>{/each}
+											{#each memberRoleChoices(m) as r (r.v)}<option value={r.v}>{r.l}</option
+												>{/each}
 										</select>
 										<button
 											class="btn-action"

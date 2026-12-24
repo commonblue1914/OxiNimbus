@@ -441,6 +441,13 @@
 		 */
 		allowThumbnailGenerate?: boolean;
 		/**
+		 * Per-row veto on the thumbnail, for rows whose bytes the caller may
+		 * not read. "Shared with me" passes it for view-only (secure view)
+		 * shares: the thumbnail door refuses them, and the regeneration
+		 * fallback would then try to fetch the original. Unset = every row.
+		 */
+		thumbnailAllowed?: (item: FileItem | FolderItem) => boolean;
+		/**
 		 * Enable per-row drag/drop hooks. Used by the files browser so
 		 * a folder row is a drop target and any row is draggable to
 		 * another folder or the breadcrumb. Pages that don't wire these
@@ -537,6 +544,7 @@
 		onsystemdrop,
 		enableThumbnails = true,
 		allowThumbnailGenerate = true,
+		thumbnailAllowed,
 		isDraggable,
 		isDropTarget,
 		dropTargetId = null,
@@ -1311,7 +1319,7 @@
 				     generation for image / PDF / video so the next viewer
 				     hits the server-side thumbnail. -->
 				<Icon name={iconName} />
-				{#if enableThumbnails && kind === 'file' && mimeVal && canThumbnailClientSide( { id: item.id, name: item.name, mime_type: mimeVal } )}
+				{#if enableThumbnails && kind === 'file' && mimeVal && (thumbnailAllowed?.(item) ?? true) && canThumbnailClientSide( { id: item.id, name: item.name, mime_type: mimeVal } )}
 					<img
 						class="file-thumb"
 						src={fileThumbnailUrl(item.id, thumbSizeForView(filesStore.viewMode))}
@@ -2119,6 +2127,13 @@
 		pointer-events: none;
 		border: 1px solid var(--color-warning-border);
 		border-radius: var(--radius-md);
+	}
+
+	/* A page's `rowBadge` may have nothing to say about a row (a view-only
+	   chip on "Shared with me" shows on some rows only); without this the
+	   bordered wrapper is left behind as a dot. */
+	.file-icon__badge:empty {
+		display: none;
 	}
 
 	/* ── Context menu ── */

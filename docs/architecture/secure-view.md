@@ -173,6 +173,32 @@ deletes nothing: existing grants stay, are listed as before, and work
 again when it is turned back on. An administrator who wants them gone
 revokes them.
 
+`GET /api/secure-view/status` answers `{ "enabled": bool }` to any
+signed-in member or external user (not to a link visitor): a client needs
+it to decide whether to offer the role when sharing. It carries the switch
+alone; who changed it and when stay with the administrators.
+
+## Web app
+
+- **Sharing.** The share dialog and the "Shared by me" role menu offer
+  "Secure view" on a file or folder while the switch is on, from one role
+  list (`shareRoles()` in `frontend/src/lib/utils/grantFormat.ts`). A
+  person who already holds the role is shown with it, switch or no
+  switch, so their row never reads as "Can view" (which downloads).
+- **Viewing.** `/secure-view/file/{id}` shows the pages as pictures from
+  the page door, one `<img>` per page, loaded as they scroll into view;
+  `/secure-view/folder/{id}` lists a shared folder, each file opening in
+  the viewer (files that cannot be drawn are listed but not linked).
+  Nothing on these pages reaches the bytes. Right-click, dragging and
+  printing the pages are discouraged, which slows down casual copying
+  only; the watermark is what makes a leaked page traceable.
+- **Arriving.** "Shared with me" marks view-only items ("View only"),
+  opens them in the viewer, offers no Download or ZIP and asks for no
+  thumbnail. An item is view-only when its `permissions` hold `view` but
+  not `read`. The bell sends a `share_granted` with role `secure_viewer`
+  to the viewer too.
+- **Administering.** Admin › Drive Policies carries the switch card.
+
 ## Data protection (DLP)
 
 The data-protection policy applies to `View` as it does to `Read`: a file
@@ -236,10 +262,10 @@ library to ship for every platform.
   needs the server to check WOPI proof keys first, which it does not do
   today: without them, a WOPI token held in the viewer's browser could
   fetch the original. Follow-up.
-- **No web interface yet.** The API is complete; the web app's share
-  dialog shows the role as "Viewer" (the weakest option it has) until it
-  learns the new one, and opening such a file there offers a download
-  that is refused.
+- **The web app only discourages copying.** Blocking right-click, drag
+  and print stops nothing a screenshot cannot do; see the camera above.
+- **New text is in English only.** The web app's new strings are in
+  `en.json`; other languages show them in English until translated.
 - **Not searchable for the viewer.** Search matches on the text inside
   files, which is the content, so it stays a `Read` door.
 - **hayro is young.** Some PDFs draw imperfectly or not at all
@@ -265,3 +291,14 @@ library to ship for every platform.
   again stops drawing and granting and keeps the grants.
 - Multi-tenant gate: `tests/multitenant/99_secure_view.hurl`, one
   organization's switch does not turn on the other's.
+- The members' status endpoint: in `secure_view.hurl` (off, on, off; no
+  who or when in the answer).
+- Web app (Vitest): the role list and when "Secure view" is offered
+  (`grantFormat.test.ts`, `ShareDialog.test.ts`, `shared/page.test.ts`);
+  view-only detection and error wording (`utils/secureView.test.ts`);
+  the status store, including a failed lookup reading as off; the viewer
+  pages (`routes/secure-view/**/page.test.ts`: only page-door pictures,
+  retry, files that cannot be drawn, 403 versus 404); "Shared with me"
+  (opens in the viewer, no Download, no thumbnail, the badge); the bell's
+  links (`notificationLinks.test.ts`); the admin card (save, and a
+  refusal shown in the card).

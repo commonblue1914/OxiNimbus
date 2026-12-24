@@ -27,9 +27,12 @@ vi.mock('$lib/api/endpoints/shares', () => ({
 	updateShare: vi.fn()
 }));
 vi.mock('$lib/api/endpoints/files', () => ({ fileInlineUrl: () => '/in' }));
+// Whether the role menus offer "Secure view". Off unless a test says so.
+vi.mock('$lib/api/endpoints/secureView', () => ({ fetchSecureViewStatus: vi.fn() }));
 
 import { fetchMyShares, updateGrantRole, revokeGrant } from '$lib/api/endpoints/grants';
 import { ensureResolvers } from '$lib/api/endpoints/recipients';
+import { fetchSecureViewStatus } from '$lib/api/endpoints/secureView';
 import SharedPage from './+page.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -69,6 +72,7 @@ function grantItem() {
 beforeEach(() => {
 	vi.clearAllMocks();
 	m(ensureResolvers).mockResolvedValue(undefined);
+	m(fetchSecureViewStatus).mockResolvedValue(false);
 });
 
 it('renders a swimlane for each shared resource', async () => {
@@ -92,6 +96,46 @@ it('changes a grant role from the kebab menu', async () => {
 			null
 		)
 	);
+});
+
+// "Secure view" in the role menu, where the server would accept it.
+it('offers "Secure view" in the role menu while it is on', async () => {
+	m(fetchSecureViewStatus).mockResolvedValue(true);
+	m(fetchMyShares).mockResolvedValue({ items: [grantItem()], next_cursor: null });
+	m(updateGrantRole).mockResolvedValue(undefined);
+	render(SharedPage);
+	await waitFor(() => expect(fetchSecureViewStatus).toHaveBeenCalled());
+	await fireEvent.click(await screen.findByTestId('shared-kebab-g1'));
+	await fireEvent.click(await screen.findByTestId('shared-role-secure_viewer-g1'));
+	await waitFor(() =>
+		expect(updateGrantRole).toHaveBeenCalledWith(
+			{ type: 'user', id: 'u1' },
+			{ type: 'folder', id: 'r1' },
+			'secure_viewer',
+			null
+		)
+	);
+});
+
+it('does not offer it while it is off', async () => {
+	m(fetchMyShares).mockResolvedValue({ items: [grantItem()], next_cursor: null });
+	render(SharedPage);
+	await fireEvent.click(await screen.findByTestId('shared-kebab-g1'));
+	await screen.findByTestId('shared-role-viewer-g1');
+	expect(screen.queryByTestId('shared-role-secure_viewer-g1')).toBeNull();
+});
+
+// Pin: this page kept its own copy of the role list, without the secure
+// viewer, and labelled such a grant "Can view" — a role that downloads.
+// It must say "Secure view", switch or no switch.
+it('labels an existing secure viewer as one', async () => {
+	const it0 = grantItem();
+	(it0.grants[0] as { role: string }).role = 'secure_viewer';
+	m(fetchMyShares).mockResolvedValue({ items: [it0], next_cursor: null });
+	render(SharedPage);
+	await fireEvent.click(await screen.findByTestId('shared-kebab-g1'));
+	expect(await screen.findByTestId('shared-role-secure_viewer-g1')).toBeTruthy();
+	expect(screen.getAllByText('Secure view').length).toBeGreaterThan(0);
 });
 
 it('revokes access from the kebab menu', async () => {

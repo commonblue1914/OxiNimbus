@@ -12,6 +12,7 @@ import { setLogoutInProgress } from '$lib/api/client';
 import { hasSessionHint } from '$lib/api/csrf';
 import { seedNonceFromCookie } from '$lib/auth/dpop-proof';
 import { drives } from '$lib/stores/drives.svelte';
+import { secureView } from '$lib/stores/secureView.svelte';
 import type { PublicUser, SelfUser } from '$lib/api/types';
 import { ensureActiveUser } from '$lib/utils/localStoragePrefs';
 
@@ -224,6 +225,7 @@ class SessionStore {
 		// The drives cache is per-user; keeping it would make the next login
 		// in this tab resolve its home from the previous user's drives.
 		drives.reset();
+		secureView.reset();
 		// Mark the store as `loaded` so any subsequent `session.load()` —
 		// notably the login page's existing-session probe and the root
 		// layout's post-nav mount — short-circuits to `null` instead of

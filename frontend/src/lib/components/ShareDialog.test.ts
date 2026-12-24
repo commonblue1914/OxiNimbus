@@ -42,11 +42,15 @@ const { drivesStore } = vi.hoisted(() => ({
 	drivesStore: { drives: [] as { id: string; policies: Record<string, unknown> }[], load: vi.fn() }
 }));
 vi.mock('$lib/stores/drives.svelte', () => ({ drives: drivesStore }));
+// Whether the organization has secure view on: the dialog asks on open and
+// offers "Secure view" by it. Off unless a test says otherwise.
+vi.mock('$lib/api/endpoints/secureView', () => ({ fetchSecureViewStatus: vi.fn() }));
 
 import { createShare, listSharesForItem } from '$lib/api/endpoints/shares';
 import { createGrant, fetchGrantsForResource } from '$lib/api/endpoints/grants';
 import { getFolderAncestorsWithGrants } from '$lib/api/endpoints/folders';
 import { searchRecipients } from '$lib/api/endpoints/recipients';
+import { fetchSecureViewStatus } from '$lib/api/endpoints/secureView';
 import ShareDialog from './ShareDialog.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -121,6 +125,7 @@ const chainWithDriveInherited = {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	m(fetchSecureViewStatus).mockResolvedValue(false);
 	m(fetchGrantsForResource).mockResolvedValue([]);
 	m(listSharesForItem).mockResolvedValue([]);
 	// Default: nothing inherited. Tests that care override it.
@@ -724,4 +729,70 @@ it('grants a calendar with the chosen role', async () => {
 			null
 		)
 	);
+});
+
+// ── Secure view (view-only, watermarked) ───────────────────────────────
+//
+// The role is offered only where the server would accept it: a file or a
+// folder, while the organization has secure view on. Elsewhere the server
+// answers 409 (switch off) or 400 (drive, calendar), so offering it would be
+// a choice that can only fail.
+
+it('offers "Secure view" on a file while the organization has it on', async () => {
+	m(fetchSecureViewStatus).mockResolvedValue(true);
+	m(createGrant).mockResolvedValue({ notification: { outcomes: [] } });
+	render(ShareDialog, { props: { open: true, item } });
+	await screen.findByTestId('share-dialog-search-input');
+	await waitFor(() => expect(fetchSecureViewStatus).toHaveBeenCalled());
+	await pickRecipient();
+
+	await fireEvent.click(await screen.findByTestId('share-dialog-role-secure_viewer-btn'));
+	await fireEvent.click(screen.getByTestId('share-dialog-add-btn'));
+
+	await waitFor(() =>
+		expect(createGrant).toHaveBeenCalledWith(
+			{ type: 'user', id: 'u1' },
+			{ type: 'file', id: 'f1' },
+			'secure_viewer',
+			null
+		)
+	);
+});
+
+it('does not offer it while the organization has it off', async () => {
+	render(ShareDialog, { props: { open: true, item } });
+	await screen.findByTestId('share-dialog-search-input');
+	await pickRecipient();
+
+	await screen.findByTestId('share-dialog-role-viewer-btn');
+	expect(screen.queryByTestId('share-dialog-role-secure_viewer-btn')).toBeNull();
+});
+
+it('does not offer it on a calendar even while it is on', async () => {
+	m(fetchSecureViewStatus).mockResolvedValue(true);
+	render(ShareDialog, { props: { open: true, item: calendarItem, allowLinks: false } });
+	await screen.findByTestId('share-dialog-search-input');
+	await waitFor(() => expect(fetchSecureViewStatus).toHaveBeenCalled());
+	await pickRecipient('g1', 'Vedouci', 'group');
+
+	await screen.findByTestId('share-dialog-role-viewer-btn');
+	expect(screen.queryByTestId('share-dialog-role-secure_viewer-btn')).toBeNull();
+});
+
+// Pin: a member who already holds the role must be shown as holding it,
+// even with the switch off. Before, the row collapsed it to "Can view" —
+// a role that downloads — and saving any change from that row would have
+// widened them for real.
+it('shows an existing secure viewer as one, with the switch off', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([
+		{ id: 'g1', subject: { type: 'group', id: 'team-a' }, role: 'secure_viewer' }
+	]);
+	render(ShareDialog, { props: { open: true, item } });
+
+	const select = (await screen.findByTestId(
+		'share-dialog-member-role-group-team-a'
+	)) as HTMLSelectElement;
+	expect(select.value).toBe('secure_viewer');
+	expect([...select.options].map((o) => o.value)).toContain('secure_viewer');
+	expect(screen.getAllByText('Secure view').length).toBeGreaterThan(0);
 });

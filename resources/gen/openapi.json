@@ -19061,6 +19061,41 @@
         }
       }
     },
+    "/api/secure-view/status": {
+      "get": {
+        "tags": [
+          "secure-view"
+        ],
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "Whether the caller's organization has secure view on, so a client knows whether to offer the role when sharing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecureViewStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
+          ]
+        }
+      }
+    },
     "/api/setup": {
       "post": {
         "tags": [
@@ -29636,6 +29671,18 @@
             ],
             "format": "uuid",
             "description": "The administrator who last changed it; `null` if never set."
+          }
+        }
+      },
+      "SecureViewStatusDto": {
+        "type": "object",
+        "description": "`GET /api/secure-view/status`: whether the caller's organization has\nsecure view on, for any member deciding whether to offer the role.\nOnly the switch; who changed it stays with the administrators.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
           }
         }
       },

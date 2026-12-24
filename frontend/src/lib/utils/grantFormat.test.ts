@@ -3,7 +3,7 @@
  * when the helper was extracted to `$lib/utils/grantFormat.ts`.
  */
 import { describe, it, expect } from 'vitest';
-import { displayRole } from './grantFormat';
+import { displayRole, offeredRoles, shareRoles } from './grantFormat';
 
 describe('displayRole', () => {
 	it('passes through canonical roles', () => {
@@ -17,10 +17,46 @@ describe('displayRole', () => {
 		expect(displayRole('mystery')).toBe('viewer');
 		expect(displayRole(undefined)).toBe('viewer');
 	});
-	// Pin: the view-only role (M3 phase F) has no option in the picker yet. A
-	// fallback that rounded unknown roles up would show it as an Editor; it
-	// must land on the weakest option the picker has.
-	it('shows a secure viewer as the weakest option the picker has', () => {
-		expect(displayRole('secure_viewer')).toBe('viewer');
+	// Pin: the view-only role (M3 phase F) now has its own option. Collapsing
+	// it to Viewer would label a person who cannot download as one who can,
+	// and a role change saved from that row would widen them for real.
+	it('keeps a secure viewer as itself', () => {
+		expect(displayRole('secure_viewer')).toBe('secure_viewer');
+	});
+	// Pin: an unknown role must still land on the weakest DOWNLOADING option,
+	// never round up to Editor.
+	it('never rounds an unknown role up', () => {
+		expect(displayRole('future_role')).toBe('viewer');
+	});
+});
+
+describe('shareRoles', () => {
+	it('lists every role most privileged first, each once', () => {
+		expect(shareRoles().map((r) => r.v)).toEqual(['owner', 'editor', 'viewer', 'secure_viewer']);
+	});
+});
+
+describe('offeredRoles', () => {
+	const all = shareRoles();
+	const values = (o: Parameters<typeof offeredRoles>[1]) => offeredRoles(all, o).map((r) => r.v);
+
+	it('offers the secure option on files and folders while it is on', () => {
+		expect(values({ kind: 'file', secureEnabled: true })).toContain('secure_viewer');
+		expect(values({ kind: 'folder', secureEnabled: true })).toContain('secure_viewer');
+	});
+	// Pin: the server refuses the role while the switch is off (409) and on
+	// drives and calendars (400); the picker must not offer a choice that
+	// can only fail.
+	it('hides it while off, and on drives and calendars', () => {
+		expect(values({ kind: 'file', secureEnabled: false })).not.toContain('secure_viewer');
+		expect(values({ kind: 'drive', secureEnabled: true })).not.toContain('secure_viewer');
+		expect(values({ kind: 'calendar', secureEnabled: true })).not.toContain('secure_viewer');
+	});
+	// Pin: a member who already holds the role keeps it visible even when it
+	// could not be granted today, so their row never misstates it.
+	it('keeps it for a member who already holds it', () => {
+		expect(values({ kind: 'file', secureEnabled: false, current: 'secure_viewer' })).toContain(
+			'secure_viewer'
+		);
 	});
 });

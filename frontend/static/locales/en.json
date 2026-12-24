@@ -433,7 +433,12 @@
     "role": {
       "canEdit": "Can edit",
       "canManage": "Can manage",
-      "canView": "Can view"
+      "canView": "Can view",
+      "canManageHint": "Can edit, share and manage access",
+      "canEditHint": "Can open, download and change",
+      "canViewHint": "Can open and download",
+      "secureView": "Secure view",
+      "secureViewHint": "Sees watermarked pages only: no download, no sync, no editing"
     },
     "searchPlaceholder": "Search people…",
     "shareOf": "Share of:",
@@ -1763,6 +1768,12 @@
       "refresh": "Refresh",
       "refreshed": "Theme files reloaded. Reload the page to apply CSS changes.",
       "recovery": "The operator has forced the built-in theme for recovery. The saved selection is preserved."
+    },
+    "secure_view": {
+      "title": "View-only sharing (secure view)",
+      "hint": "Lets people share a PDF or a picture so the recipient only sees watermarked pages with their own name, email and the time: no download, no sync, no editing. Turning it off stops new view-only shares and hides the pages; existing shares are kept and work again when it is turned back on.",
+      "enable": "Allow view-only sharing",
+      "updated": "Last changed {{date}}"
     }
   },
   "profile": {
@@ -2121,7 +2132,8 @@
     "dismiss": "Dismiss",
     "saving": "Saving…",
     "filter": "Filter",
-    "deleting": "Deleting…"
+    "deleting": "Deleting…",
+    "back": "Back"
   },
   "device": {
     "approve": "Approve",
@@ -2388,5 +2400,24 @@
     "min_ago": "{{n}} min ago",
     "hour_ago": "{{n}} h ago",
     "day_ago": "{{n}} d ago"
+  },
+  "secure_view": {
+    "title": "Secure view",
+    "off_title": "Secure view is turned off",
+    "off_hint": "Your organization has turned off view-only sharing. Ask an administrator, or the person who shared this with you.",
+    "not_found_title": "Not available",
+    "not_found_hint": "This item doesn't exist, or it isn't shared with you any more.",
+    "load_failed": "Couldn't load this item",
+    "banner_title": "View only",
+    "banner_body": "Each page shows your name, email and the time. Downloading, syncing and editing are turned off.",
+    "folder_banner_body": "Files here open as pictures with your name, email and the time on each page. Downloading, syncing and editing are turned off.",
+    "cannot_show_title": "This file can't be shown here",
+    "cannot_show_hint": "Secure view shows PDFs and pictures. Ask the person who shared it for one of those.",
+    "cannot_draw_title": "This file can't be drawn",
+    "print_note": "Printing is turned off for view-only files.",
+    "page_failed": "This page couldn't be drawn.",
+    "page_alt": "Page {{n}} of {{total}}",
+    "empty": "This folder is empty",
+    "not_viewable": "Can't be shown"
   }
 }
