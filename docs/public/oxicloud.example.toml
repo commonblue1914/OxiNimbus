@@ -22,6 +22,13 @@ static_path = "/opt/oxicloud/static"
 # Tokio pool sizes. Unset = sized from the CPU budget (cgroup quota included).
 # worker_threads = 4
 # max_blocking_threads = 64
+# Show the country beside session addresses (off unless set). You supply the
+# file: `oxicloud geoip update` fetches DB-IP Lite, or point at a MaxMind
+# GeoLite2 you already refresh. A path with no file yet only warns; the
+# server picks the file up once it appears.
+# geoip_database_path = "/var/lib/oxicloud/dbip-country-lite.mmdb"
+# Days before the admin panel advises an update (default 35, 0 silences it).
+# geoip_stale_after_days = 35
 
 # Behind a reverse proxy: the CIDRs whose X-Forwarded-For you trust.
 # List only your proxies, never 0.0.0.0/0.

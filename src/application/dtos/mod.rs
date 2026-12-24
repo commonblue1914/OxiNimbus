@@ -18,6 +18,7 @@ pub mod folder_listing_dto;
 pub mod geo_dto;
 pub mod grant_dto;
 pub mod i18n_dto;
+pub mod ip_geoloc_dto;
 pub mod link_policy_dto;
 pub mod network_rules_dto;
 pub mod ocr_setting_dto;

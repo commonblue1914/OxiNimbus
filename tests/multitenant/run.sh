@@ -211,6 +211,19 @@ grep -q 'user.handover_rejected' "$WORK/server.log"
 grep -q 'user.files_handed_over' "$WORK/server.log"
 echo "   ok: quota and departure rows are Q's; refusals audited"
 
+echo "── 45 last connection and SSO invitations stay inside the tenant (upstream sync)"
+hurl --test "${VARS[@]}" 45_last_seen_and_sso.hurl
+# B's invitation was B's row, and is gone again.
+db_sql -c "SELECT count(*) FROM auth.users WHERE username = 'invited'" | grep -qx 0
+# The last-connection rollup runs in platform scope, over every tenant's
+# sessions, so it must reach B's owner's row, which row-level security
+# keeps in B. It flushes every 30 s.
+B_SEEN="SELECT count(*) FROM auth.users WHERE tenant_id = '$TENANT_B'
+         AND username = 'owner' AND last_seen_at IS NOT NULL"
+for _ in $(seq 1 80); do [ "$(db_sql -c "$B_SEEN")" = 1 ] && break; sleep 0.5; done
+db_sql -c "$B_SEEN" | grep -qx 1
+echo "   ok: the invitation stayed in B; B's owner has a last connection, written in B"
+
 echo "── 50 public links and upload-only drops (M2 phase C)"
 hurl --test "${VARS[@]}" 50_links_and_drops.hurl
 TENANT_L=$(db_sql -c "SELECT id FROM auth.tenants WHERE slug = 'tenant-l'")
@@ -481,6 +494,12 @@ hurl --test "${VARS[@]}" 91_ocr_found.hurl
 echo "   ok: A finds text in its pictures; B finds none of it"
 
 echo "── 92 Tika down: the scan is queued again, never recorded as text-less"
+# A's OCR backfill runs on every 20th tick (6 s here). When steps 90 and
+# 91 finish inside those 6 s, it ran after the upload below and queued the
+# late picture a second time, so the count of one queue row read 2
+# (seen 2026-12-24). Wait for it to have run first.
+wait_for 30 "SELECT backfill_queued_at IS NOT NULL FROM storage.tenant_ocr_settings
+             WHERE tenant_id = '$TENANT_A'" t
 kill $TIKA_PID; wait $TIKA_PID 2>/dev/null || true
 hurl --test "${VARS[@]}" 92_ocr_outage.hurl
 wait_for 30 "SELECT count(*) FROM storage.search_index_dirty d JOIN storage.files f ON f.id = d.file_id
