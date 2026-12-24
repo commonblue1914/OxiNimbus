@@ -116,6 +116,7 @@ Paths are relative to `frontend/src/lib/`. Components with inline
 | `components/DrivePoliciesModal.svelte` | Policy editor for one drive. |
 | `components/PolicyList.svelte` | The list-of-toggles both policy surfaces are built from. |
 | `components/admin/JobParamsDialog.svelte` | Trigger dialog built entirely from `JobSummary.parameters`, so it carries no per-job knowledge. |
+| `components/admin/SecureViewSettingsCard.svelte` | The organization's secure view switch (view-only sharing), saved on toggle, refusals shown in the card. Sits on the Drive Policies tab. |
 
 ## Navigation helpers
 
@@ -131,11 +132,13 @@ Paths are relative to `frontend/src/lib/`. Components with inline
   `useJobTopic` (message-bus subscriptions), `useReconnect`, `lazyComponent`.
 - **`stores/`** — global reactive state: `session`, `ui`, `theme`,
   `preferences`, `dialogs`, `drives`, `files`, `player`, `serverConfig`,
-  `serverStatus`, `adminAdvisories`.
+  `serverStatus`, `adminAdvisories`, `secureView` (is view-only sharing on,
+  for the surfaces that offer the role).
 - **`utils/`** — DOM and data helpers, including `dragAutoScroll` (edge
   auto-scroll, shared by the files browser's drag-and-drop and
   `GestureList`'s pointer drag), `menuKeyboard`, `dragModifiers`, `errors`,
-  `appPath`.
+  `appPath`, `grantFormat` (`shareRoles()`: the one role list for every
+  sharing surface), `secureView` (which shares are view-only).
 - **`icons/Icon.svelte`** — the only way to render an icon; names come from
   the generated Font Awesome registry.
 

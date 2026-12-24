@@ -7,8 +7,9 @@
 # organization until its administrator turns it on.
 #
 # Pins, in order:
-#   1. Off by default; admin-only; closed body. While off, the role
-#      cannot be granted (409) and pages are not drawn.
+#   1. Off by default; admin-only; closed body; any member can read
+#      whether it is on. While off, the role cannot be granted (409) and
+#      pages are not drawn.
 #   2. On: the role is granted on a folder to a member and on a file to
 #      an external guest by email; never on a drive.
 #   3. The member: folder listing, the PDF's two pages as watermarked
@@ -144,6 +145,15 @@ GET {{base_url}}/api/admin/tenant/secure-view
 Authorization: Bearer {{owen_token}}
 HTTP 403
 
+# Any member may ask whether it is on (the web app's share dialog offers
+# the role by it), and gets the switch alone: no who, no when.
+GET {{base_url}}/api/secure-view/status
+Authorization: Bearer {{owen_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.enabled" == false
+jsonpath "$.updated_by" not exists
+
 PUT {{base_url}}/api/admin/tenant/secure-view
 Authorization: Bearer {{owen_token}}
 Content-Type: application/json
@@ -181,6 +191,12 @@ HTTP 200
 [Asserts]
 jsonpath "$.enabled" == true
 jsonpath "$.updated_at" exists
+
+GET {{base_url}}/api/secure-view/status
+Authorization: Bearer {{sam_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.enabled" == true
 
 POST {{base_url}}/api/grants
 Authorization: Bearer {{owen_token}}
@@ -506,6 +522,12 @@ PUT {{base_url}}/api/admin/tenant/secure-view
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 { "enabled": false }
+HTTP 200
+[Asserts]
+jsonpath "$.enabled" == false
+
+GET {{base_url}}/api/secure-view/status
+Authorization: Bearer {{owen_token}}
 HTTP 200
 [Asserts]
 jsonpath "$.enabled" == false

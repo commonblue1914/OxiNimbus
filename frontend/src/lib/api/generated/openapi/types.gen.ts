@@ -6425,6 +6425,15 @@ export type SecureViewSettingsDto = {
     updated_by?: string | null;
 };
 
+/**
+ * `GET /api/secure-view/status`: whether the caller's organization has
+ * secure view on, for any member deciding whether to offer the role.
+ * Only the switch; who changed it stays with the administrators.
+ */
+export type SecureViewStatusDto = {
+    enabled: boolean;
+};
+
 export type SelectThemeDto = {
     theme_id: string;
 };
@@ -17799,6 +17808,29 @@ export type ListFolderResponses = {
 };
 
 export type ListFolderResponse = ListFolderResponses[keyof ListFolderResponses];
+
+export type GetStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/secure-view/status';
+};
+
+export type GetStatusErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+};
+
+export type GetStatusResponses = {
+    /**
+     * Whether the caller's organization has secure view on, so a client knows whether to offer the role when sharing
+     */
+    200: SecureViewStatusDto;
+};
+
+export type GetStatusResponse = GetStatusResponses[keyof GetStatusResponses];
 
 export type SetupAdminData = {
     body: SetupAdminDto;

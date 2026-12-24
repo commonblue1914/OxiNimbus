@@ -23,6 +23,14 @@ pub struct SecureViewSettingsDto {
     pub updated_at: Option<DateTime<Utc>>,
 }
 
+/// `GET /api/secure-view/status`: whether the caller's organization has
+/// secure view on, for any member deciding whether to offer the role.
+/// Only the switch; who changed it stays with the administrators.
+#[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
+pub struct SecureViewStatusDto {
+    pub enabled: bool,
+}
+
 /// Body of `PUT /api/admin/tenant/secure-view`.
 #[derive(Debug, Clone, Deserialize, ToSchema, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]

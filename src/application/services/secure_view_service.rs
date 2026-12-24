@@ -107,6 +107,13 @@ impl SecureViewService {
         Ok(on)
     }
 
+    /// Whether the caller's organization has secure view on. For any
+    /// signed-in member: it decides whether a client offers the role, and
+    /// says nothing an administrator alone should know.
+    pub async fn status(&self) -> Result<bool, DomainError> {
+        self.enabled().await
+    }
+
     async fn settings_dto(&self) -> Result<SecureViewSettingsDto, DomainError> {
         Ok(match self.settings.get().await? {
             Some(s) => SecureViewSettingsDto {
@@ -552,12 +559,14 @@ mod tests {
             MockPageRendererPort::new(),
         );
         assert!(in_tenant(on.role_enabled()).await.unwrap());
+        assert!(in_tenant(on.status()).await.unwrap());
         let off = service(
             None,
             MockSecureViewSourcePort::new(),
             MockPageRendererPort::new(),
         );
         assert!(!in_tenant(off.role_enabled()).await.unwrap());
+        assert!(!in_tenant(off.status()).await.unwrap());
     }
 
     #[test]

@@ -15,7 +15,8 @@
 		type OutgoingResourceGrant,
 		type ShareRole
 	} from '$lib/api/endpoints/grants';
-	import { displayRole } from '$lib/utils/grantFormat';
+	import { displayRole, offeredRoles, shareRoles } from '$lib/utils/grantFormat';
+	import { secureView } from '$lib/stores/secureView.svelte';
 	import { expiryToIso } from '$lib/utils/dateInput';
 	import { copyShareLink, deleteShare, getShareById, updateShare } from '$lib/api/endpoints/shares';
 	import { ensureResolvers, resolveLabel } from '$lib/api/endpoints/recipients';
@@ -41,13 +42,21 @@
 		{ key: 'sharedWith', label: t('groupby.sharedWith', 'Shared with'), orderBy: 'subject' }
 	];
 
-	const ROLES: { v: ShareRole; l: string; icon: string }[] = [
-		{ v: 'owner', l: t('share.role.canManage', 'Can manage'), icon: 'crown' },
-		{ v: 'editor', l: t('share.role.canEdit', 'Can edit'), icon: 'pencil-alt' },
-		{ v: 'viewer', l: t('share.role.canView', 'Can view'), icon: 'eye' }
-	];
+	// The share dialog's list, not a copy of it (`shareRoles()`).
+	const ROLES = shareRoles();
 	function roleMeta(r: string) {
-		return ROLES.find((x) => x.v === displayRole(r)) ?? ROLES[2];
+		const shown = displayRole(r);
+		// `displayRole` only returns listed roles; [2] is the plain viewer.
+		return ROLES.find((x) => x.v === shown) ?? ROLES[2];
+	}
+	/** One grant's role menu: "Secure view" where the server would accept
+	 *  it, and always for a grant that already holds it. */
+	function roleChoicesFor(grant: OutgoingResourceGrant, item: OutgoingGrantItem) {
+		return offeredRoles(ROLES, {
+			kind: item.resource_type,
+			secureEnabled: secureView.enabled,
+			current: displayRole(grant.role)
+		});
 	}
 
 	let raw = $state<OutgoingGrantItem[]>([]);
@@ -505,7 +514,11 @@
 		!loading && !error && raw.length > 0 && filteredRaw.length === 0
 	);
 
-	onMount(() => load(true));
+	onMount(() => {
+		void load(true);
+		// Whether the role menus offer "Secure view".
+		void secureView.refresh();
+	});
 </script>
 
 <svelte:head><title>{t('nav.shared', 'Shared')} · OxiNimbus</title></svelte:head>
@@ -775,7 +788,7 @@
 														: t('myshares.notifyByEmail', 'Notify by email')}
 											</button>
 											<div class="ms-menu__sep"></div>
-											{#each ROLES as r (r.v)}
+											{#each roleChoicesFor(grant, item) as r (r.v)}
 												<button
 													class="ms-menu__item"
 													class:ms-menu__item--current={grant.role === r.v}

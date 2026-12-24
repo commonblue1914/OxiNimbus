@@ -1,6 +1,7 @@
 //! Secure view (M3 phase F): what a secure viewer reaches, and the
 //! organization's switch.
 //!
+//! * `GET /api/secure-view/status`                   is it on (any member)
 //! * `GET /api/secure-view/files/{id}`               name, kind, page count
 //! * `GET /api/secure-view/files/{id}/pages/{page}`  one page, watermarked PNG
 //! * `GET /api/secure-view/folders/{id}`             a folder's entries
@@ -20,7 +21,8 @@ use axum::http::{HeaderValue, header};
 use axum::response::{IntoResponse, Response};
 
 use crate::application::dtos::secure_view_dto::{
-    SecureViewFileDto, SecureViewFolderDto, SecureViewSettingsDto, SetSecureViewSettingsDto,
+    SecureViewFileDto, SecureViewFolderDto, SecureViewSettingsDto, SecureViewStatusDto,
+    SetSecureViewSettingsDto,
 };
 use crate::application::services::auth_application_service::AuthApplicationService;
 use crate::application::services::secure_view_service::Viewer;
@@ -32,6 +34,7 @@ use crate::interfaces::middleware::auth::AuthUser;
 /// Nested at `/api/secure-view` (files area; read only, so `files:ro`).
 pub fn routes() -> GatedRouter<Arc<AppState>> {
     GatedRouter::new()
+        .route("/status", get(get_status))
         .route("/files/{id}", get(describe_file))
         .route("/files/{id}/pages/{page}", get(render_page))
         .route("/folders/{id}", get(list_folder))
@@ -58,6 +61,23 @@ fn auth_service(state: &AppState) -> Result<&AuthApplicationService, AppError> {
         .as_ref()
         .map(|a| a.auth_application_service.as_ref())
         .ok_or_else(|| AppError::internal_error("Auth service not configured"))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/secure-view/status",
+    responses(
+        (status = 200, body = SecureViewStatusDto, description = "Whether the caller's organization has secure view on, so a client knows whether to offer the role when sharing"),
+        (status = 401, description = "Authentication required"),
+    ),
+    tag = "secure-view",
+)]
+pub async fn get_status(
+    State(state): State<Arc<AppState>>,
+    _auth_user: AuthUser,
+) -> Result<Json<SecureViewStatusDto>, AppError> {
+    let enabled = state.applications.secure_view_service.status().await?;
+    Ok(Json(SecureViewStatusDto { enabled }))
 }
 
 #[utoipa::path(

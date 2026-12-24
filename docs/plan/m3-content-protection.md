@@ -1,8 +1,8 @@
 # Multi-tenant fork — M3 plan (content protection and OCR)
 
-Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A to E merged
-(E as PR 17, f843500); phase F built on `main` f843500 (branch
-`claude/project-thread-3kyeia`), not yet merged.
+Status: planned 2026-12-17 on fork `main` 1ea5fa8. Phases A to F merged
+(F's server side as PR 18, e220633); F's web screens built on `main`
+e220633 (branch `claude/project-thread-3kyeia`), not yet merged.
 Inputs: [`multi-tenant-m2.md`](multi-tenant-m2.md),
 [`../architecture/multi-tenancy.md`](../architecture/multi-tenancy.md),
 project handoff § M3.
@@ -519,9 +519,20 @@ Decisions:
   their permissions, and a secure viewer's came back as "viewer" (the
   role that downloads). Fixed, with a unit pin and an API pin.
 
-Not built: a web interface for the role and the viewer; office files
-through Collabora (needs WOPI proof keys); drawing text files. Known
-limits are in the design doc.
+Web screens (after the server side merged): "Secure view" in the share
+dialog and the "Shared by me" menu while the switch is on; viewer pages
+for a file and a folder; "Shared with me" marks view-only items, opens
+them in the viewer and offers no download; the bell links there; the
+switch card in Admin › Drive Policies. One server addition: `GET
+/api/secure-view/status` for members, so the share dialog knows whether
+to offer the role. Checks: frontend `npm run check`, Vitest 1,251;
+`clippy --all-features -D warnings` clean; `secure_view.hurl` 77
+requests; a browser walk-through as owner, recipient (desktop and phone)
+and administrator.
+
+Not built: office files through Collabora (needs WOPI proof keys);
+drawing text files; translations of the new web strings. Known limits are
+in the design doc.
 
 ## Open choices (asked when the phase starts)
 

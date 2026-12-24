@@ -31,6 +31,8 @@
 	import type { IncomingGrantOrderBy } from '$lib/api/generated/openapi/types.gen';
 	import { t } from '$lib/i18n/index.svelte';
 	import { session } from '$lib/stores/session.svelte';
+	import { isViewOnly } from '$lib/utils/secureView';
+	import Icon from '$lib/icons/Icon.svelte';
 
 	// External users landing here are the natural audience for the
 	// "upgrade to a full account" prompt — they don't own a drive of
@@ -70,6 +72,16 @@
 	// so the sharer shows up in the vignette (rather than the resource's
 	// intrinsic `created_by`, which is a stranger for grantees).
 	const items = $derived(fileFolderGrants.map((it) => it.resource as FileItem | FolderItem));
+
+	// Secure-view shares (`view` without `read`): they open in the secure
+	// viewer, offer no download and show no thumbnail — every one of those
+	// doors would refuse the caller, so the page never offers them.
+	const viewOnlyIds = $derived(
+		new Set(fileFolderGrants.filter((it) => isViewOnly(it.permissions)).map((it) => it.resource.id))
+	);
+	function viewOnly(item: FileItem | FolderItem): boolean {
+		return viewOnlyIds.has(item.id);
+	}
 	// Persistent reactive map, primed per page in `load()` (benches/ROUND16.md §F2)
 	// instead of rebuilding a fresh Map that re-hashes the whole accumulated list
 	// on every infinite-scroll page. Drives are skipped (they never reach the
@@ -146,8 +158,9 @@
 
 	let viewerOpen = $state(false);
 	let viewerFile = $state<FileItem | null>(null);
-	/** What the viewer's previous / next step through, in list order. */
-	const viewerFiles = $derived(items.filter(isFile));
+	/** What the viewer's previous / next step through, in list order —
+	 *  without view-only shares, which the inline viewer cannot open. */
+	const viewerFiles = $derived(items.filter(isFile).filter((f) => !viewOnly(f)));
 
 	// The file preview is loaded the first time a file is opened, keeping its
 	// module out of this route's initial chunk.
@@ -179,6 +192,13 @@
 			}
 			if (viewerOpen && viewerFile?.id === fileId) return;
 			const match = currentItems.find((it) => isFile(it) && it.id === fileId);
+			if (match && viewOnly(match)) {
+				// A view-only share's preview is the secure viewer, not the
+				// inline one (which reads the bytes). Replace, so Back
+				// returns to wherever the link was followed from.
+				void goto(resolve(`/secure-view/file/${match.id}`), { replaceState: true });
+				return;
+			}
 			if (match && isFile(match)) {
 				viewerFile = match;
 				viewerOpen = true;
@@ -214,6 +234,14 @@
 	});
 
 	function open(item: FileItem | FolderItem) {
+		if (viewOnly(item)) {
+			goto(
+				isFile(item)
+					? resolve(`/secure-view/file/${item.id}`)
+					: resolve(`/secure-view/folder/${item.id}`)
+			);
+			return;
+		}
 		if (!isFile(item)) {
 			goto(resolve(`/files/${item.id}`));
 			return;
@@ -286,14 +314,14 @@
 			key: 'download',
 			label: t('common.download', 'Download'),
 			icon: 'download',
-			visible: (item) => isFile(item),
+			visible: (item) => isFile(item) && !viewOnly(item),
 			run: downloadItem
 		},
 		{
 			key: 'download_zip',
 			label: t('files.download_zip', 'Download as ZIP'),
 			icon: 'download',
-			visible: (item) => !isFile(item),
+			visible: (item) => !isFile(item) && !viewOnly(item),
 			run: downloadItem
 		}
 	];
@@ -331,6 +359,7 @@
 	{contextMap}
 	resolveOwnerName={(id) => sharers.name(id)}
 	{contextActions}
+	thumbnailAllowed={(item) => !viewOnly(item)}
 	menuPrepare={prepareParentAccess}
 	{loading}
 	{error}
@@ -369,6 +398,24 @@
 			<AvatarOverlayChip userId={ctx.ownerId} size={24} />
 		{/if}
 	{/snippet}
+	{#snippet rowBadge(item)}
+		<!-- Says "view only" before the person opens it, so a missing
+		     Download entry is not a surprise. The label folds away in list
+		     view, where the badge sits on a small icon. -->
+		{#if viewOnly(item)}
+			<span
+				class="view-only-chip"
+				title={t(
+					'share.role.secureViewHint',
+					'Sees watermarked pages only: no download, no sync, no editing'
+				)}
+				data-testid={`shared-with-me-view-only-${item.id}`}
+			>
+				<Icon name="shield-alt" />
+				<span class="view-only-chip__label">{t('secure_view.banner_title', 'View only')}</span>
+			</span>
+		{/if}
+	{/snippet}
 	{#snippet bucketLabel(_key, label)}
 		<!--
 			"Shared by" swimlane header — prefix the label with the sharer's
@@ -390,6 +437,34 @@
 {/if}
 
 <style>
+	.view-only-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: var(--space-1);
+		padding: var(--space-1) var(--space-2);
+		border-radius: var(--radius-full);
+		background: var(--color-bg-surface);
+		color: var(--color-accent);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-medium, 500);
+		white-space: nowrap;
+		box-shadow: var(--shadow-sm);
+	}
+
+	/* The badge slot's frame is the trash page's warning outline; this
+	   chip is not a warning, so it carries its own edge instead. */
+	:global(.file-icon__badge:has(.view-only-chip)) {
+		border: none;
+	}
+
+	:global(.files-list-view .file-item) .view-only-chip {
+		padding: 2px;
+	}
+
+	:global(.files-list-view .file-item) .view-only-chip__label {
+		display: none;
+	}
+
 	.upgrade-banner {
 		display: flex;
 		align-items: center;
