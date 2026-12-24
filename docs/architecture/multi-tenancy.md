@@ -446,6 +446,30 @@ until they turn it on, in both modes.
 
 Details: [Secure View](/architecture/secure-view). Gate step 99 covers it.
 
+## Last connection, SSO invitations, countries (upstream sync, 2026-12)
+
+What came in with OxiCloud main d6c1f821, and how it sits with tenants:
+
+- **Last connection** (`auth.users.last_seen_at`, `last_seen_ip`) is a
+  column of the user, so row-level security keeps it in the user's
+  tenant. It is written by the session last-seen flush (platform scope,
+  pure SQL over existing rows) and by an app-password sign-in, in the
+  request's tenant. A tenant's administrators see it for their own users
+  only.
+- **SSO invitations** (`sso_pending`, `POST /api/admin/users`) can be
+  created by any tenant's administrators, and the row is the tenant's.
+  Single sign-on is served on the default tenant's hostnames only (`/api/auth/oidc`
+  is not on the allowlist), so an invitation in another tenant cannot be
+  claimed: the account signs in only once its administrator sets a
+  password. The same holds for the OIDC admin-group role sync.
+- **Countries beside addresses** come from one database file for the
+  whole server (`OXICLOUD_GEOIP_DATABASE_PATH`, the operator's), which
+  holds no tenant data. Its optional `geoip_update` job runs once per
+  active tenant like every job; the first run fetches the month's file
+  and the rest find it current and skip.
+
+Gate step 45 covers the first two.
+
 ## Tenant administration
 
 `/api/platform/tenants` (default tenant, Owner role, admin scope):
@@ -486,6 +510,7 @@ at `/api/admin/tenant/link-policy` and their data-protection policy at
 | Runtime role + one-connection pool: missing/stale context sees nothing, foreign writes refused, cross-tenant FK rejected; every app table is tenant-scoped or on the platform list; every FK between tenant tables carries `tenant_id` | `tests/multi_tenant_db_isolation.rs` (`--features integration_tests`) |
 | File versions across tenants: every version door 404s across tenants, mixed file/version ids refused, deleting one tenant's version leaves the other's identical bytes | `tests/multitenant/12_versions.hurl` + DB checks in `run.sh` |
 | Tenant quota and owner departure: a fresh tenant's quota refuses a write and prunes history instead of refusing a save, lifting it lifts the refusal, other tenants unaffected, no platform API on a tenant hostname; a successor from another tenant refused, another tenant's admin cannot act on the user, custody records and handed-over drives stay in the tenant, refusals audited | `tests/multitenant/40_tenant_quota_and_departure.hurl` + DB and log checks in `run.sh` |
+| Last connection and SSO invitations: B's invitation not in A's list and unknown on A's hostname, no single sign-on on B's hostname, the last-connection rollup reaches B's rows | `tests/multitenant/45_last_seen_and_sso.hurl` + DB checks in `run.sh` |
 | Tenant quota counters: triggers keep them in step, pruning takes the oldest versions and never a file, recompute repairs drift, another tenant's writes leave them alone | `tenant_quota_pg_repository.rs` (`--features integration_tests`) |
 | Public links and drops: one tenant's token, visitor session and unlock cookie refused on the other's hostname exactly like an unknown token; links off by default and closed again when the admin switches them off; a drop's file, blob and provenance rows land in its own tenant; audit reasons present, no full token in the log | `tests/multitenant/50_links_and_drops.hurl` + DB, blob and log checks in `run.sh`; `multi_tenant_db_isolation.rs` step 10 |
 | WebDAV and the Nextcloud API on two tenants with the same user name, paths and upload ids: app passwords, pairings, locks, chunk sessions, versions, trash ids, drive markers and tus uploads of one tenant unknown on the other; destinations on another host refused; tenant quota reported and enforced; a deactivated user's client shut out; chunks staged per tenant; no part of an unmatched password in the log | `tests/multitenant/70_webdav_and_nextcloud.hurl` + DB, disk and log checks in `run.sh`; `multi_tenant_db_isolation.rs` step 11 |

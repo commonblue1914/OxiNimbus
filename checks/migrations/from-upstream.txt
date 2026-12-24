@@ -1,0 +1,21 @@
+# Migrations taken from upstream OxiCloud whose timestamps fall BEFORE
+# OxiNimbus migrations that were already on main when they came in.
+#
+# `just check-migrations` refuses a new migration that is not newer than
+# main's latest. These are the exception, on purpose: they keep upstream's
+# exact file name, because sqlx keys an applied migration by its version.
+# An OxiCloud install moving to OxiNimbus has already applied them under
+# these versions; under a new name sqlx would find the applied version
+# missing from the binary and refuse to start, and would also try to run
+# the renamed copy a second time.
+#
+# Applying them out of order is safe: sqlx runs every migration it has not
+# applied yet, whatever its version, and each entry below must be checked
+# to be independent of the OxiNimbus migrations it lands between before it
+# is listed. One file name per line; `#` starts a comment.
+
+# 2026-12-24 sync with upstream main d6c1f821. Both only add nullable or
+# defaulted columns to auth.users, which the tenant migration
+# (20261206000000) neither reads nor constrains.
+20261205120000_users_last_seen.sql
+20261209120000_admin_sso_preprovision.sql
