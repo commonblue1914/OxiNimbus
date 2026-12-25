@@ -23,6 +23,7 @@ pub mod ip_geoloc_dto;
 pub mod link_policy_dto;
 pub mod network_rules_dto;
 pub mod ocr_setting_dto;
+pub mod org_unit_dto;
 pub mod owner_departure_dto;
 pub mod pagination;
 pub mod people_dto;

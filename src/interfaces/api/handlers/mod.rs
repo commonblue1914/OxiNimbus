@@ -33,6 +33,7 @@ pub mod network_rules_handler;
 pub mod notifications_handler;
 pub mod ocr_setting_handler;
 pub mod opaque_auth_handler;
+pub mod org_unit_handler;
 pub mod owner_departure_handler;
 pub mod people_handler;
 pub mod photos_handler;

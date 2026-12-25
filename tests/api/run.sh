@@ -744,6 +744,9 @@ HURL_FILES=( \
   # Own owner, editor, commenter, viewer, secure viewer and stranger,
   # deleted at the end.
   "$API_DIR/comments.hurl" \
+  # M4. Organizational units and delegated administration. Own users,
+  # units and groups, deleted at the end; changes no tenant setting.
+  "$API_DIR/org_units.hurl" \
   "$API_DIR/nc_second_user_setup.hurl" \
   "$API_DIR/nc_admin_views_other_user.hurl" \
   "$API_DIR/admin_user_ops.hurl" \

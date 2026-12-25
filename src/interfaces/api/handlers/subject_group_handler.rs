@@ -1,11 +1,14 @@
 //! REST handler for ReBAC subject groups (`/api/groups/...`).
 //!
-//! All mutating endpoints require admin role (see
-//! `crate::interfaces::middleware::admin::require_admin`). The read-only
-//! `/api/groups/search` endpoint requires only authentication so the share
-//! dialog can offer groups as recipients.
+//! Group management is open to tenant administrators and to unit
+//! administrators (M4 delegated administration): the routes declare the
+//! gate (internal user) and scope (`admin` area), and `OrgUnitService`
+//! decides per group what the caller may do — a unit administrator
+//! manages only the groups attached to units within their reach. The
+//! read-only `/api/groups/search` endpoint requires only authentication
+//! so the share dialog can offer groups as recipients.
 
-use crate::application::ports::scope_ports::{Condition, Scope};
+use crate::application::ports::scope_ports::{Condition, MinRole, Scope};
 use std::sync::Arc;
 
 use axum::{
@@ -17,12 +20,15 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::application::dtos::org_unit_dto::SetGroupOrgUnitDto;
+use crate::application::services::org_unit_service::{ManagedGroup, OrgUnitService};
 use crate::common::di::AppState;
 use crate::domain::entities::subject_group::{GroupMember, SubjectGroup};
 use crate::domain::entities::user::UserRole;
-use crate::interfaces::api::policy_router::{GatedRouter, delete, get, patch, post};
+use crate::interfaces::api::policy_router::{GatedRouter, delete, get, patch, post, put};
 use crate::interfaces::errors::AppError;
-use crate::interfaces::middleware::admin::{require_admin, require_authenticated};
+use crate::interfaces::middleware::admin::require_authenticated;
+use crate::interfaces::middleware::auth::AuthUser;
 
 // ── DTOs ─────────────────────────────────────────────────────────────────────
 
@@ -31,6 +37,11 @@ pub struct CreateGroupRequest {
     /// RFC 5321 local-part shape (starts alnum, then alnum/dot/dash/underscore; 1–64 chars).
     pub name: String,
     pub description: Option<String>,
+    /// The organizational unit the group belongs to. Required for a unit
+    /// administrator (one of their units); omit for a tenant-wide group
+    /// (tenant administrators only).
+    #[serde(default)]
+    pub org_unit_id: Option<Uuid>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -48,6 +59,9 @@ pub struct ListGroupsQuery {
     pub offset: u32,
     /// Optional case-insensitive substring filter on group name.
     pub q: Option<String>,
+    /// Only the groups attached to this organizational unit. It must be
+    /// within the caller's reach (404 otherwise).
+    pub org_unit_id: Option<Uuid>,
 }
 
 fn default_limit() -> u32 {
@@ -85,16 +99,20 @@ pub struct GroupDto {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// True when the caller may rename, delete, or change the membership
-    /// of this group. v1 computes this as `caller.role == "admin"`. v2
-    /// will compute it from per-group `Manage` grants on
-    /// `Resource::SubjectGroup(id)` once that resource type lands in
-    /// `access_grants`. Frontend reads this unconditionally so the v2
-    /// migration is backend-only.
+    /// of this group: a tenant administrator, or an administrator of the
+    /// group's unit or one above it (`OrgUnitService`). The share-picker
+    /// search reports it for tenant administrators only. Frontend reads
+    /// this unconditionally, so how it is computed can change without a
+    /// frontend change.
     pub can_manage: bool,
     /// Direct-member count (users + nested groups, one level only). The
     /// management UI shows this as a chip on each list row; for transitive
     /// expansion size, see the `/effective-members` endpoint.
     pub member_count: i64,
+    /// The organizational unit the group belongs to; `null` for a
+    /// tenant-wide group. Always `null` in share-picker search results,
+    /// which do not look it up.
+    pub org_unit_id: Option<Uuid>,
 }
 
 impl GroupDto {
@@ -113,6 +131,16 @@ impl GroupDto {
             updated_at: g.updated_at,
             can_manage,
             member_count,
+            org_unit_id: None,
+        }
+    }
+}
+
+impl From<ManagedGroup> for GroupDto {
+    fn from(m: ManagedGroup) -> Self {
+        Self {
+            org_unit_id: m.org_unit_id,
+            ..GroupDto::from_group(m.group, m.can_manage, m.member_count)
         }
     }
 }
@@ -141,27 +169,27 @@ impl From<GroupMember> for GroupMemberDto {
 
 // ── Routes ───────────────────────────────────────────────────────────────────
 
+/// Group administration: an internal user with the `admin` area. Not the
+/// admin ROLE — a unit administrator is a plain user; `OrgUnitService`
+/// decides per group (the grant). The `admin` area keeps app passwords
+/// out, as before.
+const GROUP_ADMIN: [Condition; 2] = [
+    Condition::role(MinRole::Internal),
+    Condition::scope_by_verb(Scope::Admin),
+];
+
 /// Routes mounted under `/api/groups`.
 /// Returns the `GatedRouter` — not a bare `Router`, because
 /// `GatedRouter::nest` accepts only the former. A subtree that declares
 /// nothing has to say so at its nest, so a router that SHOULD declare
 /// cannot quietly fail to.
 ///
-/// Nothing is declared here yet: the mutating routes are gated inside the
-/// handlers (`require_admin(&state, &headers)`), which is the pattern the
-/// policy engine is meant to replace. Folding them is its own change —
-/// `/groups/search` is authenticated-only while the rest are admin-only,
-/// so this is a per-VERB declaration, not a subtree one.
+/// Declared per VERB: `/groups/search` is recipient lookup for any
+/// internal user, the rest is administration.
 pub fn subject_group_routes() -> GatedRouter<Arc<AppState>> {
     GatedRouter::new()
-        .route(
-            "/",
-            post(create_group).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
-        .route(
-            "/",
-            get(list_groups).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
+        .route("/", post(create_group).policy(GROUP_ADMIN))
+        .route("/", get(list_groups).policy(GROUP_ADMIN))
         .route(
             "/search",
             // Recipient lookup for the share picker, NOT administration —
@@ -169,37 +197,23 @@ pub fn subject_group_routes() -> GatedRouter<Arc<AppState>> {
             // declares. The split is by operation, not by collection.
             get(search_groups).policy([Condition::scope_by_verb(Scope::Sharing)]),
         )
-        .route(
-            "/{id}",
-            get(get_group).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
-        .route(
-            "/{id}",
-            patch(update_group).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
-        .route(
-            "/{id}",
-            delete(delete_group).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
-        .route(
-            "/{id}/members",
-            get(list_members).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
-        .route(
-            "/{id}/members",
-            post(add_member).policy([Condition::scope_by_verb(Scope::Admin)]),
-        )
+        .route("/{id}", get(get_group).policy(GROUP_ADMIN))
+        .route("/{id}", patch(update_group).policy(GROUP_ADMIN))
+        .route("/{id}", delete(delete_group).policy(GROUP_ADMIN))
+        .route("/{id}/org-unit", put(set_group_unit).policy(GROUP_ADMIN))
+        .route("/{id}/members", get(list_members).policy(GROUP_ADMIN))
+        .route("/{id}/members", post(add_member).policy(GROUP_ADMIN))
         .route(
             "/{id}/members/user/{uid}",
-            delete(remove_user_member).policy([Condition::scope_by_verb(Scope::Admin)]),
+            delete(remove_user_member).policy(GROUP_ADMIN),
         )
         .route(
             "/{id}/members/group/{gid}",
-            delete(remove_group_member).policy([Condition::scope_by_verb(Scope::Admin)]),
+            delete(remove_group_member).policy(GROUP_ADMIN),
         )
         .route(
             "/{id}/effective-members",
-            get(list_effective_members).policy([Condition::scope_by_verb(Scope::Admin)]),
+            get(list_effective_members).policy(GROUP_ADMIN),
         )
 }
 
@@ -213,9 +227,18 @@ fn service(
         .ok_or_else(|| AppError::internal_error("Subject-group service not configured"))
 }
 
+/// Group administration goes through `OrgUnitService`, which knows who
+/// administers what.
+fn admin(state: &AppState) -> Result<&OrgUnitService, AppError> {
+    state
+        .org_unit_service
+        .as_deref()
+        .ok_or_else(|| AppError::internal_error("Organization service not configured"))
+}
+
 // ── Handlers ─────────────────────────────────────────────────────────────────
 
-/// Create a new ReBAC subject group. Admin-only. The name must match the
+/// Create a new ReBAC subject group. Tenant or unit administrators (unit administrators: their units' groups only). The name must match the
 /// RFC 5321 local-part shape and be globally unique (case-insensitive).
 #[utoipa::path(
     post,
@@ -225,7 +248,7 @@ fn service(
         (status = 201, description = "Group created", body = GroupDto),
         (status = 400, description = "Invalid name (RFC 5321 violation)", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "Group with this name already exists", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -233,24 +256,16 @@ fn service(
 )]
 pub async fn create_group(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Json(req): Json<CreateGroupRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (caller_id, _) = require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    let group = svc
-        .create(&req.name, req.description, caller_id)
-        .await
-        .map_err(AppError::from)?;
-    // Reached require_admin → caller is admin → can_manage is always true here.
-    // New groups start with zero direct members.
-    Ok((
-        StatusCode::CREATED,
-        Json(GroupDto::from_group(group, true, 0)),
-    ))
+    let group = admin(&state)?
+        .create_group(auth_user.id, &req.name, req.description, req.org_unit_id)
+        .await?;
+    Ok((StatusCode::CREATED, Json(GroupDto::from(group))))
 }
 
-/// List subject groups (paginated). Admin-only.
+/// List subject groups (paginated). Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     get,
     path = "/api/groups",
@@ -258,28 +273,30 @@ pub async fn create_group(
     responses(
         (status = 200, description = "Paginated list of groups", body = GroupListDto),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "`org_unit_id` names no unit within the caller's reach", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
     operation_id = "subject_group_list"
 )]
 pub async fn list_groups(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Query(q): Query<ListGroupsQuery>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    let (items, total) = svc
-        .list_with_counts(q.limit, q.offset, q.q.as_deref())
-        .await
-        .map_err(AppError::from)?;
-    // Admin-gated handler → every row is manageable by the caller.
+    // A unit administrator sees only their units' groups; every row
+    // listed is one the caller may manage.
+    let (items, total) = admin(&state)?
+        .list_groups(
+            auth_user.id,
+            q.limit,
+            q.offset,
+            q.q.as_deref(),
+            q.org_unit_id,
+        )
+        .await?;
     Ok(Json(GroupListDto {
-        items: items
-            .into_iter()
-            .map(|(g, member_count)| GroupDto::from_group(g, true, member_count))
-            .collect(),
+        items: items.into_iter().map(GroupDto::from).collect(),
         total,
     }))
 }
@@ -341,7 +358,7 @@ pub async fn search_groups(
     ))
 }
 
-/// Fetch a single group's details. Admin-only.
+/// Fetch a single group's details. Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     get,
     path = "/api/groups/{id}",
@@ -349,7 +366,7 @@ pub async fn search_groups(
     responses(
         (status = 200, description = "Group details", body = GroupDto),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -357,17 +374,14 @@ pub async fn search_groups(
 )]
 pub async fn get_group(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    let group = svc.get_by_id(id).await.map_err(AppError::from)?;
-    let member_count = svc.count_members(id).await.map_err(AppError::from)?;
-    Ok(Json(GroupDto::from_group(group, true, member_count)))
+    let group = admin(&state)?.get_group(auth_user.id, id).await?;
+    Ok(Json(GroupDto::from(group)))
 }
 
-/// Update a group's metadata. Admin-only. v1 only persists name renames.
+/// Update a group's metadata. Tenant or unit administrators (unit administrators: their units' groups only). v1 only persists name renames.
 #[utoipa::path(
     patch,
     path = "/api/groups/{id}",
@@ -377,7 +391,7 @@ pub async fn get_group(
         (status = 200, description = "Updated group", body = GroupDto),
         (status = 400, description = "Invalid name", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required, or group is virtual", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing, or group is virtual", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "Name already taken", body = crate::interfaces::errors::ApiErrorBody),
     ),
@@ -386,28 +400,20 @@ pub async fn get_group(
 )]
 pub async fn update_group(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path(id): Path<Uuid>,
     Json(req): Json<UpdateGroupRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (caller_id, _) = require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-
     // v1 only supports renaming; description-only updates are silently
     // accepted as a no-op so the API surface is forward-compatible.
-    let group = match req.name {
-        Some(new_name) => svc
-            .rename(id, &new_name, caller_id)
-            .await
-            .map_err(AppError::from)?,
-        None => svc.get_by_id(id).await.map_err(AppError::from)?,
-    };
-    let member_count = svc.count_members(id).await.map_err(AppError::from)?;
-    Ok(Json(GroupDto::from_group(group, true, member_count)))
+    let group = admin(&state)?
+        .rename_group(auth_user.id, id, req.name.as_deref())
+        .await?;
+    Ok(Json(GroupDto::from(group)))
 }
 
 /// Delete a group. Cascades to `subject_group_members` (FK) and to
-/// `access_grants` rows referencing this group as a subject. Admin-only.
+/// `access_grants` rows referencing this group as a subject. Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     delete,
     path = "/api/groups/{id}",
@@ -415,7 +421,7 @@ pub async fn update_group(
     responses(
         (status = 204, description = "Group deleted"),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required, or group is virtual", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing, or group is virtual", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -423,16 +429,44 @@ pub async fn update_group(
 )]
 pub async fn delete_group(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (caller_id, _) = require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    svc.delete(id, caller_id).await.map_err(AppError::from)?;
+    admin(&state)?.delete_group(auth_user.id, id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// List the *direct* members of a group (one level only). Admin-only.
+/// Attach a group to an organizational unit, or make it tenant-wide
+/// (`null`, tenant administrators only). A unit administrator moves only
+/// groups they manage, and only into units they manage.
+#[utoipa::path(
+    put,
+    path = "/api/groups/{id}/org-unit",
+    params(("id" = Uuid, Path, description = "Group ID")),
+    request_body = SetGroupOrgUnitDto,
+    responses(
+        (status = 200, description = "The group, in its new unit", body = GroupDto),
+        (status = 400, description = "A built-in group", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing, or a unit administrator asked for tenant-wide", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "No such group or unit within the caller's reach", body = crate::interfaces::errors::ApiErrorBody),
+    ),
+    tag = "groups",
+    operation_id = "subject_group_set_org_unit"
+)]
+pub async fn set_group_unit(
+    State(state): State<Arc<AppState>>,
+    auth_user: AuthUser,
+    Path(id): Path<Uuid>,
+    Json(req): Json<SetGroupOrgUnitDto>,
+) -> Result<impl IntoResponse, AppError> {
+    let group = admin(&state)?
+        .set_group_unit(auth_user.id, id, req.org_unit_id)
+        .await?;
+    Ok(Json(GroupDto::from(group)))
+}
+
+/// List the *direct* members of a group (one level only). Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     get,
     path = "/api/groups/{id}/members",
@@ -440,7 +474,7 @@ pub async fn delete_group(
     responses(
         (status = 200, description = "Direct members", body = [GroupMemberDto]),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -448,12 +482,10 @@ pub async fn delete_group(
 )]
 pub async fn list_members(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    let members = svc.list_direct_members(id).await.map_err(AppError::from)?;
+    let members = admin(&state)?.list_group_members(auth_user.id, id).await?;
     Ok(Json(
         members
             .into_iter()
@@ -464,7 +496,7 @@ pub async fn list_members(
 
 /// Add a member to a group. Exactly one of `user_id` / `group_id` must be
 /// provided. Adding a group-member runs a write-time cycle check and a
-/// nesting-depth check (max 8). Admin-only.
+/// nesting-depth check (max 8). Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     post,
     path = "/api/groups/{id}/members",
@@ -474,7 +506,7 @@ pub async fn list_members(
         (status = 201, body = Object, description = "Member added"),
         (status = 400, description = "Invalid request, cycle would be created, or depth limit exceeded", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "Member already in group", body = crate::interfaces::errors::ApiErrorBody),
     ),
@@ -483,13 +515,10 @@ pub async fn list_members(
 )]
 pub async fn add_member(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path(group_id): Path<Uuid>,
     Json(req): Json<AddSubjectGroupMemberRequest>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (caller_id, _) = require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-
     let member = match (req.user_id, req.group_id) {
         (Some(uid), None) => GroupMember::User(uid),
         (None, Some(gid)) => GroupMember::Group(gid),
@@ -509,13 +538,13 @@ pub async fn add_member(
         }
     };
 
-    svc.add_member(group_id, member, caller_id)
-        .await
-        .map_err(AppError::from)?;
+    admin(&state)?
+        .add_group_member(auth_user.id, group_id, member)
+        .await?;
     Ok(StatusCode::CREATED)
 }
 
-/// Remove a user-member from a group. Admin-only.
+/// Remove a user-member from a group. Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     delete,
     path = "/api/groups/{id}/members/user/{uid}",
@@ -526,7 +555,7 @@ pub async fn add_member(
     responses(
         (status = 204, description = "Member removed"),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group or member not found", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -534,18 +563,16 @@ pub async fn add_member(
 )]
 pub async fn remove_user_member(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path((group_id, uid)): Path<(Uuid, Uuid)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (caller_id, _) = require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    svc.remove_member(group_id, GroupMember::User(uid), caller_id)
-        .await
-        .map_err(AppError::from)?;
+    admin(&state)?
+        .remove_group_member(auth_user.id, group_id, GroupMember::User(uid))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// Remove a nested group-member from a group. Admin-only.
+/// Remove a nested group-member from a group. Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     delete,
     path = "/api/groups/{id}/members/group/{gid}",
@@ -556,7 +583,7 @@ pub async fn remove_user_member(
     responses(
         (status = 204, description = "Member removed"),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group or member not found", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -564,19 +591,17 @@ pub async fn remove_user_member(
 )]
 pub async fn remove_group_member(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path((group_id, gid)): Path<(Uuid, Uuid)>,
 ) -> Result<impl IntoResponse, AppError> {
-    let (caller_id, _) = require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    svc.remove_member(group_id, GroupMember::Group(gid), caller_id)
-        .await
-        .map_err(AppError::from)?;
+    admin(&state)?
+        .remove_group_member(auth_user.id, group_id, GroupMember::Group(gid))
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// List every user transitively reached through this group (members of
-/// members of members, etc.). Used by admin / audit tooling. Admin-only.
+/// members of members, etc.). Used by admin / audit tooling. Tenant or unit administrators (unit administrators: their units' groups only).
 #[utoipa::path(
     get,
     path = "/api/groups/{id}/effective-members",
@@ -584,7 +609,7 @@ pub async fn remove_group_member(
     responses(
         (status = 200, description = "Flat list of transitively-reached user IDs", body = [Uuid]),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers nothing", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
@@ -592,14 +617,11 @@ pub async fn remove_group_member(
 )]
 pub async fn list_effective_members(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
+    auth_user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<impl IntoResponse, AppError> {
-    require_admin(&state, &headers).await?;
-    let svc = service(&state)?;
-    let users = svc
-        .list_transitive_users(id)
-        .await
-        .map_err(AppError::from)?;
+    let users = admin(&state)?
+        .list_group_effective_members(auth_user.id, id)
+        .await?;
     Ok(Json(users))
 }

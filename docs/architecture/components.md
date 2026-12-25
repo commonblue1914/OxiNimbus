@@ -125,6 +125,22 @@ Paths are relative to `frontend/src/lib/`. Components with inline
 | `components/admin/SecureViewSettingsCard.svelte` | The organization's secure view switch (view-only sharing), saved on toggle, refusals shown in the card. Sits on the Drive Policies tab. |
 | `components/admin/CommentSettingsCard.svelte` | The organization's comments switch, same shape as the secure view card beside it (saved on toggle, refusals in the card). On by default; off hides discussions without deleting them. |
 
+## Organization (delegated administration)
+
+Used by `/organization`, the page for organization administrators and unit
+administrators alike. What a caller may do comes from the server on every
+row (`can_manage`, `managed_from_above`); these components draw it and never
+work it out. Rules: `delegated-administration.md`.
+
+| Component | What it is |
+| --- | --- |
+| `components/organization/OrgPeoplePanel.svelte` | The people of one unit (or of no unit): search, include the units below, add a person, and per row move, set storage, sign out, turn off or on. Turning off asks who looks after the files. |
+| `components/organization/OrgGroupsPanel.svelte` | The groups that belong to one unit: create, rename, move, delete. Members are edited on `/groups`, which it links to. |
+| `components/organization/OrgAdminsPanel.svelte` | Who administers one unit. Appointing and removing are offered only for a unit the caller manages from above. |
+| `components/organization/OrgLimitsPanel.svelte` | A unit's default storage and its limit, each shown with the value in force after inheritance. Edits go through `QuotaEditor`. |
+| `components/organization/OrgPersonPicker.svelte` | Search-and-pick one person among those the caller can see. Used for a new administrator and for the person who takes over files. |
+| `components/organization/orgFormat.ts` | `personLabel`, `storageLabel`, `usagePercent`, `unitOptions` (the indented unit list every unit `<select>` uses, here and on `/groups`). |
+
 ## Navigation helpers
 
 | Component | What it is |
@@ -140,7 +156,8 @@ Paths are relative to `frontend/src/lib/`. Components with inline
 - **`stores/`** — global reactive state: `session`, `ui`, `theme`,
   `preferences`, `dialogs`, `drives`, `files`, `player`, `serverConfig`,
   `serverStatus`, `adminAdvisories`, `secureView` (is view-only sharing on,
-  for the surfaces that offer the role).
+  for the surfaces that offer the role), `orgAccess` (does this person
+  administer a unit, for the user menu's organization and groups links).
 - **`utils/`** — DOM and data helpers, including `dragAutoScroll` (edge
   auto-scroll, shared by the files browser's drag-and-drop and
   `GestureList`'s pointer drag), `menuKeyboard`, `dragModifiers`, `errors`,

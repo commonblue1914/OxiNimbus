@@ -7,6 +7,7 @@
 	import Icon from '$lib/icons/Icon.svelte';
 	import { t } from '$lib/i18n/index.svelte';
 	import { confirmDialog } from '$lib/stores/dialogs.svelte';
+	import { orgAccess } from '$lib/stores/orgAccess.svelte';
 	import { session } from '$lib/stores/session.svelte';
 	import { isAtLeastAdmin } from '$lib/utils/roles';
 	import { latestRequest } from '$lib/utils/latestRequest';
@@ -73,6 +74,7 @@
 		| '/photos'
 		| '/music'
 		| '/groups'
+		| '/organization'
 		| '/trash'
 		| '/profile'
 		| '/admin'
@@ -140,6 +142,17 @@
 				run: nav('/profile')
 			}
 		];
+		// Organization administrators and unit administrators. The store is
+		// filled by the user menu, which is mounted with the shell, so the
+		// palette only reads it.
+		if (isAtLeastAdmin(session.user?.role) || orgAccess.enabled) {
+			cmds.push({
+				id: 'organization',
+				label: t('user_menu.manage_organization', 'Manage organization'),
+				icon: 'people-roof',
+				run: nav('/organization')
+			});
+		}
 		if (isAtLeastAdmin(session.user?.role)) {
 			cmds.push({
 				id: 'admin',

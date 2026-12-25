@@ -370,6 +370,17 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         // tenant allows links at all is its own policy, enforced in
         // `ShareService` (off until the tenant's administrator enables it).
         "/api/shares",
+        // Organizational units, delegated administration and group
+        // management (M4). Every table is tenant-scoped under row-level
+        // security (`auth.org_unit*`, `auth.subject_groups`,
+        // `auth.subject_group_members`), with composite foreign keys so a
+        // unit, its people and its groups share one tenant; the caller's
+        // authority is read per request under the same policy
+        // (`OrgUnitService::authority`), and the caches it touches are
+        // keyed by user id. The account actions reuse the paths
+        // `/api/admin/users` already serves here.
+        "/api/org-units",
+        "/api/groups",
         // The bell (M4: mentions, replies and suggestion decisions land
         // here). `notif.notifications` is tenant-scoped under row-level
         // security, and every statement also names the caller
@@ -383,7 +394,7 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
     // Recipient lookup for the share dialog: the tenant's user directory,
     // read only.
     if (method == Method::GET || method == Method::HEAD)
-        && (under("/api/address-books/system/contacts") || under("/api/groups/search"))
+        && under("/api/address-books/system/contacts")
     {
         return true;
     }
@@ -466,6 +477,43 @@ mod tests {
             (Method::GET, "/api/comments/added-later"),
         ] {
             assert!(!multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
+        }
+    }
+
+    /// M4: organizational units, delegated administration and group
+    /// management work on every tenant's hostname. Their tables are
+    /// tenant-scoped under row-level security with composite foreign
+    /// keys, pinned in `tests/multitenant/82_org_units.hurl`. Group
+    /// management was refused in this mode before (only the share
+    /// picker's search was open).
+    #[test]
+    fn organization_and_group_management_are_open_to_every_tenant() {
+        for (m, p) in [
+            (Method::GET, "/api/org-units"),
+            (Method::GET, "/api/org-units/access"),
+            (Method::POST, "/api/org-units"),
+            (Method::PATCH, "/api/org-units/abc"),
+            (Method::PUT, "/api/org-units/abc/parent"),
+            (Method::POST, "/api/org-units/abc/admins"),
+            (Method::DELETE, "/api/org-units/abc/admins/def"),
+            (Method::GET, "/api/org-units/users"),
+            (Method::PUT, "/api/org-units/users/abc/active"),
+            (Method::GET, "/api/groups"),
+            (Method::GET, "/api/groups/search"),
+            (Method::POST, "/api/groups"),
+            (Method::PUT, "/api/groups/abc/org-unit"),
+            (Method::POST, "/api/groups/abc/members"),
+            (Method::DELETE, "/api/groups/abc/members/user/def"),
+        ] {
+            assert!(multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
+            assert!(
+                multi_tenant_route_allowed(&m, p, DEFAULT_TENANT_ID),
+                "{m} {p}"
+            );
+        }
+        // A prefix is whole path segments.
+        for p in ["/api/org-unitsx", "/api/groupsx/search"] {
+            assert!(!multi_tenant_route_allowed(&Method::GET, p, other()), "{p}");
         }
     }
 

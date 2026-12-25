@@ -53,8 +53,8 @@ could not keep tenants apart must not start in a mode that promises it.
   handler returns.
 - **Deny by default:** only an allowlist of `/api` areas is served
   (auth, files, folders, uploads, drives, trash, recent, favorites, grants,
-  users, shares, config, status, i18n, plus GET-only group and contact
-  search, and under `/api/s/{token}` exactly the link landing, the
+  users, shares, groups, org-units, config, status, i18n, plus GET-only
+  contact search, and under `/api/s/{token}` exactly the link landing, the
   password check and the drop upload), and the file-sync doors listed
   under [WebDAV and Nextcloud clients](#webdav-and-nextcloud-clients-m2-phase-e).
   Everything else answers 404 with audit `tenancy.surface_blocked`.
@@ -472,6 +472,30 @@ they turn it off, in both modes; the default lives in
 Details: [Comments and Suggestions](/architecture/comments-and-suggestions).
 Gate step 81 covers it.
 
+## Organizational units and groups (M4)
+
+Units, unit administrators and group management are served on every
+tenant's hostname (`/api/org-units`, `/api/groups`). Until M4 only the
+share picker's `GET /api/groups/search` was open in this mode, so an
+organization other than the default one could not manage its own groups.
+
+- `auth.org_units`, `auth.org_unit_users`, `auth.org_unit_groups` and
+  `auth.org_unit_admins` are tenant-scoped under row-level security.
+  Their foreign keys carry the tenant, so a unit's parent, its people,
+  its groups and its administrators are always the same tenant's; the
+  same holds for `auth.subject_groups` and `auth.subject_group_members`
+  since M1.
+- A caller's authority is read per request, under the same policy
+  (`OrgUnitService::authority`): an assignment in one tenant is
+  invisible in every other, and so is the unit it names.
+- An id from another tenant answers 404, like one that does not exist:
+  a unit, a person, a group, and a group offered as a nested member.
+- Storage defaults and caps are per unit; the tenant's own quota still
+  binds every write.
+
+Details: [Organizational Units and Delegated Administration](/architecture/delegated-administration).
+Gate step 82 covers it.
+
 ## Last connection, SSO invitations, countries (upstream sync, 2026-12)
 
 What came in with OxiCloud main d6c1f821, and how it sits with tenants:
@@ -550,4 +574,5 @@ at `/api/admin/tenant/link-policy` and their data-protection policy at
 | Data protection: off by default; one tenant's policy keeps its own copy of some bytes in and leaves another tenant's copy of the same bytes alone; verdict and policy rows per tenant; another tenant's file label 404s, its findings stay empty | `tests/multitenant/97_dlp.hurl` + DB and audit checks in `run.sh` |
 | Network rules: one tenant's rules refuse its own sync clients from outside its range, the other tenant's sync and the first tenant's web app keep working; switching off restores it | `tests/multitenant/98_network_rules.hurl` + audit checks in `run.sh` |
 | Secure view: one tenant's switch lets it grant the role and draw its pages; the other tenant can do neither, and finds nothing of the first's; switching off stops drawing | `tests/multitenant/99_secure_view.hurl` + DB and audit checks in `run.sh` |
+| Units, unit administrators and groups: two tenants with the same unit and group names; one tenant's unit, person, group and unit administrator unknown (404) on the other's hostname; a unit administrator's reach ends at the tenant; every new row carries its own tenant | `tests/multitenant/82_org_units.hurl` + DB and audit checks in `run.sh`; unit test in `middleware/tenant.rs` |
 | Context rules, routing, hostname parsing, allowlist | unit tests in `tenant_context.rs`, `tenant_routed_blob_backend.rs`, `tenant_ports.rs`, `middleware/tenant.rs` |

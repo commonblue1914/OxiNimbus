@@ -3324,6 +3324,7 @@ impl AppServiceFactory {
                     drive_repo.clone(),
                 ),
             )),
+            org_unit_service: None,               // populated below (needs auth)
             email_sender: None,                   // populated below
             mock_email_sender: None,              // populated below
             // Filled in below when a database path is configured.
@@ -3503,6 +3504,27 @@ impl AppServiceFactory {
                             app_state.drive_repo.clone(),
                         ),
                     ),
+                ),
+            ));
+        }
+
+        // Organizational units and delegated administration (M4). Needs
+        // the auth service (accounts) and the group service (unit
+        // groups), so it is wired here, once both exist.
+        if let (Some(auth_svc), Some(groups), Some(db_pool)) = (
+            app_state.auth_service.as_ref(),
+            app_state.subject_group_service.clone(),
+            app_state.db_pool.as_ref(),
+        ) {
+            app_state.org_unit_service = Some(Arc::new(
+                crate::application::services::org_unit_service::OrgUnitService::new(
+                    Arc::new(
+                        crate::infrastructure::repositories::pg::org_unit_pg_repository::OrgUnitPgRepository::new(
+                            db_pool.clone(),
+                        ),
+                    ),
+                    auth_svc.auth_application_service.clone(),
+                    groups,
                 ),
             ));
         }
@@ -5153,6 +5175,11 @@ pub struct AppState {
     /// auth subsystem is not configured.
     pub subject_group_service:
         Option<Arc<crate::application::services::subject_group_service::SubjectGroupService>>,
+    /// Organizational units and delegated administration (M4). `None`
+    /// when the auth subsystem is not configured: there is nobody to
+    /// administer. Wired post-DI because it needs the auth service.
+    pub org_unit_service:
+        Option<Arc<crate::application::services::org_unit_service::OrgUnitService>>,
     /// Outbound transactional email — `None` when `OXICLOUD_SMTP_HOST` is
     /// empty. Endpoints that need email (magic-link invite, login-via-email)
     /// must return 503 when this is `None` rather than silently dropping

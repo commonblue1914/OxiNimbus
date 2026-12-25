@@ -31,6 +31,7 @@ pub mod music_ports;
 pub mod network_rules_ports;
 pub mod notification_sink_ports;
 pub mod opaque_ports;
+pub mod org_unit_ports;
 pub mod outbound;
 pub mod owner_departure_ports;
 pub mod plugin_ports;

@@ -16247,7 +16247,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "List subject groups (paginated). Admin-only.",
+        "summary": "List subject groups (paginated). Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_list",
         "parameters": [
           {
@@ -16281,6 +16282,19 @@
                 "null"
               ]
             }
+          },
+          {
+            "name": "org_unit_id",
+            "in": "query",
+            "description": "Only the groups attached to this organizational unit. It must be\nwithin the caller's reach (404 otherwise).",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
           }
         ],
         "responses": {
@@ -16305,7 +16319,17 @@
             }
           },
           "403": {
-            "description": "Admin required",
+            "description": "The caller administers nothing",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`org_unit_id` names no unit within the caller's reach",
             "content": {
               "application/json": {
                 "schema": {
@@ -16322,7 +16346,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:ro"
           ]
@@ -16332,7 +16356,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Create a new ReBAC subject group. Admin-only. The name must match the\nRFC 5321 local-part shape and be globally unique (case-insensitive).",
+        "summary": "Create a new ReBAC subject group. Tenant or unit administrators (unit administrators: their units' groups only). The name must match the\nRFC 5321 local-part shape and be globally unique (case-insensitive).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_create",
         "requestBody": {
           "content": {
@@ -16376,7 +16401,7 @@
             }
           },
           "403": {
-            "description": "Admin required",
+            "description": "The caller administers nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -16403,7 +16428,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:rw"
           ]
@@ -16481,7 +16506,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Fetch a single group's details. Admin-only.",
+        "summary": "Fetch a single group's details. Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_get",
         "parameters": [
           {
@@ -16517,7 +16543,7 @@
             }
           },
           "403": {
-            "description": "Admin required",
+            "description": "The caller administers nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -16544,7 +16570,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:ro"
           ]
@@ -16554,7 +16580,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Delete a group. Cascades to `subject_group_members` (FK) and to\n`access_grants` rows referencing this group as a subject. Admin-only.",
+        "summary": "Delete a group. Cascades to `subject_group_members` (FK) and to\n`access_grants` rows referencing this group as a subject. Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_delete",
         "parameters": [
           {
@@ -16583,7 +16610,7 @@
             }
           },
           "403": {
-            "description": "Admin required, or group is virtual",
+            "description": "The caller administers nothing, or group is virtual",
             "content": {
               "application/json": {
                 "schema": {
@@ -16610,7 +16637,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:rw"
           ]
@@ -16620,7 +16647,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Update a group's metadata. Admin-only. v1 only persists name renames.",
+        "summary": "Update a group's metadata. Tenant or unit administrators (unit administrators: their units' groups only). v1 only persists name renames.",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_update",
         "parameters": [
           {
@@ -16676,7 +16704,7 @@
             }
           },
           "403": {
-            "description": "Admin required, or group is virtual",
+            "description": "The caller administers nothing, or group is virtual",
             "content": {
               "application/json": {
                 "schema": {
@@ -16713,7 +16741,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:rw"
           ]
@@ -16725,7 +16753,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "List every user transitively reached through this group (members of\nmembers of members, etc.). Used by admin / audit tooling. Admin-only.",
+        "summary": "List every user transitively reached through this group (members of\nmembers of members, etc.). Used by admin / audit tooling. Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_effective_members",
         "parameters": [
           {
@@ -16765,7 +16794,7 @@
             }
           },
           "403": {
-            "description": "Admin required",
+            "description": "The caller administers nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -16792,7 +16821,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:ro"
           ]
@@ -16804,7 +16833,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "List the *direct* members of a group (one level only). Admin-only.",
+        "summary": "List the *direct* members of a group (one level only). Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_list_members",
         "parameters": [
           {
@@ -16843,7 +16873,7 @@
             }
           },
           "403": {
-            "description": "Admin required",
+            "description": "The caller administers nothing",
             "content": {
               "application/json": {
                 "schema": {
@@ -16870,7 +16900,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:ro"
           ]
@@ -16880,7 +16910,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Add a member to a group. Exactly one of `user_id` / `group_id` must be\nprovided. Adding a group-member runs a write-time cycle check and a\nnesting-depth check (max 8). Admin-only.",
+        "summary": "Add a member to a group. Exactly one of `user_id` / `group_id` must be\nprovided. Adding a group-member runs a write-time cycle check and a\nnesting-depth check (max 8). Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_add_member",
         "parameters": [
           {
@@ -16936,7 +16967,7 @@
             }
           },
           "403": {
-            "description": "Admin required, or virtual group",
+            "description": "The caller administers nothing, or virtual group",
             "content": {
               "application/json": {
                 "schema": {
@@ -16973,7 +17004,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:rw"
           ]
@@ -16985,7 +17016,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Remove a nested group-member from a group. Admin-only.",
+        "summary": "Remove a nested group-member from a group. Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_remove_group_member",
         "parameters": [
           {
@@ -17024,7 +17056,7 @@
             }
           },
           "403": {
-            "description": "Admin required, or virtual group",
+            "description": "The caller administers nothing, or virtual group",
             "content": {
               "application/json": {
                 "schema": {
@@ -17051,7 +17083,7 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
           "scope": [
             "admin:rw"
           ]
@@ -17063,7 +17095,8 @@
         "tags": [
           "groups"
         ],
-        "summary": "Remove a user-member from a group. Admin-only.",
+        "summary": "Remove a user-member from a group. Tenant or unit administrators (unit administrators: their units' groups only).",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
         "operationId": "subject_group_remove_user_member",
         "parameters": [
           {
@@ -17102,7 +17135,7 @@
             }
           },
           "403": {
-            "description": "Admin required, or virtual group",
+            "description": "The caller administers nothing, or virtual group",
             "content": {
               "application/json": {
                 "schema": {
@@ -17129,7 +17162,103 @@
         ],
         "x-oxicloud-policy": {
           "principal": "user",
-          "role": null,
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/groups/{id}/org-unit": {
+      "put": {
+        "tags": [
+          "groups"
+        ],
+        "summary": "Attach a group to an organizational unit, or make it tenant-wide\n(`null`, tenant administrators only). A unit administrator moves only\ngroups they manage, and only into units they manage.",
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "subject_group_set_org_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Group ID",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetGroupOrgUnitDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "The group, in its new unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A built-in group",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller administers nothing, or a unit administrator asked for tenant-wide",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such group or unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
           "scope": [
             "admin:rw"
           ]
@@ -17496,6 +17625,1272 @@
           "role": null,
           "scope": [
             "account:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units": {
+      "get": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "list_units",
+        "responses": {
+          "200": {
+            "description": "Every unit the caller administers (a tenant administrator: all of them), with inherited storage limits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitTreeDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "create_unit",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrgUnitDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name or description, or the tree would be too deep",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit, or a unit administrator asked for a top-level unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such parent unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A sibling already has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/access": {
+      "get": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "get_access",
+        "responses": {
+          "200": {
+            "description": "What the caller may administer. Never refuses an internal user: the web app reads it to decide whether to offer the organization page",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgAccessDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      }
+    },
+    "/api/org-units/users": {
+      "get": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "list_users",
+        "parameters": [
+          {
+            "name": "unit_id",
+            "in": "query",
+            "description": "Only people in this unit. Omit for every unit the caller manages.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "include_below",
+            "in": "query",
+            "description": "With `unit_id`: include the units below it too.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "unassigned",
+            "in": "query",
+            "description": "People in no unit (tenant administrators only).",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "description": "Name or address contains this.",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "One page of people, newest first, each with whether the caller may manage them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitUserPageDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit, or a unit administrator asked for people in no unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      }
+    },
+    "/api/org-units/users/{id}/active": {
+      "put": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "set_user_active",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrgUnitUserActiveDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Turned off (the successor looks after their files) or back on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitUserDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A unit administrator turning someone off named no successor or themselves; or a successor when turning on",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit or may not manage this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person or successor within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The successor can't take over (for example, not enough storage)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/users/{id}/quota": {
+      "put": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "set_user_quota",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOrgUnitUserQuotaDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitUserDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Negative, or (unit administrators) above the cap in force for the person's unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit or may not manage this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/users/{id}/sign-out": {
+      "post": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "sign_out_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Signed out of every browser and device"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit or may not manage this person",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/users/{id}/unit": {
+      "put": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "move_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveOrgUnitUserDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitUserDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit, may not manage this person, or (unit administrators) asked for no unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person or unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/{id}": {
+      "get": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "get_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "delete": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "delete_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted, with its administrator assignments"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit, or only this unit (deleting is decided one level up)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The unit still holds people, groups or sub-units",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      },
+      "patch": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "update_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrgUnitDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad name, description or limit; a default above the cap; or (unit administrators) a cap above the one in force above the unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit, or is one of the unit's own administrators changing its cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "A sibling already has this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/{id}/admins": {
+      "get": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "list_admins",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The unit's own administrators",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgUnitAdminDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "add_admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddOrgUnitAdminDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Appointed (or already was); the unit's administrators now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/OrgUnitAdminDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit or only this one, or may not manage that person (themselves, an administrator, a guest, or an administrator of a unit not below theirs)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit or person within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/{id}/admins/{user_id}": {
+      "delete": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "remove_admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "The administrator to remove",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed; takes effect on their next request"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit, or only this one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within reach, or the person doesn't administer it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/{id}/parent": {
+      "put": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "move_unit",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MoveOrgUnitDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Moved",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The new parent is the unit itself or below it, or the tree would be too deep",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit or only this one, or a unit administrator asked for top-level",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit or parent within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The new parent already has a unit with this name",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/org-units/{id}/users": {
+      "post": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "create_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Unit to create the person in",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateOrgUnitUserDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Created and placed in the unit. A person a unit administrator creates with a password must choose their own at first sign-in",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitUserDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Bad username, address or password, or (unit administrators) storage above the unit's cap",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller administers no unit",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such unit within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The username or address is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
           ]
         }
       }
@@ -22350,6 +23745,18 @@
           }
         }
       },
+      "AddOrgUnitAdminDto": {
+        "type": "object",
+        "required": [
+          "user_id"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "AddSubjectGroupMemberRequest": {
         "type": "object",
         "properties": {
@@ -24510,6 +25917,73 @@
           "name": {
             "type": "string",
             "description": "RFC 5321 local-part shape (starts alnum, then alnum/dot/dash/underscore; 1–64 chars)."
+          },
+          "org_unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The organizational unit the group belongs to. Required for a unit\nadministrator (one of their units); omit for a tenant-wide group\n(tenant administrators only)."
+          }
+        }
+      },
+      "CreateOrgUnitDto": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Parent unit; omit or `null` for a top-level unit (tenant\nadministrators only)."
+          }
+        }
+      },
+      "CreateOrgUnitUserDto": {
+        "type": "object",
+        "description": "Create a person in a unit.",
+        "required": [
+          "username"
+        ],
+        "properties": {
+          "email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Optional; a placeholder is generated when omitted, as for admin\ncreation."
+          },
+          "password": {
+            "type": "string",
+            "description": "A first password. The person must choose their own at first\nsign-in when a unit administrator creates them. Leave empty with\n`sso_pending` to invite for single sign-on instead."
+          },
+          "quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; 0 = unlimited. Omit for the unit's default."
+          },
+          "sso_pending": {
+            "type": "boolean"
+          },
+          "username": {
+            "type": "string"
           }
         }
       },
@@ -27641,7 +29115,7 @@
         "properties": {
           "can_manage": {
             "type": "boolean",
-            "description": "True when the caller may rename, delete, or change the membership\nof this group. v1 computes this as `caller.role == \"admin\"`. v2\nwill compute it from per-group `Manage` grants on\n`Resource::SubjectGroup(id)` once that resource type lands in\n`access_grants`. Frontend reads this unconditionally so the v2\nmigration is backend-only."
+            "description": "True when the caller may rename, delete, or change the membership\nof this group: a tenant administrator, or an administrator of the\ngroup's unit or one above it (`OrgUnitService`). The share-picker\nsearch reports it for tenant administrators only. Frontend reads\nthis unconditionally, so how it is computed can change without a\nfrontend change."
           },
           "created_at": {
             "type": "string",
@@ -27668,6 +29142,14 @@
           },
           "name": {
             "type": "string"
+          },
+          "org_unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The organizational unit the group belongs to; `null` for a\ntenant-wide group. Always `null` in share-picker search results,\nwhich do not look it up."
           },
           "updated_at": {
             "type": "string",
@@ -28579,6 +30061,32 @@
           }
         }
       },
+      "MoveOrgUnitDto": {
+        "type": "object",
+        "properties": {
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The new parent; `null` makes the unit top-level (tenant\nadministrators only)."
+          }
+        }
+      },
+      "MoveOrgUnitUserDto": {
+        "type": "object",
+        "properties": {
+          "org_unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The unit to put them in; `null` takes them out of every unit\n(tenant administrators only)."
+          }
+        }
+      },
       "MoveToTrashRequest": {
         "type": "object",
         "description": "Request to move an item to trash",
@@ -29343,6 +30851,326 @@
           "warning",
           "notification"
         ]
+      },
+      "OrgAccessDto": {
+        "type": "object",
+        "description": "What the caller may administer. Cheap; the web app reads it once to\ndecide whether to offer \"Manage organization\".",
+        "required": [
+          "is_tenant_admin",
+          "can_manage",
+          "administers"
+        ],
+        "properties": {
+          "administers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Units the caller is assigned to administer. A tenant administrator\nneeds no assignment, so for them this is usually empty and never\nthe measure of what they manage (`is_tenant_admin` is)."
+          },
+          "can_manage": {
+            "type": "boolean",
+            "description": "May open the organization page at all: a tenant administrator, or\nthe administrator of at least one unit."
+          },
+          "is_tenant_admin": {
+            "type": "boolean",
+            "description": "A tenant administrator (or the owner): manages every unit."
+          }
+        }
+      },
+      "OrgUnitAdminDto": {
+        "type": "object",
+        "description": "An administrator of a unit.",
+        "required": [
+          "user_id",
+          "email",
+          "granted_at"
+        ],
+        "properties": {
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "granted_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "granted_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OrgUnitDto": {
+        "type": "object",
+        "description": "One unit as the caller sees it.",
+        "required": [
+          "id",
+          "name",
+          "user_count",
+          "group_count",
+          "admin_count",
+          "child_count",
+          "created_at",
+          "updated_at",
+          "administered_by_you",
+          "managed_from_above"
+        ],
+        "properties": {
+          "admin_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "administered_by_you": {
+            "type": "boolean",
+            "description": "The caller is one of this unit's own administrators."
+          },
+          "child_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "default_quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Storage given to a new person here when the creator names none, as\nset on this unit (`null`: inherited)."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "effective_default_quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The default in force after inheritance (`null`: the server's)."
+          },
+          "effective_max_quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The cap in force after inheritance — the smallest on the path to\nthe top (`null`: no cap)."
+          },
+          "group_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "managed_from_above": {
+            "type": "boolean",
+            "description": "The caller manages this unit from above (a tenant administrator, or\nan administrator of an ancestor): may set its cap, appoint its\nadministrators, move it and delete it. A unit's own administrators\nmay rename it and set its default, but not these."
+          },
+          "max_quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The most a unit administrator may give anyone here, as set on this\nunit (`null`: inherited)."
+          },
+          "name": {
+            "type": "string"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The parent unit, or `null` for a top-level unit — and for a unit\nwhose parent the caller cannot see (the top of their reach)."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "user_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "OrgUnitTreeDto": {
+        "type": "object",
+        "description": "The units the caller may administer.",
+        "required": [
+          "is_tenant_admin",
+          "units"
+        ],
+        "properties": {
+          "is_tenant_admin": {
+            "type": "boolean"
+          },
+          "unassigned_user_count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "People in no unit — only tenant administrators see this (and them)."
+          },
+          "units": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgUnitDto"
+            },
+            "description": "Sorted by name; build the tree from `parent_id`."
+          }
+        }
+      },
+      "OrgUnitUserDto": {
+        "type": "object",
+        "description": "A person as the organization page lists them.",
+        "required": [
+          "id",
+          "email",
+          "role",
+          "active",
+          "is_external",
+          "sso_pending",
+          "storage_quota_bytes",
+          "storage_used_bytes",
+          "created_at",
+          "administers",
+          "can_manage"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "administers": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Units they administer."
+          },
+          "can_manage": {
+            "type": "boolean",
+            "description": "May the caller turn this account off and on, set its storage, move\nit between units and sign it out?"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "display_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "email": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_external": {
+            "type": "boolean"
+          },
+          "last_login_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "org_unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The unit they are in, `null` for none."
+          },
+          "role": {
+            "type": "string",
+            "description": "`owner`, `admin` or `user`."
+          },
+          "sso_pending": {
+            "type": "boolean",
+            "description": "Invited for single sign-on and not signed in yet."
+          },
+          "storage_quota_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes; 0 = unlimited."
+          },
+          "storage_used_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "username": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "OrgUnitUserPageDto": {
+        "type": "object",
+        "required": [
+          "users",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "limit": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "users": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrgUnitUserDto"
+            }
+          }
+        }
       },
       "OutgoingGrantOrderBy": {
         "type": "string",
@@ -31908,6 +33736,19 @@
         },
         "additionalProperties": false
       },
+      "SetGroupOrgUnitDto": {
+        "type": "object",
+        "properties": {
+          "org_unit_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The unit the group belongs to; `null` makes it tenant-wide (tenant\nadministrators only)."
+          }
+        }
+      },
       "SetNetworkRulesDto": {
         "type": "object",
         "description": "Body of `PUT /api/admin/tenant/network`: the whole rule set.",
@@ -31947,6 +33788,38 @@
           }
         },
         "additionalProperties": false
+      },
+      "SetOrgUnitUserActiveDto": {
+        "type": "object",
+        "required": [
+          "active"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "successor_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Who looks after the person's files while the account is off. A\nunit administrator must name someone in their units other than\nthemselves; a tenant administrator may omit it (they take custody,\nas in the admin panel). Not allowed when turning an account on."
+          }
+        }
+      },
+      "SetOrgUnitUserQuotaDto": {
+        "type": "object",
+        "required": [
+          "quota_bytes"
+        ],
+        "properties": {
+          "quota_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Bytes; 0 = unlimited (refused for a unit administrator while a cap\nis in force)."
+          }
+        }
       },
       "SetSecureViewSettingsDto": {
         "type": "object",
@@ -33495,6 +35368,40 @@
           }
         }
       },
+      "UpdateOrgUnitDto": {
+        "type": "object",
+        "description": "Change a unit. Every field is optional; for the nullable ones,\n`null` clears the value and an absent key leaves it alone.",
+        "properties": {
+          "default_quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; `null` inherits from the parent again."
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "max_quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes; `null` removes this unit's own cap. Set from above only."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
       "UpdatePlaylistDto": {
         "type": "object",
         "properties": {
@@ -34044,6 +35951,10 @@
     {
       "name": "groups",
       "description": "ReBAC subject-group management endpoints (named, nestable, root-owned)"
+    },
+    {
+      "name": "org-units",
+      "description": "Organizational units and delegated administration: a unit administrator manages the people, groups and sub-units of their unit and everything below it"
     }
   ]
 }

@@ -4,6 +4,7 @@
 	import SelfAvatar from '$lib/components/SelfAvatar.svelte';
 	import { isAtLeastAdmin } from '$lib/utils/roles';
 	import { i18n, LANGUAGES, setLocale, t, type Locale } from '$lib/i18n/index.svelte';
+	import { orgAccess } from '$lib/stores/orgAccess.svelte';
 	import { session } from '$lib/stores/session.svelte';
 	import { theme, type Theme } from '$lib/stores/theme.svelte';
 	import { performLogout } from '$lib/auth/logout';
@@ -19,6 +20,16 @@
 	let langToggle: HTMLButtonElement | undefined;
 
 	const isAdmin = $derived(isAtLeastAdmin(session.user?.role));
+
+	// A unit administrator is a plain user with an assignment, so the role
+	// cannot say whether to offer the organization and group pages: ask.
+	// Organization administrators always may, and guests never do, so
+	// neither costs a request.
+	const userId = $derived(session.user?.id);
+	$effect(() => {
+		if (userId && !isAdmin && !session.isExternalUser) void orgAccess.refresh();
+	});
+	const managesOrganization = $derived(isAdmin || orgAccess.enabled);
 
 	const THEMES: { mode: Theme; icon: string; label: string }[] = [
 		{ mode: 'light', icon: 'sun', label: t('user_menu.theme.light', 'Light') },
@@ -108,6 +119,17 @@
 		onclick={onNavigate}
 	>
 		<Icon name="cogs" /> <span>{t('user_menu.admin_panel', 'Admin panel')}</span>
+	</a>
+{/if}
+{#if managesOrganization}
+	<a
+		class="user-menu-item"
+		href={resolve('/organization')}
+		data-testid="appshell-user-menu-organization-item"
+		onclick={onNavigate}
+	>
+		<Icon name="people-roof" />
+		<span>{t('user_menu.manage_organization', 'Manage organization')}</span>
 	</a>
 	<a
 		class="user-menu-item"

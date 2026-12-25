@@ -646,6 +646,41 @@ for needle in 'tenancy.comments_set' 'comment.rejected.*comments_off'; do
 done
 echo "   ok: A's discussion, mentions and switch stayed A's"
 
+echo "── 82 units, unit administrators and groups: each organization's own (M4)"
+hurl --test "${VARS[@]}" 82_org_units.hurl
+db_sql -c "SELECT count(*) FROM auth.org_units WHERE tenant_id = '$TENANT_A'" | grep -qx 2
+db_sql -c "SELECT count(*) FROM auth.org_units WHERE tenant_id = '$TENANT_B'" | grep -qx 1
+# Every placement, appointment and group attachment carries the
+# organization of its unit and of its person or group.
+db_sql -c "SELECT count(*) FROM auth.org_unit_users p
+             JOIN auth.users u ON u.id = p.user_id
+             JOIN auth.org_units o ON o.id = p.org_unit_id
+            WHERE p.tenant_id <> u.tenant_id OR p.tenant_id <> o.tenant_id" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.org_unit_admins a
+             JOIN auth.users u ON u.id = a.user_id
+             JOIN auth.org_units o ON o.id = a.org_unit_id
+            WHERE a.tenant_id <> u.tenant_id OR a.tenant_id <> o.tenant_id" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.org_unit_admins WHERE tenant_id <> '$TENANT_A'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.org_unit_groups g
+             JOIN auth.subject_groups s ON s.id = g.group_id
+             JOIN auth.org_units o ON o.id = g.org_unit_id
+            WHERE g.tenant_id <> s.tenant_id OR g.tenant_id <> o.tenant_id" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.subject_group_members m
+             JOIN auth.subject_groups s ON s.id = m.group_id
+            WHERE m.tenant_id <> s.tenant_id" | grep -qx 0
+# The person A's unit administrator created is A's alone, and must
+# replace the first password.
+db_sql -c "SELECT count(*) FROM auth.users
+            WHERE username = 'ou-hire' AND tenant_id = '$TENANT_A'
+              AND force_password_change_at_next_login" | grep -qx 1
+db_sql -c "SELECT count(*) FROM auth.users
+            WHERE username = 'ou-hire' AND tenant_id <> '$TENANT_A'" | grep -qx 0
+for needle in 'org_unit.created' 'org_unit.admin_added' \
+              'org_unit.user_created.*unit_admin' 'org_unit.denied.*outside_subtree'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: each organization's units, administrators and groups stayed its own"
+
 echo "── 73 served under a base path"
 kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
 SERVER_PREFIX=/cloud start_server OXICLOUD_BASE_PATH=/cloud

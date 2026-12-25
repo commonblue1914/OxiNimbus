@@ -63,6 +63,67 @@ impl SubjectGroupPgRepository {
             updated_at: row.get("updated_at"),
         }
     }
+
+    /// One page of groups for the management screens: each with its
+    /// direct-member count and the organizational unit it belongs to.
+    /// `units` narrows the page to groups attached to those units (a unit
+    /// administrator's view — tenant-wide and virtual groups drop out).
+    ///
+    /// Single SQL: member `COUNT` via LEFT JOIN, the unit via LEFT JOIN on
+    /// `auth.org_unit_groups` (one row per group, its primary key), and
+    /// `COUNT(*) OVER()` for the total. No N+1, no second round trip.
+    pub async fn list_page(
+        &self,
+        limit: u32,
+        offset: u32,
+        name_query: Option<&str>,
+        units: Option<&[Uuid]>,
+    ) -> Result<(Vec<GroupListRow>, u64), SubjectGroupRepositoryError> {
+        let rows = sqlx::query(
+            "SELECT g.id, g.name, g.description, g.is_virtual,
+                    g.created_at, g.updated_at,
+                    ou.org_unit_id,
+                    COUNT(m.group_id) AS member_count,
+                    COUNT(*) OVER() AS total_count
+               FROM auth.subject_groups g
+               LEFT JOIN auth.subject_group_members m ON m.group_id = g.id
+               LEFT JOIN auth.org_unit_groups ou ON ou.group_id = g.id
+              WHERE ($1::text IS NULL OR g.name ILIKE $1)
+                AND ($2::uuid[] IS NULL OR ou.org_unit_id = ANY($2))
+              GROUP BY g.id, ou.org_unit_id
+              ORDER BY g.is_virtual DESC, g.name
+              LIMIT $3 OFFSET $4",
+        )
+        .bind(name_query.map(like_escape))
+        .bind(units)
+        .bind(limit as i64)
+        .bind(offset as i64)
+        .fetch_all(self.pool.as_ref())
+        .await
+        .map_err(|e| Self::map_sqlx_err("list_page", e))?;
+
+        // total_count is identical in every row; 0 when the page is empty.
+        let total = rows.first().map_or(0, |r| r.get::<i64, _>("total_count")) as u64;
+        let items = rows
+            .iter()
+            .map(|r| GroupListRow {
+                group: Self::row_to_group(r),
+                member_count: r.get::<i64, _>("member_count"),
+                org_unit_id: r.get::<Option<Uuid>, _>("org_unit_id"),
+            })
+            .collect();
+        Ok((items, total))
+    }
+}
+
+/// A row of [`SubjectGroupPgRepository::list_page`].
+#[derive(Debug, Clone)]
+pub struct GroupListRow {
+    pub group: SubjectGroup,
+    pub member_count: i64,
+    /// The organizational unit the group belongs to; `None` for a
+    /// tenant-wide group.
+    pub org_unit_id: Option<Uuid>,
 }
 
 impl SubjectGroupRepository for SubjectGroupPgRepository {
@@ -177,63 +238,13 @@ impl SubjectGroupRepository for SubjectGroupPgRepository {
         offset: u32,
         name_query: Option<&str>,
     ) -> Result<(Vec<(SubjectGroup, i64)>, u64), SubjectGroupRepositoryError> {
-        // Single SQL: groups + per-group member COUNT via LEFT JOIN on
-        // `auth.subject_group_members`, plus `COUNT(*) OVER()` for the total
-        // group count. No N+1 and no separate COUNT round-trip — one query.
-        let (sql_page, pattern) = match name_query {
-            Some(q) => (
-                "SELECT g.id, g.name, g.description, g.is_virtual,
-                        g.created_at, g.updated_at,
-                        COUNT(m.group_id) AS member_count,
-                        COUNT(*) OVER() AS total_count
-                 FROM auth.subject_groups g
-                 LEFT JOIN auth.subject_group_members m ON m.group_id = g.id
-                 WHERE g.name ILIKE $1
-                 GROUP BY g.id
-                 ORDER BY g.is_virtual DESC, g.name
-                 LIMIT $2 OFFSET $3"
-                    .to_string(),
-                Some(like_escape(q)),
-            ),
-            None => (
-                "SELECT g.id, g.name, g.description, g.is_virtual,
-                        g.created_at, g.updated_at,
-                        COUNT(m.group_id) AS member_count,
-                        COUNT(*) OVER() AS total_count
-                 FROM auth.subject_groups g
-                 LEFT JOIN auth.subject_group_members m ON m.group_id = g.id
-                 GROUP BY g.id
-                 ORDER BY g.is_virtual DESC, g.name
-                 LIMIT $1 OFFSET $2"
-                    .to_string(),
-                None,
-            ),
-        };
-
-        let rows = if let Some(ref p) = pattern {
-            sqlx::query(&sql_page)
-                .bind(p)
-                .bind(limit as i64)
-                .bind(offset as i64)
-                .fetch_all(self.pool.as_ref())
-                .await
-        } else {
-            sqlx::query(&sql_page)
-                .bind(limit as i64)
-                .bind(offset as i64)
-                .fetch_all(self.pool.as_ref())
-                .await
-        }
-        .map_err(|e| Self::map_sqlx_err("list_with_counts page", e))?;
-
-        // total_count is identical in every row; 0 when the page is empty.
-        let total = rows.first().map_or(0, |r| r.get::<i64, _>("total_count")) as u64;
-        let items = rows
-            .iter()
-            .map(|r| (Self::row_to_group(r), r.get::<i64, _>("member_count")))
-            .collect();
-
-        Ok((items, total))
+        let (rows, total) = self.list_page(limit, offset, name_query, None).await?;
+        Ok((
+            rows.into_iter()
+                .map(|r| (r.group, r.member_count))
+                .collect(),
+            total,
+        ))
     }
 
     async fn count_members(&self, id: Uuid) -> Result<i64, SubjectGroupRepositoryError> {

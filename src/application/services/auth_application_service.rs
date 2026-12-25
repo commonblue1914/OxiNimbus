@@ -766,6 +766,14 @@ struct OidcState {
     config: Option<OidcConfig>,
 }
 
+/// What vouches for an account creation: the creator's rank (the admin
+/// panel), or a unit administrator's grant from `OrgUnitService`.
+#[derive(Clone, Copy)]
+enum CreateGate<'a> {
+    Rank(Uuid),
+    Delegated(&'a crate::application::services::org_unit_service::DelegatedCreateGrant),
+}
+
 pub struct AuthApplicationService {
     user_storage: Arc<UserPgRepository>,
     session_storage: Arc<SessionPgRepository>,
@@ -5074,6 +5082,30 @@ impl AuthApplicationService {
         caller_id: Uuid,
         dto: crate::application::dtos::settings_dto::AdminCreateUserDto,
     ) -> Result<FullUserDto, DomainError> {
+        self.create_user_gated(CreateGate::Rank(caller_id), dto)
+            .await
+    }
+
+    /// [`Self::admin_create_user`] for a unit administrator (M4). The
+    /// grant proves `OrgUnitService` checked that the caller administers
+    /// the unit the person will be placed in. Only regular, internal
+    /// accounts; and a person a unit administrator creates with a password
+    /// must choose their own at first sign-in, so the administrator does
+    /// not keep a way into the account.
+    pub async fn create_user_delegated(
+        &self,
+        grant: &crate::application::services::org_unit_service::DelegatedCreateGrant,
+        dto: crate::application::dtos::settings_dto::AdminCreateUserDto,
+    ) -> Result<FullUserDto, DomainError> {
+        self.create_user_gated(CreateGate::Delegated(grant), dto)
+            .await
+    }
+
+    async fn create_user_gated(
+        &self,
+        gate: CreateGate<'_>,
+        dto: crate::application::dtos::settings_dto::AdminCreateUserDto,
+    ) -> Result<FullUserDto, DomainError> {
         if dto.sso_pending
             && dto
                 .email
@@ -5159,25 +5191,49 @@ impl AuthApplicationService {
         // way around the hierarchy rather than an exception to it. Creating
         // an owner is refused for every caller: ownership moves only
         // through transfer.
-        let caller_role = self.get_user_flags(caller_id).await?.role;
-        if !caller_role.outranks(role) {
-            tracing::info!(
-                target: "audit",
-                event = "user.admin_create_rejected",
-                reason = "does_not_outrank_requested_role",
-                caller_id = %caller_id,
-                caller_role = %caller_role,
-                requested_role = %role,
-                "👮🏻‍♂️ user creation refused: {caller_role} cannot create a {role}",
-            );
-            return Err(DomainError::new(
-                ErrorKind::AccessDenied,
-                "User",
-                format!("Insufficient privileges: a {caller_role} cannot create a {role}."),
-            ));
+        let is_external = dto.is_external.unwrap_or(false);
+        match gate {
+            CreateGate::Rank(caller_id) => {
+                let caller_role = self.get_user_flags(caller_id).await?.role;
+                if !caller_role.outranks(role) {
+                    tracing::info!(
+                        target: "audit",
+                        event = "user.admin_create_rejected",
+                        reason = "does_not_outrank_requested_role",
+                        caller_id = %caller_id,
+                        caller_role = %caller_role,
+                        requested_role = %role,
+                        "👮🏻‍♂️ user creation refused: {caller_role} cannot create a {role}",
+                    );
+                    return Err(DomainError::new(
+                        ErrorKind::AccessDenied,
+                        "User",
+                        format!("Insufficient privileges: a {caller_role} cannot create a {role}."),
+                    ));
+                }
+            }
+            // A unit administrator holds no rank over anyone: what they may
+            // create is exactly one kind of account, in a unit they manage.
+            CreateGate::Delegated(grant) => {
+                if role != UserRole::User || is_external {
+                    tracing::info!(
+                        target: "audit",
+                        event = "user.admin_create_rejected",
+                        reason = "unit_admin_creates_regular_users_only",
+                        caller_id = %grant.caller_id(),
+                        requested_role = %role,
+                        is_external,
+                        "👮🏻‍♂️ user creation refused: a unit administrator creates regular internal accounts only",
+                    );
+                    return Err(DomainError::new(
+                        ErrorKind::AccessDenied,
+                        "User",
+                        "A unit administrator can create regular accounts only.",
+                    ));
+                }
+            }
         }
 
-        let is_external = dto.is_external.unwrap_or(false);
         if dto.sso_pending && (role != UserRole::User || is_external || !dto.password.is_empty()) {
             return Err(DomainError::new(
                 ErrorKind::InvalidInput,
@@ -5278,6 +5334,18 @@ impl AuthApplicationService {
         if let Some(false) = dto.active {
             self.user_storage
                 .set_user_active_status(created.id(), false)
+                .await?;
+        }
+
+        // A unit administrator's first password is a temporary one: the
+        // person replaces it at first sign-in, so the administrator keeps
+        // no standing way into the account (and so into the files the
+        // person will own). Fatal here, unlike the warn-only write in
+        // `admin_reset_password`: an account created without the flag
+        // would silently hand the administrator a working credential.
+        if matches!(gate, CreateGate::Delegated(_)) && !dto.sso_pending {
+            self.user_storage
+                .set_force_password_change(created.id())
                 .await?;
         }
 
@@ -5625,7 +5693,35 @@ impl AuthApplicationService {
             ));
         }
         self.require_can_modify(caller_id, user_id).await?;
+        self.apply_user_active(caller_id, user_id, active, successor_id)
+            .await
+    }
 
+    /// [`Self::set_user_active_with_successor`] for a unit administrator
+    /// (M4, `docs/architecture/delegated-administration.md`). The grant is
+    /// the proof that `OrgUnitService` checked the caller's authority over
+    /// the target — it can be minted nowhere else — so the rank gate,
+    /// which a unit administrator (a plain user) never passes, is not
+    /// consulted. The successor is the one `OrgUnitService` vetted: never
+    /// the caller, never defaulted to them.
+    pub async fn set_user_active_delegated(
+        &self,
+        grant: &crate::application::services::org_unit_service::DelegatedUserGrant,
+        active: bool,
+        successor_id: Option<Uuid>,
+    ) -> Result<(), DomainError> {
+        self.apply_user_active(grant.caller_id(), grant.target_id(), active, successor_id)
+            .await
+    }
+
+    /// The account switch itself, once a gate has passed.
+    async fn apply_user_active(
+        &self,
+        caller_id: Uuid,
+        user_id: Uuid,
+        active: bool,
+        successor_id: Option<Uuid>,
+    ) -> Result<(), DomainError> {
         // Only the activate direction needs the collision-resolution
         // dance — deactivation just flips a bit.
         if active {
@@ -5841,7 +5937,21 @@ impl AuthApplicationService {
         quota_bytes: i64,
     ) -> Result<(), DomainError> {
         self.require_can_modify(caller_id, user_id).await?;
+        self.apply_user_quota(user_id, quota_bytes).await
+    }
 
+    /// [`Self::update_user_quota`] for a unit administrator. The grant
+    /// proves `OrgUnitService` checked both the caller's authority over the
+    /// target and the amount against the unit's cap.
+    pub async fn update_user_quota_delegated(
+        &self,
+        grant: &crate::application::services::org_unit_service::DelegatedUserGrant,
+        quota_bytes: i64,
+    ) -> Result<(), DomainError> {
+        self.apply_user_quota(grant.target_id(), quota_bytes).await
+    }
+
+    async fn apply_user_quota(&self, user_id: Uuid, quota_bytes: i64) -> Result<(), DomainError> {
         if quota_bytes < 0 {
             return Err(DomainError::new(
                 ErrorKind::InvalidInput,
@@ -5852,6 +5962,45 @@ impl AuthApplicationService {
         self.user_storage
             .update_storage_quota(user_id, quota_bytes)
             .await
+    }
+
+    /// Sign a user out of every browser and device: revoke all their
+    /// sessions and stamp the cutoff, so their access tokens stop working
+    /// on the next request rather than when they expire. App passwords
+    /// are left alone (they are credentials the user manages, and turning
+    /// the account off is the way to stop those too). Same gate as the
+    /// other admin actions on another account.
+    pub async fn admin_sign_out_user(
+        &self,
+        caller_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<(), DomainError> {
+        self.require_can_modify(caller_id, user_id).await?;
+        self.sign_out_everywhere(user_id).await
+    }
+
+    /// [`Self::admin_sign_out_user`] for a unit administrator.
+    pub async fn sign_out_user_delegated(
+        &self,
+        grant: &crate::application::services::org_unit_service::DelegatedUserGrant,
+    ) -> Result<(), DomainError> {
+        self.sign_out_everywhere(grant.target_id()).await
+    }
+
+    async fn sign_out_everywhere(&self, user_id: Uuid) -> Result<(), DomainError> {
+        self.session_storage
+            .revoke_all_user_sessions(user_id)
+            .await?;
+        self.stamp_revocation_cutoff(user_id).await;
+        self.user_flags_cache.invalidate(&user_id).await;
+        Ok(())
+    }
+
+    /// The storage a new regular user gets when the creator names none —
+    /// what [`Self::admin_create_user`] falls back to. Exposed so a unit's
+    /// inherited default and cap can be applied around it.
+    pub fn default_user_quota(&self) -> i64 {
+        self.capped_quota(&UserRole::User)
     }
 
     /// Check if a user has enough quota for an upload of the given size

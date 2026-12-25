@@ -429,6 +429,55 @@ HTTP 201
 [Captures]
 alice_playlist_id: jsonpath "$.id"
 
+# 11n-bis — organizational units (M4) are a top-level create too:
+#        `OrgUnitService::create_unit` has no parent to check a grant
+#        on when the unit is top-level. Its gate is the nest's
+#        `MinRole::Internal` plus the service's "tenant administrators
+#        only" rule; group creation shares the same service. A guest is
+#        refused at every door, including the read-only `access` probe,
+#        and — the half a refuse-everyone gate would also pass — an
+#        administrator succeeds.
+GET {{base_url}}/api/org-units/access
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
+POST {{base_url}}/api/org-units
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "name": "rogue-unit" }
+
+HTTP 403
+
+POST {{base_url}}/api/groups
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "name": "rogue-group" }
+
+HTTP 403
+
+POST {{base_url}}/api/org-units
+Authorization: Bearer {{alice_token}}
+Content-Type: application/json
+{ "name": "ext-pin-unit" }
+
+HTTP 201
+[Captures]
+alice_unit_id: jsonpath "$.id"
+
+# A guest cannot be made a unit administrator, even by an administrator.
+POST {{base_url}}/api/org-units/{{alice_unit_id}}/admins
+Authorization: Bearer {{alice_token}}
+Content-Type: application/json
+{ "user_id": "{{bob_user_id}}" }
+
+HTTP 403
+
+DELETE {{base_url}}/api/org-units/{{alice_unit_id}}
+Authorization: Bearer {{alice_token}}
+
+HTTP 204
+
 # 11o — the SYSTEM address book ("OxiNimbus Users", id `system`) is the
 #        internal-user directory, not a real book: it's synthesised in
 #        the listing from `auth_service.list_users`. An external must

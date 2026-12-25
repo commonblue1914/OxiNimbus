@@ -52,6 +52,13 @@
 		onsave: (result: { unlimited: boolean; bytes: number }) => void;
 		/** data-testid prefix so both call-sites get stable selectors. */
 		testIdPrefix?: string;
+		/**
+		 * What zero means to this caller, shown under the input in place
+		 * of "Set to 0 for unlimited". A unit's storage limits read zero
+		 * as "inherit", and for a person under a cap unlimited is refused:
+		 * the default line would promise the wrong thing there.
+		 */
+		zeroHint?: string;
 	}
 
 	const QUOTA_UNITS = [
@@ -69,7 +76,8 @@
 		error = null,
 		onclose,
 		onsave,
-		testIdPrefix = 'quota'
+		testIdPrefix = 'quota',
+		zeroHint
 	}: Props = $props();
 
 	// Local draft state — the parent owns `initialBytes` and can pass
@@ -130,7 +138,9 @@
 					{/each}
 				</select>
 			</div>
-			<span class="muted">{t('admin.quota_unlimited_hint', 'Set to 0 for unlimited')}</span>
+			<span class="muted"
+				>{zeroHint ?? t('admin.quota_unlimited_hint', 'Set to 0 for unlimited')}</span
+			>
 		</label>
 		{#if error}
 			<p class="status--error">{error}</p>

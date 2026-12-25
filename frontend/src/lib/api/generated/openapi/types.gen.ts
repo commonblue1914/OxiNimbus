@@ -84,6 +84,10 @@ export type AddDriveMemberDto = {
     subject: SubjectDto;
 };
 
+export type AddOrgUnitAdminDto = {
+    user_id: string;
+};
+
 export type AddSubjectGroupMemberRequest = {
     group_id?: string | null;
     /**
@@ -1265,6 +1269,45 @@ export type CreateGroupRequest = {
      * RFC 5321 local-part shape (starts alnum, then alnum/dot/dash/underscore; 1–64 chars).
      */
     name: string;
+    /**
+     * The organizational unit the group belongs to. Required for a unit
+     * administrator (one of their units); omit for a tenant-wide group
+     * (tenant administrators only).
+     */
+    org_unit_id?: string | null;
+};
+
+export type CreateOrgUnitDto = {
+    description?: string | null;
+    name: string;
+    /**
+     * Parent unit; omit or `null` for a top-level unit (tenant
+     * administrators only).
+     */
+    parent_id?: string | null;
+};
+
+/**
+ * Create a person in a unit.
+ */
+export type CreateOrgUnitUserDto = {
+    /**
+     * Optional; a placeholder is generated when omitted, as for admin
+     * creation.
+     */
+    email?: string | null;
+    /**
+     * A first password. The person must choose their own at first
+     * sign-in when a unit administrator creates them. Leave empty with
+     * `sso_pending` to invite for single sign-on instead.
+     */
+    password?: string;
+    /**
+     * Bytes; 0 = unlimited. Omit for the unit's default.
+     */
+    quota_bytes?: number | null;
+    sso_pending?: boolean;
+    username: string;
 };
 
 export type CreatePlaylistDto = {
@@ -3936,11 +3979,11 @@ export type GrantableScopeDto = {
 export type GroupDto = {
     /**
      * True when the caller may rename, delete, or change the membership
-     * of this group. v1 computes this as `caller.role == "admin"`. v2
-     * will compute it from per-group `Manage` grants on
-     * `Resource::SubjectGroup(id)` once that resource type lands in
-     * `access_grants`. Frontend reads this unconditionally so the v2
-     * migration is backend-only.
+     * of this group: a tenant administrator, or an administrator of the
+     * group's unit or one above it (`OrgUnitService`). The share-picker
+     * search reports it for tenant administrators only. Frontend reads
+     * this unconditionally, so how it is computed can change without a
+     * frontend change.
      */
     can_manage: boolean;
     created_at: string;
@@ -3958,6 +4001,12 @@ export type GroupDto = {
      */
     member_count: number;
     name: string;
+    /**
+     * The organizational unit the group belongs to; `null` for a
+     * tenant-wide group. Always `null` in share-picker search results,
+     * which do not look it up.
+     */
+    org_unit_id?: string | null;
     updated_at: string;
 };
 
@@ -4666,6 +4715,22 @@ export type MoveFolderDto = {
     parent_id?: string | null;
 };
 
+export type MoveOrgUnitDto = {
+    /**
+     * The new parent; `null` makes the unit top-level (tenant
+     * administrators only).
+     */
+    parent_id?: string | null;
+};
+
+export type MoveOrgUnitUserDto = {
+    /**
+     * The unit to put them in; `null` takes them out of every unit
+     * (tenant administrators only).
+     */
+    org_unit_id?: string | null;
+};
+
 /**
  * Request to move an item to trash
  */
@@ -5238,6 +5303,152 @@ export type OpsBannerInput = {
  * is `#[non_exhaustive]` so adding one is additive.
  */
 export type OpsBannerSeverity = 'warning' | 'notification';
+
+/**
+ * What the caller may administer. Cheap; the web app reads it once to
+ * decide whether to offer "Manage organization".
+ */
+export type OrgAccessDto = {
+    /**
+     * Units the caller is assigned to administer. A tenant administrator
+     * needs no assignment, so for them this is usually empty and never
+     * the measure of what they manage (`is_tenant_admin` is).
+     */
+    administers: Array<string>;
+    /**
+     * May open the organization page at all: a tenant administrator, or
+     * the administrator of at least one unit.
+     */
+    can_manage: boolean;
+    /**
+     * A tenant administrator (or the owner): manages every unit.
+     */
+    is_tenant_admin: boolean;
+};
+
+/**
+ * An administrator of a unit.
+ */
+export type OrgUnitAdminDto = {
+    display_name?: string | null;
+    email: string;
+    granted_at: string;
+    granted_by?: string | null;
+    user_id: string;
+    username?: string | null;
+};
+
+/**
+ * One unit as the caller sees it.
+ */
+export type OrgUnitDto = {
+    admin_count: number;
+    /**
+     * The caller is one of this unit's own administrators.
+     */
+    administered_by_you: boolean;
+    child_count: number;
+    created_at: string;
+    /**
+     * Storage given to a new person here when the creator names none, as
+     * set on this unit (`null`: inherited).
+     */
+    default_quota_bytes?: number | null;
+    description?: string | null;
+    /**
+     * The default in force after inheritance (`null`: the server's).
+     */
+    effective_default_quota_bytes?: number | null;
+    /**
+     * The cap in force after inheritance — the smallest on the path to
+     * the top (`null`: no cap).
+     */
+    effective_max_quota_bytes?: number | null;
+    group_count: number;
+    id: string;
+    /**
+     * The caller manages this unit from above (a tenant administrator, or
+     * an administrator of an ancestor): may set its cap, appoint its
+     * administrators, move it and delete it. A unit's own administrators
+     * may rename it and set its default, but not these.
+     */
+    managed_from_above: boolean;
+    /**
+     * The most a unit administrator may give anyone here, as set on this
+     * unit (`null`: inherited).
+     */
+    max_quota_bytes?: number | null;
+    name: string;
+    /**
+     * The parent unit, or `null` for a top-level unit — and for a unit
+     * whose parent the caller cannot see (the top of their reach).
+     */
+    parent_id?: string | null;
+    updated_at: string;
+    user_count: number;
+};
+
+/**
+ * The units the caller may administer.
+ */
+export type OrgUnitTreeDto = {
+    is_tenant_admin: boolean;
+    /**
+     * People in no unit — only tenant administrators see this (and them).
+     */
+    unassigned_user_count?: number | null;
+    /**
+     * Sorted by name; build the tree from `parent_id`.
+     */
+    units: Array<OrgUnitDto>;
+};
+
+/**
+ * A person as the organization page lists them.
+ */
+export type OrgUnitUserDto = {
+    active: boolean;
+    /**
+     * Units they administer.
+     */
+    administers: Array<string>;
+    /**
+     * May the caller turn this account off and on, set its storage, move
+     * it between units and sign it out?
+     */
+    can_manage: boolean;
+    created_at: string;
+    display_name?: string | null;
+    email: string;
+    id: string;
+    is_external: boolean;
+    last_login_at?: string | null;
+    /**
+     * The unit they are in, `null` for none.
+     */
+    org_unit_id?: string | null;
+    /**
+     * `owner`, `admin` or `user`.
+     */
+    role: string;
+    /**
+     * Invited for single sign-on and not signed in yet.
+     */
+    sso_pending: boolean;
+    /**
+     * Bytes; 0 = unlimited.
+     */
+    storage_quota_bytes: number;
+    storage_used_bytes: number;
+    username?: string | null;
+};
+
+export type OrgUnitUserPageDto = {
+    limit: number;
+    offset: number;
+    total: number;
+    users: Array<OrgUnitUserDto>;
+};
 
 /**
  * Sort axis for `GET /api/grants/outgoing/resources` — the `/shared`
@@ -7217,6 +7428,14 @@ export type SetFileLabelDto = {
     review?: boolean;
 };
 
+export type SetGroupOrgUnitDto = {
+    /**
+     * The unit the group belongs to; `null` makes it tenant-wide (tenant
+     * administrators only).
+     */
+    org_unit_id?: string | null;
+};
+
 /**
  * Body of `PUT /api/admin/tenant/network`: the whole rule set.
  */
@@ -7231,6 +7450,25 @@ export type SetNetworkRulesDto = {
  */
 export type SetOcrSettingDto = {
     enabled: boolean;
+};
+
+export type SetOrgUnitUserActiveDto = {
+    active: boolean;
+    /**
+     * Who looks after the person's files while the account is off. A
+     * unit administrator must name someone in their units other than
+     * themselves; a tenant administrator may omit it (they take custody,
+     * as in the admin panel). Not allowed when turning an account on.
+     */
+    successor_id?: string | null;
+};
+
+export type SetOrgUnitUserQuotaDto = {
+    /**
+     * Bytes; 0 = unlimited (refused for a unit administrator while a cap
+     * is in force).
+     */
+    quota_bytes: number;
 };
 
 /**
@@ -8196,6 +8434,23 @@ export type UpdateGroupRequest = {
      * Reserved for future use; v1 only persists the name in `rename`.
      */
     description?: string | null;
+    name?: string | null;
+};
+
+/**
+ * Change a unit. Every field is optional; for the nullable ones,
+ * `null` clears the value and an absent key leaves it alone.
+ */
+export type UpdateOrgUnitDto = {
+    /**
+     * Bytes; `null` inherits from the parent again.
+     */
+    default_quota_bytes?: number | null;
+    description?: string | null;
+    /**
+     * Bytes; `null` removes this unit's own cap. Set from above only.
+     */
+    max_quota_bytes?: number | null;
     name?: string | null;
 };
 
@@ -16986,6 +17241,11 @@ export type SubjectGroupListData = {
          * Optional case-insensitive substring filter on group name.
          */
         q?: string | null;
+        /**
+         * Only the groups attached to this organizational unit. It must be
+         * within the caller's reach (404 otherwise).
+         */
+        org_unit_id?: string | null;
     };
     url: '/api/groups';
 };
@@ -16996,9 +17256,13 @@ export type SubjectGroupListErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required
+     * The caller administers nothing
      */
     403: ApiErrorBody;
+    /**
+     * `org_unit_id` names no unit within the caller's reach
+     */
+    404: ApiErrorBody;
 };
 
 export type SubjectGroupListError = SubjectGroupListErrors[keyof SubjectGroupListErrors];
@@ -17029,7 +17293,7 @@ export type SubjectGroupCreateErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required
+     * The caller administers nothing
      */
     403: ApiErrorBody;
     /**
@@ -17095,7 +17359,7 @@ export type SubjectGroupDeleteErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required, or group is virtual
+     * The caller administers nothing, or group is virtual
      */
     403: ApiErrorBody;
     /**
@@ -17133,7 +17397,7 @@ export type SubjectGroupGetErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required
+     * The caller administers nothing
      */
     403: ApiErrorBody;
     /**
@@ -17175,7 +17439,7 @@ export type SubjectGroupUpdateErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required, or group is virtual
+     * The caller administers nothing, or group is virtual
      */
     403: ApiErrorBody;
     /**
@@ -17217,7 +17481,7 @@ export type SubjectGroupEffectiveMembersErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required
+     * The caller administers nothing
      */
     403: ApiErrorBody;
     /**
@@ -17255,7 +17519,7 @@ export type SubjectGroupListMembersErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required
+     * The caller administers nothing
      */
     403: ApiErrorBody;
     /**
@@ -17297,7 +17561,7 @@ export type SubjectGroupAddMemberErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required, or virtual group
+     * The caller administers nothing, or virtual group
      */
     403: ApiErrorBody;
     /**
@@ -17345,7 +17609,7 @@ export type SubjectGroupRemoveGroupMemberErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required, or virtual group
+     * The caller administers nothing, or virtual group
      */
     403: ApiErrorBody;
     /**
@@ -17387,7 +17651,7 @@ export type SubjectGroupRemoveUserMemberErrors = {
      */
     401: ApiErrorBody;
     /**
-     * Admin required, or virtual group
+     * The caller administers nothing, or virtual group
      */
     403: ApiErrorBody;
     /**
@@ -17406,6 +17670,48 @@ export type SubjectGroupRemoveUserMemberResponses = {
 };
 
 export type SubjectGroupRemoveUserMemberResponse = SubjectGroupRemoveUserMemberResponses[keyof SubjectGroupRemoveUserMemberResponses];
+
+export type SubjectGroupSetOrgUnitData = {
+    body: SetGroupOrgUnitDto;
+    path: {
+        /**
+         * Group ID
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/groups/{id}/org-unit';
+};
+
+export type SubjectGroupSetOrgUnitErrors = {
+    /**
+     * A built-in group
+     */
+    400: ApiErrorBody;
+    /**
+     * Unauthorized
+     */
+    401: ApiErrorBody;
+    /**
+     * The caller administers nothing, or a unit administrator asked for tenant-wide
+     */
+    403: ApiErrorBody;
+    /**
+     * No such group or unit within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type SubjectGroupSetOrgUnitError = SubjectGroupSetOrgUnitErrors[keyof SubjectGroupSetOrgUnitErrors];
+
+export type SubjectGroupSetOrgUnitResponses = {
+    /**
+     * The group, in its new unit
+     */
+    200: GroupDto;
+};
+
+export type SubjectGroupSetOrgUnitResponse = SubjectGroupSetOrgUnitResponses[keyof SubjectGroupSetOrgUnitResponses];
 
 export type GetLocalesData = {
     body?: never;
@@ -17599,6 +17905,651 @@ export type MarkReadResponses = {
 };
 
 export type MarkReadResponse = MarkReadResponses[keyof MarkReadResponses];
+
+export type ListUnitsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/org-units';
+};
+
+export type ListUnitsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit
+     */
+    403: ApiErrorBody;
+};
+
+export type ListUnitsError = ListUnitsErrors[keyof ListUnitsErrors];
+
+export type ListUnitsResponses = {
+    /**
+     * Every unit the caller administers (a tenant administrator: all of them), with inherited storage limits
+     */
+    200: OrgUnitTreeDto;
+};
+
+export type ListUnitsResponse = ListUnitsResponses[keyof ListUnitsResponses];
+
+export type CreateUnitData = {
+    body: CreateOrgUnitDto;
+    path?: never;
+    query?: never;
+    url: '/api/org-units';
+};
+
+export type CreateUnitErrors = {
+    /**
+     * Bad name or description, or the tree would be too deep
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit, or a unit administrator asked for a top-level unit
+     */
+    403: ApiErrorBody;
+    /**
+     * No such parent unit within the caller's reach
+     */
+    404: ApiErrorBody;
+    /**
+     * A sibling already has this name
+     */
+    409: ApiErrorBody;
+};
+
+export type CreateUnitError = CreateUnitErrors[keyof CreateUnitErrors];
+
+export type CreateUnitResponses = {
+    /**
+     * Created
+     */
+    201: OrgUnitDto;
+};
+
+export type CreateUnitResponse = CreateUnitResponses[keyof CreateUnitResponses];
+
+export type GetAccessData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/org-units/access';
+};
+
+export type GetAccessErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+};
+
+export type GetAccessResponses = {
+    /**
+     * What the caller may administer. Never refuses an internal user: the web app reads it to decide whether to offer the organization page
+     */
+    200: OrgAccessDto;
+};
+
+export type GetAccessResponse = GetAccessResponses[keyof GetAccessResponses];
+
+export type ListUsers2Data = {
+    body?: never;
+    path?: never;
+    query?: {
+        /**
+         * Only people in this unit. Omit for every unit the caller manages.
+         */
+        unit_id?: string | null;
+        /**
+         * With `unit_id`: include the units below it too.
+         */
+        include_below?: boolean;
+        /**
+         * People in no unit (tenant administrators only).
+         */
+        unassigned?: boolean;
+        /**
+         * Name or address contains this.
+         */
+        q?: string | null;
+        limit?: number | null;
+        offset?: number | null;
+    };
+    url: '/api/org-units/users';
+};
+
+export type ListUsers2Errors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit, or a unit administrator asked for people in no unit
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type ListUsers2Error = ListUsers2Errors[keyof ListUsers2Errors];
+
+export type ListUsers2Responses = {
+    /**
+     * One page of people, newest first, each with whether the caller may manage them
+     */
+    200: OrgUnitUserPageDto;
+};
+
+export type ListUsers2Response = ListUsers2Responses[keyof ListUsers2Responses];
+
+export type SetUserActiveData = {
+    body: SetOrgUnitUserActiveDto;
+    path: {
+        /**
+         * Person
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/users/{id}/active';
+};
+
+export type SetUserActiveErrors = {
+    /**
+     * A unit administrator turning someone off named no successor or themselves; or a successor when turning on
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit or may not manage this person
+     */
+    403: ApiErrorBody;
+    /**
+     * No such person or successor within the caller's reach
+     */
+    404: ApiErrorBody;
+    /**
+     * The successor can't take over (for example, not enough storage)
+     */
+    409: ApiErrorBody;
+};
+
+export type SetUserActiveError = SetUserActiveErrors[keyof SetUserActiveErrors];
+
+export type SetUserActiveResponses = {
+    /**
+     * Turned off (the successor looks after their files) or back on
+     */
+    200: OrgUnitUserDto;
+};
+
+export type SetUserActiveResponse = SetUserActiveResponses[keyof SetUserActiveResponses];
+
+export type SetUserQuotaData = {
+    body: SetOrgUnitUserQuotaDto;
+    path: {
+        /**
+         * Person
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/users/{id}/quota';
+};
+
+export type SetUserQuotaErrors = {
+    /**
+     * Negative, or (unit administrators) above the cap in force for the person's unit
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit or may not manage this person
+     */
+    403: ApiErrorBody;
+    /**
+     * No such person within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type SetUserQuotaError = SetUserQuotaErrors[keyof SetUserQuotaErrors];
+
+export type SetUserQuotaResponses = {
+    /**
+     * Changed
+     */
+    200: OrgUnitUserDto;
+};
+
+export type SetUserQuotaResponse = SetUserQuotaResponses[keyof SetUserQuotaResponses];
+
+export type SignOutUserData = {
+    body?: never;
+    path: {
+        /**
+         * Person
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/users/{id}/sign-out';
+};
+
+export type SignOutUserErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit or may not manage this person
+     */
+    403: ApiErrorBody;
+    /**
+     * No such person within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type SignOutUserError = SignOutUserErrors[keyof SignOutUserErrors];
+
+export type SignOutUserResponses = {
+    /**
+     * Signed out of every browser and device
+     */
+    204: void;
+};
+
+export type SignOutUserResponse = SignOutUserResponses[keyof SignOutUserResponses];
+
+export type MoveUserData = {
+    body: MoveOrgUnitUserDto;
+    path: {
+        /**
+         * Person
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/users/{id}/unit';
+};
+
+export type MoveUserErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit, may not manage this person, or (unit administrators) asked for no unit
+     */
+    403: ApiErrorBody;
+    /**
+     * No such person or unit within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type MoveUserError = MoveUserErrors[keyof MoveUserErrors];
+
+export type MoveUserResponses = {
+    /**
+     * Moved
+     */
+    200: OrgUnitUserDto;
+};
+
+export type MoveUserResponse = MoveUserResponses[keyof MoveUserResponses];
+
+export type DeleteUnitData = {
+    body?: never;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}';
+};
+
+export type DeleteUnitErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit, or only this unit (deleting is decided one level up)
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within the caller's reach
+     */
+    404: ApiErrorBody;
+    /**
+     * The unit still holds people, groups or sub-units
+     */
+    409: ApiErrorBody;
+};
+
+export type DeleteUnitError = DeleteUnitErrors[keyof DeleteUnitErrors];
+
+export type DeleteUnitResponses = {
+    /**
+     * Deleted, with its administrator assignments
+     */
+    204: void;
+};
+
+export type DeleteUnitResponse = DeleteUnitResponses[keyof DeleteUnitResponses];
+
+export type GetUnitData = {
+    body?: never;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}';
+};
+
+export type GetUnitErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type GetUnitError = GetUnitErrors[keyof GetUnitErrors];
+
+export type GetUnitResponses = {
+    /**
+     * The unit
+     */
+    200: OrgUnitDto;
+};
+
+export type GetUnitResponse = GetUnitResponses[keyof GetUnitResponses];
+
+export type UpdateUnitData = {
+    body: UpdateOrgUnitDto;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}';
+};
+
+export type UpdateUnitErrors = {
+    /**
+     * Bad name, description or limit; a default above the cap; or (unit administrators) a cap above the one in force above the unit
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit, or is one of the unit's own administrators changing its cap
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within the caller's reach
+     */
+    404: ApiErrorBody;
+    /**
+     * A sibling already has this name
+     */
+    409: ApiErrorBody;
+};
+
+export type UpdateUnitError = UpdateUnitErrors[keyof UpdateUnitErrors];
+
+export type UpdateUnitResponses = {
+    /**
+     * Changed
+     */
+    200: OrgUnitDto;
+};
+
+export type UpdateUnitResponse = UpdateUnitResponses[keyof UpdateUnitResponses];
+
+export type ListAdminsData = {
+    body?: never;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}/admins';
+};
+
+export type ListAdminsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type ListAdminsError = ListAdminsErrors[keyof ListAdminsErrors];
+
+export type ListAdminsResponses = {
+    /**
+     * The unit's own administrators
+     */
+    200: Array<OrgUnitAdminDto>;
+};
+
+export type ListAdminsResponse = ListAdminsResponses[keyof ListAdminsResponses];
+
+export type AddAdminData = {
+    body: AddOrgUnitAdminDto;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}/admins';
+};
+
+export type AddAdminErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit or only this one, or may not manage that person (themselves, an administrator, a guest, or an administrator of a unit not below theirs)
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit or person within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type AddAdminError = AddAdminErrors[keyof AddAdminErrors];
+
+export type AddAdminResponses = {
+    /**
+     * Appointed (or already was); the unit's administrators now
+     */
+    201: Array<OrgUnitAdminDto>;
+};
+
+export type AddAdminResponse = AddAdminResponses[keyof AddAdminResponses];
+
+export type RemoveAdminData = {
+    body?: never;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+        /**
+         * The administrator to remove
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}/admins/{user_id}';
+};
+
+export type RemoveAdminErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit, or only this one
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within reach, or the person doesn't administer it
+     */
+    404: ApiErrorBody;
+};
+
+export type RemoveAdminError = RemoveAdminErrors[keyof RemoveAdminErrors];
+
+export type RemoveAdminResponses = {
+    /**
+     * Removed; takes effect on their next request
+     */
+    204: void;
+};
+
+export type RemoveAdminResponse = RemoveAdminResponses[keyof RemoveAdminResponses];
+
+export type MoveUnitData = {
+    body: MoveOrgUnitDto;
+    path: {
+        /**
+         * Unit id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}/parent';
+};
+
+export type MoveUnitErrors = {
+    /**
+     * The new parent is the unit itself or below it, or the tree would be too deep
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit or only this one, or a unit administrator asked for top-level
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit or parent within the caller's reach
+     */
+    404: ApiErrorBody;
+    /**
+     * The new parent already has a unit with this name
+     */
+    409: ApiErrorBody;
+};
+
+export type MoveUnitError = MoveUnitErrors[keyof MoveUnitErrors];
+
+export type MoveUnitResponses = {
+    /**
+     * Moved
+     */
+    200: OrgUnitDto;
+};
+
+export type MoveUnitResponse = MoveUnitResponses[keyof MoveUnitResponses];
+
+export type CreateUser2Data = {
+    body: CreateOrgUnitUserDto;
+    path: {
+        /**
+         * Unit to create the person in
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/{id}/users';
+};
+
+export type CreateUser2Errors = {
+    /**
+     * Bad username, address or password, or (unit administrators) storage above the unit's cap
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller administers no unit
+     */
+    403: ApiErrorBody;
+    /**
+     * No such unit within the caller's reach
+     */
+    404: ApiErrorBody;
+    /**
+     * The username or address is taken
+     */
+    409: ApiErrorBody;
+};
+
+export type CreateUser2Error = CreateUser2Errors[keyof CreateUser2Errors];
+
+export type CreateUser2Responses = {
+    /**
+     * Created and placed in the unit. A person a unit administrator creates with a password must choose their own at first sign-in
+     */
+    201: OrgUnitUserDto;
+};
+
+export type CreateUser2Response = CreateUser2Responses[keyof CreateUser2Responses];
 
 export type ListPeopleData = {
     body?: never;

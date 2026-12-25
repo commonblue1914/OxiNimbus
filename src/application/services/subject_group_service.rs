@@ -145,6 +145,29 @@ impl SubjectGroupService {
             .map_err(map_repo_err)
     }
 
+    /// [`Self::list_with_counts`] with each group's organizational unit,
+    /// optionally narrowed to groups attached to `units` (M4 delegated
+    /// administration: a unit administrator lists only their units'
+    /// groups).
+    pub async fn list_page(
+        &self,
+        limit: u32,
+        offset: u32,
+        name_query: Option<&str>,
+        units: Option<&[Uuid]>,
+    ) -> Result<
+        (
+            Vec<crate::infrastructure::repositories::pg::GroupListRow>,
+            u64,
+        ),
+        DomainError,
+    > {
+        self.repo
+            .list_page(limit, offset, name_query, units)
+            .await
+            .map_err(map_repo_err)
+    }
+
     /// Direct-member count for a single group. Cheap (one `COUNT(*)`); used
     /// by create / get / update endpoints so the response DTO carries the
     /// same `member_count` field as the list view.
