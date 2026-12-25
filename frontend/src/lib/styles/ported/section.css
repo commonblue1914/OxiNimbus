@@ -421,6 +421,43 @@
         place-self: start end;
     }
 
+    /* Organization page (`routes/organization`): the people, groups and
+       administrators of one unit. Same reading order as the admin users
+       table: who and the row's menu first, facts below. `unit` is absent
+       unless sub-units are included; a named area with no cell collapses. */
+    .section-page .section-table--org-people tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'who actions'
+            'status unit'
+            'quota last';
+    }
+
+    .section-page .section-table--org-groups tbody tr,
+    .section-page .section-table--org-admins tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'who actions'
+            'fact fact';
+    }
+
+    .section-page .section-table--org-people tbody td[data-area='who'],
+    .section-page .section-table--org-groups tbody td[data-area='who'],
+    .section-page .section-table--org-admins tbody td[data-area='who'] {
+        min-width: 0;
+    }
+
+    .section-page .section-table--org-people tbody td[data-area='unit'],
+    .section-page .section-table--org-people tbody td[data-area='last'] {
+        justify-self: end;
+    }
+
+    .section-page .section-table--org-people tbody td[data-area='actions'],
+    .section-page .section-table--org-groups tbody td[data-area='actions'],
+    .section-page .section-table--org-admins tbody td[data-area='actions'] {
+        place-self: start end;
+    }
+
     .section-page .section-table--cards tbody tr:last-child {
         margin-bottom: 0;
     }

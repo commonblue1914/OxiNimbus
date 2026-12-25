@@ -39,6 +39,8 @@ pub mod nextcloud_file_id_service;
 pub mod nextcloud_login_flow_service;
 pub mod notification_application_service;
 pub mod ops_banner_service;
+pub mod org_unit_rules;
+pub mod org_unit_service;
 pub mod owner_departure_service;
 pub mod people_service;
 pub mod placement_service;

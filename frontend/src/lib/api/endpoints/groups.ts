@@ -24,6 +24,8 @@ export interface GroupItem {
 	member_count?: number;
 	is_virtual?: boolean;
 	can_manage?: boolean;
+	/** The organizational unit the group belongs to; none = organization-wide. */
+	org_unit_id?: string | null;
 }
 
 /** The members endpoint returns a tagged union: `{ kind: 'user' | 'group', id }`. */
@@ -53,9 +55,16 @@ export interface GroupPage {
  * `{ groups | items, total }`. When no total is provided we fall back to the
  * page length so pagination collapses gracefully to a single page.
  */
-export async function listGroupsPage(limit = 50, offset = 0, q?: string): Promise<GroupPage> {
+export async function listGroupsPage(
+	limit = 50,
+	offset = 0,
+	q?: string,
+	/** Only the groups attached to this organizational unit. */
+	orgUnitId?: string
+): Promise<GroupPage> {
 	const params = new URLSearchParams({ limit: String(limit), offset: String(offset) });
 	if (q) params.set('q', q);
+	if (orgUnitId) params.set('org_unit_id', orgUnitId);
 	const data = await apiJson<
 		GroupItem[] | { groups?: GroupItem[]; items?: GroupItem[]; total?: number }
 	>(`/api/groups?${params}`, { credentials: 'same-origin' });
@@ -69,8 +78,22 @@ export async function listGroups(limit = 50, offset = 0, q?: string): Promise<Gr
 	return (await listGroupsPage(limit, offset, q)).items;
 }
 
-export function createGroup(name: string, description?: string | null): Promise<void> {
-	return mutate('/api/groups', 'POST', { name, description: description ?? null });
+/**
+ * Create a group. `orgUnitId` attaches it to an organizational unit; a
+ * unit administrator must name one of their units (the server refuses a
+ * group for the whole organization from them).
+ */
+export function createGroup(
+	name: string,
+	description?: string | null,
+	orgUnitId?: string | null
+): Promise<void> {
+	const body: { name: string; description: string | null; org_unit_id?: string } = {
+		name,
+		description: description ?? null
+	};
+	if (orgUnitId) body.org_unit_id = orgUnitId;
+	return mutate('/api/groups', 'POST', body);
 }
 
 export function renameGroup(id: string, name: string): Promise<void> {

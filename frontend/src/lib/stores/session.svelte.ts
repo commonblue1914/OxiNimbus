@@ -14,6 +14,7 @@ import { seedNonceFromCookie } from '$lib/auth/dpop-proof';
 import { drives } from '$lib/stores/drives.svelte';
 import { secureView } from '$lib/stores/secureView.svelte';
 import { commentsFeature } from '$lib/stores/comments.svelte';
+import { orgAccess } from '$lib/stores/orgAccess.svelte';
 import type { PublicUser, SelfUser } from '$lib/api/types';
 import { ensureActiveUser } from '$lib/utils/localStoragePrefs';
 
@@ -228,6 +229,7 @@ class SessionStore {
 		drives.reset();
 		secureView.reset();
 		commentsFeature.reset();
+		orgAccess.reset();
 		// Mark the store as `loaded` so any subsequent `session.load()` —
 		// notably the login page's existing-session probe and the root
 		// layout's post-nav mount — short-circuits to `null` instead of

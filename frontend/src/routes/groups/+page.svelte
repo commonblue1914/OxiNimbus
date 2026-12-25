@@ -15,6 +15,10 @@
 		type GroupItem,
 		type GroupMember
 	} from '$lib/api/endpoints/groups';
+	import { fetchOrgTree, unitPathLabel, type OrgUnitDto } from '$lib/api/endpoints/orgUnits';
+	import Modal from '$lib/components/Modal.svelte';
+	import { unitOptions } from '$lib/components/organization/orgFormat';
+	import { useAsyncAction } from '$lib/composables/useAsyncAction.svelte';
 	import { groupDescription, groupDisplayName, groupIconName } from '$lib/utils/groupFormat';
 	import {
 		ensureResolvers,
@@ -39,6 +43,15 @@
 
 	const hasMore = $derived(groups.length < total);
 
+	// Organizational units, when the organization uses them. A group may
+	// belong to one, and is then managed by that unit's administrators; a
+	// unit administrator sees and creates only such groups. With no units
+	// the page is what it always was.
+	let units = $state<OrgUnitDto[]>([]);
+	let isTenantAdmin = $state(true);
+	let unitFilter = $state('');
+	const unitChoices = $derived(unitOptions(units));
+
 	// Add-member combobox state (scoped to the expanded group)
 	let addQuery = $state('');
 	let addResults = $state<Recipient[]>([]);
@@ -49,7 +62,7 @@
 		loading = true;
 		error = null;
 		try {
-			const page = await listGroupsPage(PAGE_SIZE, 0);
+			const page = await listGroupsPage(PAGE_SIZE, 0, undefined, unitFilter || undefined);
 			groups = page.items;
 			total = page.total;
 		} catch (e) {
@@ -62,7 +75,12 @@
 	async function loadMore() {
 		loadingMore = true;
 		try {
-			const page = await listGroupsPage(PAGE_SIZE, groups.length);
+			const page = await listGroupsPage(
+				PAGE_SIZE,
+				groups.length,
+				undefined,
+				unitFilter || undefined
+			);
 			groups = [...groups, ...page.items];
 			total = page.total;
 		} catch (e) {
@@ -108,7 +126,35 @@
 		}
 	}
 
+	// With units, creating a group also says where it belongs, so it
+	// takes a form of its own (errors stay inside it); without units the
+	// one-field prompt below is enough.
+	let createOpen = $state(false);
+	let draft = $state({ name: '', unit: '' });
+	const createAction = useAsyncAction();
+
+	async function submitCreate(e: Event) {
+		e.preventDefault();
+		const name = draft.name.trim();
+		if (!name) return;
+		const ok = await createAction.run(async () => {
+			await createGroup(name, null, draft.unit || null);
+		});
+		if (ok) {
+			createOpen = false;
+			await load();
+		}
+	}
+
 	async function onCreate() {
+		if (units.length > 0) {
+			// A unit administrator's group always belongs to one of their
+			// units; an organization administrator may leave it to everyone.
+			draft = { name: '', unit: unitFilter || (isTenantAdmin ? '' : (unitChoices[0]?.id ?? '')) };
+			createAction.clearError();
+			createOpen = true;
+			return;
+		}
 		await promptDialog({
 			title: t('groups.create_dialog_title', 'New group'),
 			placeholder: t('groups.name_placeholder', 'engineering'),
@@ -216,6 +262,13 @@
 	onMount(async () => {
 		await load();
 		try {
+			const tree = await fetchOrgTree();
+			units = tree.units;
+			isTenantAdmin = tree.is_tenant_admin;
+		} catch {
+			/* no units to show: groups stay organization-wide */
+		}
+		try {
 			await ensureResolvers();
 			resolverReady = true;
 		} catch {
@@ -229,9 +282,25 @@
 <div class="groups">
 	<header class="groups__head">
 		<h1>{t('nav.groups', 'Groups')}</h1>
-		<button class="btn btn--primary" data-testid="groups-create-btn" onclick={onCreate}
-			>{t('groups.create', 'Create group')}</button
-		>
+		<div class="groups__head-actions">
+			{#if units.length > 0}
+				<select
+					class="unit-filter"
+					aria-label={t('groups.unit_filter', 'Show groups of')}
+					data-testid="groups-unit-filter"
+					bind:value={unitFilter}
+					onchange={() => void load()}
+				>
+					<option value="">{t('groups.unit_filter_all', 'All units')}</option>
+					{#each unitChoices as o (o.id)}
+						<option value={o.id}>{o.label}</option>
+					{/each}
+				</select>
+			{/if}
+			<button class="btn btn--primary" data-testid="groups-create-btn" onclick={onCreate}
+				>{t('groups.create', 'Create group')}</button
+			>
+		</div>
 	</header>
 
 	{#if error}
@@ -258,6 +327,11 @@
 									{#if g.is_virtual}<span class="badge badge--system"
 											>{t('groups.virtual_badge', 'System')}</span
 										>{/if}
+									{#if g.org_unit_id && units.length > 0}
+										<span class="badge badge--unit" data-testid={`groups-unit-${g.id}`}
+											>{unitPathLabel(units, g.org_unit_id)}</span
+										>
+									{/if}
 								</span>
 								{#if description}<span class="muted">{description}</span>{/if}
 								{#if !g.is_virtual && g.member_count != null}
@@ -380,6 +454,71 @@
 		{/if}
 	{/if}
 </div>
+
+<Modal
+	open={createOpen}
+	title={t('groups.create_dialog_title', 'New group')}
+	onclose={() => !createAction.busy && (createOpen = false)}
+>
+	<form
+		id="groups-create-form"
+		class="create-form"
+		data-testid="groups-create-form"
+		onsubmit={submitCreate}
+	>
+		<label>
+			<span>{t('groups.name_label', 'Name')}</span>
+			<input
+				type="text"
+				required
+				placeholder={t('groups.name_placeholder', 'engineering')}
+				bind:value={draft.name}
+				disabled={createAction.busy}
+				data-testid="groups-create-name"
+				oninput={createAction.clearError}
+			/>
+		</label>
+		<label>
+			<span>{t('groups.unit_label', 'Belongs to')}</span>
+			<select
+				bind:value={draft.unit}
+				disabled={createAction.busy}
+				data-testid="groups-create-unit"
+				onchange={createAction.clearError}
+			>
+				{#if isTenantAdmin}
+					<option value="">{t('groups.unit_whole_organization', 'The whole organization')}</option>
+				{/if}
+				{#each unitChoices as o (o.id)}
+					<option value={o.id}>{o.label}</option>
+				{/each}
+			</select>
+			<span class="muted"
+				>{t(
+					'groups.unit_hint',
+					"A unit's administrators manage the groups that belong to it."
+				)}</span
+			>
+		</label>
+		{#if createAction.error}
+			<p class="form-error" role="alert" data-testid="groups-create-error">
+				{createAction.error}
+			</p>
+		{/if}
+	</form>
+	{#snippet footer()}
+		<button class="btn" disabled={createAction.busy} onclick={() => (createOpen = false)}
+			>{t('common.cancel', 'Cancel')}</button
+		>
+		<button
+			class="btn btn--primary"
+			type="submit"
+			form="groups-create-form"
+			disabled={createAction.busy}
+			data-testid="groups-create-submit">{t('actions.create', 'Create')}</button
+		>
+	{/snippet}
+</Modal>
 
 <style>
 	.groups {
@@ -543,6 +682,42 @@
 	.badge--nested {
 		background: var(--color-info-bg);
 		color: var(--color-info-text);
+	}
+
+	.badge--unit {
+		background: var(--color-bg-muted);
+		color: var(--color-text-muted);
+	}
+
+	.groups__head-actions {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: flex-end;
+		gap: var(--space-2);
+	}
+
+	.unit-filter,
+	.create-form input,
+	.create-form select {
+		padding: var(--space-2) var(--space-3);
+		border: 1px solid var(--color-border);
+		border-radius: var(--radius-md);
+		background: var(--color-bg-input);
+		color: var(--color-text);
+	}
+
+	.create-form {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-3);
+	}
+
+	.create-form label {
+		display: flex;
+		flex-direction: column;
+		gap: var(--space-1);
+		font-size: 0.8125rem;
 	}
 
 	.add-member {

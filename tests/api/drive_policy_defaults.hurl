@@ -293,6 +293,12 @@ HTTP 405
 # and then failing. A fixed far-future expiry keeps the test from
 # rotting; "within the cap" cannot be expressed as a literal
 # relative to now.
+#
+# The date has to stay MORE than 7 days away (the tight cap below) and
+# LESS than 3650 days away. It was 2027-01-01 until 2026-12-25, the day
+# that date came within 7 days: the "now over the cap" request below
+# started answering 201, and the default it left behind failed
+# drive_policy_repair too. 2035-01-01 holds until late 2034.
 PUT {{base_url}}/api/admin/drive-policies/defaults/shared
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
@@ -301,7 +307,7 @@ Content-Type: application/json
 HTTP 200
 
 
-# 2027-01-01 — comfortably inside a 3650-day cap.
+# 2035-01-01 — inside a 3650-day cap.
 POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
@@ -309,7 +315,7 @@ Content-Type: application/json
   "item_id":    "{{overrider_root}}",
   "item_type":  "folder",
   "item_name":  "dpd_within_cap",
-  "expires_at": 1798761600
+  "expires_at": 2051222400
 }
 
 HTTP 201
@@ -336,7 +342,7 @@ Content-Type: application/json
   "item_id":    "{{overrider_root}}",
   "item_type":  "folder",
   "item_name":  "dpd_now_over_cap",
-  "expires_at": 1798761600
+  "expires_at": 2051222400
 }
 
 HTTP 405
@@ -501,7 +507,7 @@ HTTP 200
 jsonpath "$.max_public_link_days" == 3650
 
 
-# 2027-01-01, inside a 3650-day cap → allowed.
+# 2035-01-01, inside a 3650-day cap → allowed.
 POST {{base_url}}/api/shares
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
@@ -509,7 +515,7 @@ Content-Type: application/json
   "item_id":    "{{overrider_root}}",
   "item_type":  "folder",
   "item_name":  "dpd_cap_ok",
-  "expires_at": 1798761600
+  "expires_at": 2051222400
 }
 
 HTTP 201
@@ -538,7 +544,7 @@ Content-Type: application/json
 HTTP 405
 
 
-# Tighten to 1 day — the same 2027 request is now over.
+# Tighten to 1 day — the same 2035 request is now over.
 PATCH {{base_url}}/api/drives/{{overrider_id}}/policies
 Authorization: Bearer {{admin_token}}
 Content-Type: application/json
@@ -554,7 +560,7 @@ Content-Type: application/json
   "item_id":    "{{overrider_root}}",
   "item_type":  "folder",
   "item_name":  "dpd_cap_exceeded",
-  "expires_at": 1798761600
+  "expires_at": 2051222400
 }
 
 HTTP 405
@@ -578,7 +584,7 @@ Content-Type: application/json
   "item_id":    "{{overrider_root}}",
   "item_type":  "folder",
   "item_name":  "dpd_cap_cleared",
-  "expires_at": 1798761600
+  "expires_at": 2051222400
 }
 
 HTTP 201
@@ -797,7 +803,7 @@ Content-Type: application/json
 HTTP 201
 
 
-# CONTROL: password set, expiry 2027 — compliant with everything
+# CONTROL: password set, expiry 2035 — compliant with everything
 # Step 13 is about to turn on. Its absence from the findings is
 # what proves the scan discriminates.
 POST {{base_url}}/api/shares
@@ -808,7 +814,7 @@ Content-Type: application/json
   "item_type":  "folder",
   "item_name":  "dpd_scan_good",
   "password":   "ScanPwd1!",
-  "expires_at": 1798761600
+  "expires_at": 2051222400
 }
 
 HTTP 201

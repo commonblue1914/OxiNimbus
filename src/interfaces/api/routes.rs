@@ -1127,6 +1127,23 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
         group_router,
     );
 
+    // Organizational units and delegated administration (M4). Internal
+    // users with the `admin` area — NOT the admin role: a unit
+    // administrator is a plain user, and `OrgUnitService` decides per
+    // unit and per person what each caller may do (the grant). The
+    // `admin` area keeps app passwords out, as on `/api/admin`. Every
+    // route below is administration, so the subtree declaration is true
+    // by construction. See `docs/architecture/delegated-administration.md`.
+    let org_unit_router = crate::interfaces::api::handlers::org_unit_handler::org_unit_routes()
+        .with_state(app_state.clone());
+    router = router.nest(
+        "/org-units",
+        org_unit_router.policy([
+            Condition::role(MinRole::Internal),
+            Condition::scope_by_verb(Scope::Admin),
+        ]),
+    );
+
     // Per-user profile lookup `/api/users/{id}` — authenticated only,
     // throttled by a per-caller limiter inside the handler. External
     // callers are 403'd in the service layer.
