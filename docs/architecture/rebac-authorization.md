@@ -119,7 +119,7 @@ Seven atomic permissions. Handlers ask "does this subject have
 | `Update` | rename, move, edit content |
 | `Delete` | delete the resource |
 | `Share` | grant roles to other subjects |
-| `Comment` | add comments (reserved — comments feature not implemented yet) |
+| `Comment` | comment on a file and suggest edits (see [Comments and Suggestions](/architecture/comments-and-suggestions)) |
 | `Manage` | change resource settings, membership, policies (Drive owners; future Group-as-Resource) |
 
 ---

@@ -216,6 +216,32 @@ export function resolveRecipient(type: 'user' | 'group', id: string): Recipient 
 	return { type: 'user', id, label, sublabel: email };
 }
 
+/** A person to `@mention`, from the same directory search as the share picker. */
+export interface MentionCandidate {
+	id: string;
+	username: string;
+	label: string;
+}
+
+/**
+ * People whose username, name or e-mail matches `query`, for the comment
+ * box's `@` suggestions. Same server-side search as {@link searchRecipients}
+ * (so the same 10k-user reasoning holds), minus groups and invitations: a
+ * mention names one person by username, so a contact without one is left
+ * out. Whether that person may read the file is the server's call when the
+ * comment is posted; it reports the names that reached nobody.
+ */
+export async function searchMentionCandidates(query: string): Promise<MentionCandidate[]> {
+	const q = query.toLowerCase().trim();
+	if (!q) return [];
+	const currentUserId = session.user?.id ?? null;
+	const contacts = await searchContacts(q, false);
+	return contacts
+		.filter((c) => !!c.nickname && c.id !== currentUserId)
+		.map((c) => ({ id: c.id, username: c.nickname as string, label: contactLabel(c).label }))
+		.slice(0, 6);
+}
+
 /**
  * Combined user + group results matching the query (case-insensitive), plus a
  * synthetic invite-by-email suggestion when the query is an email that no

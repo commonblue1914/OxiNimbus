@@ -20,8 +20,8 @@
 	import UserVignette from '$lib/components/UserVignette.svelte';
 	import Icon from '$lib/icons/Icon.svelte';
 	import { t } from '$lib/i18n/index.svelte';
-	import { resourceHref } from '$lib/utils/notificationLinks';
-	import type { Notification, SharegrantedPayload } from '$lib/api/types';
+	import { isDiscussionKind, notificationHref, resourceHref } from '$lib/utils/notificationLinks';
+	import type { FileDiscussionPayload, Notification, SharegrantedPayload } from '$lib/api/types';
 	import { NOTIFICATION_KIND } from '$lib/api/types';
 	import { notifications } from '$lib/composables/useNotifications.svelte';
 
@@ -69,6 +69,12 @@
 				return 'check-circle';
 			case NOTIFICATION_KIND.STORAGE_QUOTA_THRESHOLD:
 				return 'database';
+			case NOTIFICATION_KIND.COMMENT_MENTIONED:
+			case NOTIFICATION_KIND.COMMENT_REPLIED:
+				return 'comment';
+			case NOTIFICATION_KIND.SUGGESTION_CREATED:
+			case NOTIFICATION_KIND.SUGGESTION_DECIDED:
+				return 'code-pull-request';
 			default:
 				return 'bell';
 		}
@@ -76,8 +82,24 @@
 
 	// `resourceHref` lives in `$lib/utils/notificationLinks` (unit-tested there).
 
+	/** The sentence for a discussion notification, before the file's name. */
+	function discussionVerb(kind: string, p: FileDiscussionPayload): string {
+		switch (kind) {
+			case NOTIFICATION_KIND.COMMENT_MENTIONED:
+				return t('notifications.comment_mentioned.verb', 'mentioned you on');
+			case NOTIFICATION_KIND.COMMENT_REPLIED:
+				return t('notifications.comment_replied.verb', 'replied on');
+			case NOTIFICATION_KIND.SUGGESTION_CREATED:
+				return t('notifications.suggestion_created.verb', 'suggested an edit to');
+			default:
+				return p.outcome === 'accepted'
+					? t('notifications.suggestion_decided.accepted', 'accepted your suggested edit to')
+					: t('notifications.suggestion_decided.rejected', 'rejected your suggested edit to');
+		}
+	}
+
 	function onBodyClick(): void {
-		const href = resourceHref(row.payload);
+		const href = notificationHref(row.kind, row.payload);
 		void notifications.markRead(row.id);
 		onactivate?.();
 		// `href` is a runtime path from the resource's storage
@@ -157,6 +179,25 @@
 				{/if}
 				<!-- eslint-disable-next-line svelte/no-useless-mustaches -->
 				{' '}({p.role})
+			{:else if isDiscussionKind(row.kind)}
+				{@const p = row.payload as unknown as FileDiscussionPayload}
+				{@const href = notificationHref(row.kind, row.payload)}
+				<strong>{p.actor_name}</strong>
+				<!-- eslint-disable-next-line svelte/no-useless-mustaches -->
+				{' '}{discussionVerb(
+					row.kind,
+					p
+				)}<!-- eslint-disable-next-line svelte/no-useless-mustaches -->
+				{' '}
+				{#if href}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+					<a href={runtimeResolve(href)} onclick={onAnchorClick}>{p.file_name}</a>
+				{:else}
+					<strong>{p.file_name}</strong>
+				{/if}
+				{#if p.excerpt}
+					<span class="notif-item-excerpt">“{p.excerpt}”</span>
+				{/if}
 			{:else}
 				<!-- Generic fallback for kinds without their own template
 				     yet (new_login_from_new_device, job_completed_for_you,
@@ -196,6 +237,16 @@
 	 * in this component but interacts with the parent's `.notif-item`
 	 * hover state.
 	 */
+	.notif-item-excerpt {
+		display: block;
+		margin-top: 0.15rem;
+		color: var(--color-text-muted);
+		font-weight: normal;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
 	.notif-item-close {
 		background: transparent;
 		border: 0;

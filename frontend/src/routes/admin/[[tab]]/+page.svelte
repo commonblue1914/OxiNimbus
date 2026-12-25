@@ -103,6 +103,7 @@
 	import AdminJobsPanel from '$lib/components/AdminJobsPanel.svelte';
 	import AdminDrivePoliciesPanel from '$lib/components/AdminDrivePoliciesPanel.svelte';
 	import SecureViewSettingsCard from '$lib/components/admin/SecureViewSettingsCard.svelte';
+	import CommentSettingsCard from '$lib/components/admin/CommentSettingsCard.svelte';
 	import Icon from '$lib/icons/Icon.svelte';
 	import {
 		setCacheRecommended,
@@ -4712,6 +4713,7 @@
 		<!-- Self-contained: each loads its own data, so there is no
 		     `loaded[tab]` dispatch entry for this tab. -->
 		<SecureViewSettingsCard />
+		<CommentSettingsCard />
 		<AdminDrivePoliciesPanel />
 	{:else if tab === 'jobs'}
 		<AdminJobsPanel />

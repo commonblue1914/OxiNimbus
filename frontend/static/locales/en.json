@@ -8,6 +8,10 @@
       "open_copy": "Open my saved copy",
       "delete_copy": "Delete my saved copy",
       "open_current": "Discard what's on screen and open the updated {{name}}"
+    },
+    "changed": {
+      "body": "{{name}} was changed outside this editor. This is the earlier text.",
+      "open": "Open the updated {{name}}"
     }
   },
   "server": {
@@ -440,7 +444,9 @@
       "canEditHint": "Can open, download and change",
       "canViewHint": "Can open and download",
       "secureView": "Secure view",
-      "secureViewHint": "Sees watermarked pages only: no download, no sync, no editing"
+      "secureViewHint": "Sees watermarked pages only: no download, no sync, no editing",
+      "canComment": "Can comment",
+      "canCommentHint": "Can open, download, comment and suggest edits, but not change the file"
     },
     "searchPlaceholder": "Search people…",
     "shareOf": "Share of:",
@@ -1049,7 +1055,20 @@
     "share_success": "Shared link created successfully",
     "upload_files_section_title": "Upload not available here",
     "upload_files_section_body": "Go to the Files section to upload files",
-    "clear": "Clear all"
+    "clear": "Clear all",
+    "comment_mentioned": {
+      "verb": "mentioned you on"
+    },
+    "comment_replied": {
+      "verb": "replied on"
+    },
+    "suggestion_created": {
+      "verb": "suggested an edit to"
+    },
+    "suggestion_decided": {
+      "accepted": "accepted your suggested edit to",
+      "rejected": "rejected your suggested edit to"
+    }
   },
   "batch": {
     "one_selected": "1 item selected",
@@ -1781,7 +1800,13 @@
     "last_seen_login_fallback": "Showing the last sign-in: it is more recent than the last observed request.",
     "geoip_database_stale_title": "Update the IP geolocation database",
     "geoip_database_stale_body": "The IP geolocation database is missing or older than this server's freshness window, so countries may be absent or out of date beside session addresses.",
-    "geoip_database_stale_howto": "Run `oxicloud geoip update` — it verifies the download before swapping it in, keeps the previous file as .old, and the running server picks it up within minutes with no restart."
+    "geoip_database_stale_howto": "Run `oxicloud geoip update` — it verifies the download before swapping it in, keeps the previous file as .old, and the running server picks it up within minutes with no restart.",
+    "comments": {
+      "enable": "Allow comments and suggested edits",
+      "hint": "Lets people discuss a file in comment threads, mention each other, and suggest edits to text and Markdown files that an editor accepts or rejects. Turning it off hides every discussion and stops new comments and suggestions; nothing is deleted, and everything is back when it is turned on again.",
+      "title": "Comments and suggested edits",
+      "updated": "Last changed {{date}}"
+    }
   },
   "profile": {
     "page_title": "Profile",
@@ -2140,7 +2165,8 @@
     "saving": "Saving…",
     "filter": "Filter",
     "deleting": "Deleting…",
-    "back": "Back"
+    "back": "Back",
+    "edit": "Edit"
   },
   "device": {
     "approve": "Approve",
@@ -2426,5 +2452,87 @@
     "page_alt": "Page {{n}} of {{total}}",
     "empty": "This folder is empty",
     "not_viewable": "Can't be shown"
+  },
+  "comments": {
+    "anchor_line": "Line {{line}}",
+    "anchor_lines": "Lines {{start}}–{{end}}",
+    "anchor_page": "Page {{page}}",
+    "button": "Comments",
+    "close": "Close the discussion",
+    "deleted": "Deleted",
+    "edit_placeholder": "Edit your comment",
+    "edited": "(edited)",
+    "empty": "No comments yet. Start the discussion below.",
+    "empty_read_only": "No comments yet.",
+    "file_unavailable": "This file is not available",
+    "former_account": "Former account",
+    "guest": "Guest",
+    "mention_people": "People to mention",
+    "new_placeholder": "Add a comment… (@ to mention someone)",
+    "on_earlier_version": "Written on an earlier version ({{date}})",
+    "on_gone_version": "Written on a version that is no longer kept",
+    "open": "Comments and suggested edits",
+    "post": "Comment",
+    "quote": "Quote selection",
+    "quote_hint": "Select text in the file, then press this",
+    "quote_nothing": "Select some text in the file first.",
+    "read_only": "You can read this discussion but not take part in it.",
+    "remove_quote": "Remove the quote",
+    "removed_by_moderator": "Removed by a moderator",
+    "reopen": "Reopen",
+    "reply": "Reply",
+    "reply_placeholder": "Reply… (@ to mention someone)",
+    "resolve": "Resolve",
+    "resolved_by": "Resolved by {{name}} {{when}}",
+    "resolved_count": "Resolved threads ({{count}})",
+    "tab_comments": "Comments ({{count}})",
+    "tab_suggestions": "Suggested edits ({{count}})",
+    "title": "Discussion",
+    "unreachable": "Not told: {{names}}. There is no such person, or they cannot see this file."
+  },
+  "suggestions": {
+    "accept": "Accept",
+    "accept_busy": "This suggestion is already settled, or someone else is accepting it.",
+    "accept_conflict": "The file changed on the same lines meanwhile, so this cannot be accepted as it is. The author needs to update it.",
+    "accept_stale": "Someone saved the file while this was being accepted. Accept again: it merges with their change.",
+    "all": "All suggestions",
+    "applying": "Someone is accepting this suggestion right now.",
+    "decided_by": "Decided by {{name}} {{when}}",
+    "diff_truncated": "The diff is too long to show in full.",
+    "empty": "No suggested edits yet.",
+    "file_moving": "The file is changing right now. Try again in a moment.",
+    "intro": "Propose a change to this file. Someone who can edit it accepts or rejects it.",
+    "intro_reviewer": "People who can comment may propose changes to this file. You can accept or reject them.",
+    "line_added": "Added:",
+    "line_removed": "Removed:",
+    "markers_left": "The text still has conflict markers (<<<<<<< or >>>>>>>). Remove them unless you mean to propose them.",
+    "merge_applied": "The file already holds this text. Accepting closes the suggestion without changing the file.",
+    "merge_base_gone": "The version this was written on is no longer kept, so the changes cannot be merged. The author needs to update the suggestion.",
+    "merge_clean": "The file changed since this was written. Accepting keeps both: the diff shows what it would change now.",
+    "merge_conflict": "The file changed on the same lines since this was written. The author needs to update the suggestion before it can be accepted.",
+    "merge_unsupported": "This file can no longer take suggested edits.",
+    "merge_up_to_date": "Accepting puts this text in the file.",
+    "new": "Suggest an edit",
+    "no_changes": "No differences to show.",
+    "no_summary": "No note",
+    "note_placeholder": "A word to the author (optional)",
+    "propose": "Propose",
+    "reject": "Reject",
+    "revise_base_gone": "The version this was written on is no longer kept. Check the text against the file as it is now before updating.",
+    "revise_clean": "The file changed since. The text below already includes those changes.",
+    "revise_conflict": "The file changed on the same lines. The text below holds both versions there, between “<<<<<<< file now” and “>>>>>>> suggestion” lines: keep what should stay and delete the marker lines.",
+    "save_update": "Update suggestion",
+    "status_accepted": "Accepted",
+    "status_accepted_merged": "Accepted (merged)",
+    "status_behind": "Open, file changed since",
+    "status_open": "Open",
+    "status_rejected": "Rejected",
+    "status_withdrawn": "Withdrawn",
+    "summary_placeholder": "What does it change, and why? (optional)",
+    "text_label": "The text you propose",
+    "too_big": "A suggestion can hold at most 1 MB of text.",
+    "update": "Update",
+    "withdraw": "Withdraw",
+    "withdrawn_when": "Withdrawn {{when}}"
   }
 }

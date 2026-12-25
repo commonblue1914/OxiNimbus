@@ -363,8 +363,14 @@
 		 *  rather than in a bar of their own means the editor chrome
 		 *  stays two bars deep, like the office editor's. */
 		toolbar?: Snippet;
+		/** Reopen the file after it was changed from outside this
+		 *  editor (an accepted suggested edit, a WebDAV save, a
+		 *  re-upload). The host remounts the editor, which starts a
+		 *  fresh session from the file. Without it the notice reloads
+		 *  the page. */
+		onreopen?: () => void;
 	}
-	let { fileId, filename, toolbar }: Props = $props();
+	let { fileId, filename, toolbar, onreopen }: Props = $props();
 
 	/** Who else has this file open, from the awareness registry. */
 	interface Peer {
@@ -384,6 +390,11 @@
 
 	let syncState = $state<SyncState>('idle');
 	let conflict = $state<ConflictState | null>(null);
+	/** The server ended the session because the file was replaced from
+	 *  outside it, with nothing of ours pending. What is on screen is
+	 *  the earlier text and the editor is read-only, so say so and
+	 *  offer the new version instead of leaving a silent lock. */
+	let changedOutside = $state(false);
 
 	/**
 	 * Preserve the editor's text as a sibling file after the server
@@ -553,6 +564,7 @@
 		// type into a new file for the sub-second window between
 		// mount and the fresh subscribe ack.
 		canWrite = false;
+		changedOutside = false;
 
 		collab = new CollabDoc({
 			fileId: currentFileId,
@@ -565,6 +577,9 @@
 				// component may unmount underneath us.
 				const rescued = collab?.yText().toString() ?? '';
 				void saveConflictCopy(currentFileId, currentFilename, rescued);
+			},
+			onRevoked: (reason) => {
+				if (reason === 'external_write') changedOutside = true;
 			},
 			onCapabilities: (caps) => {
 				// Record the permission only. Pushing it into the live
@@ -915,6 +930,24 @@
 					</button>
 				</div>
 			</div>
+		{:else if changedOutside}
+			<div class="collab-editor__changed" role="status" data-testid="collab-editor-changed">
+				<p class="collab-editor__changed-text">
+					{tr(
+						'collab.changed.body',
+						{ name: filename ?? '' },
+						'{{name}} was changed outside this editor. This is the earlier text.'
+					)}
+				</p>
+				<button
+					type="button"
+					class="collab-editor__conflict-btn"
+					data-testid="collab-editor-changed-open"
+					onclick={() => (onreopen ? onreopen() : location.reload())}
+				>
+					{tr('collab.changed.open', { name: filename ?? '' }, 'Open the updated {{name}}')}
+				</button>
+			</div>
 		{/if}
 		<div
 			bind:this={container}
@@ -1060,6 +1093,22 @@
 	.collab-editor__conflict-btn--primary {
 		border-color: var(--color-danger);
 		color: var(--color-danger);
+	}
+
+	.collab-editor__changed {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 0.5rem 1rem;
+		padding: 0.6rem 1rem;
+		background: var(--color-warning-bg);
+		border-bottom: 1px solid var(--color-warning-border);
+	}
+
+	.collab-editor__changed-text {
+		flex: 1 1 16rem;
+		margin: 0;
+		color: var(--color-warning-text);
 	}
 
 	.collab-editor__pane {

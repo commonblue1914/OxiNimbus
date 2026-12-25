@@ -491,6 +491,17 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
         crate::interfaces::api::handlers::dlp_handler::file_routes().with_state(app_state.clone()),
     );
 
+    // `/api/files/{id}/comments` and `/api/files/{id}/suggestions` — the
+    // discussion on a file and suggested edits (M4,
+    // `docs/architecture/comments-and-suggestions.md`). Always mounted:
+    // with the organization's switch off they answer 403. Not
+    // visitor-reachable. Read, Comment, Update or Manage on the file is
+    // decided in `CommentService` / `SuggestionService`.
+    files_router = files_router.merge(
+        crate::interfaces::api::handlers::comment_handler::file_routes()
+            .with_state(app_state.clone()),
+    );
+
     // Create routes for batch operations
     let batch_router = GatedRouter::new()
         // File operations
@@ -716,6 +727,12 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
         .nest(
             "/secure-view",
             crate::interfaces::api::handlers::secure_view_handler::routes().policy(FILES),
+        )
+        // Whether the organization has comments on (M4): a GET any member
+        // may make, so the web app knows whether to show them.
+        .nest(
+            "/comments",
+            crate::interfaces::api::handlers::comment_handler::routes().policy(FILES),
         )
         .nest("/favorites", favorites_router.policy(FILES))
         .nest("/recent", recent_router.policy(FILES))

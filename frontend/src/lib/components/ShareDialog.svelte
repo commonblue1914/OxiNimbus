@@ -22,6 +22,7 @@
 	} from '$lib/api/endpoints/grants';
 	import { displayRole, offeredRoles, shareRoles } from '$lib/utils/grantFormat';
 	import { secureView } from '$lib/stores/secureView.svelte';
+	import { commentsFeature } from '$lib/stores/comments.svelte';
 	import { emitRowFlags } from '$lib/utils/listActions';
 	import { expiryToIso, todayIso } from '$lib/utils/dateInput';
 	import {
@@ -121,7 +122,8 @@
 	const roleChoices = $derived(
 		offeredRoles([...ROLES].reverse(), {
 			kind: item?.kind ?? '',
-			secureEnabled: secureView.enabled
+			secureEnabled: secureView.enabled,
+			commentsEnabled: commentsFeature.enabled
 		})
 	);
 	/** The roles a member's own picker offers: theirs is always among them. */
@@ -129,6 +131,7 @@
 		return offeredRoles(ROLES, {
 			kind: item?.kind ?? '',
 			secureEnabled: secureView.enabled,
+			commentsEnabled: commentsFeature.enabled,
 			current: m.role
 		});
 	}
@@ -890,6 +893,7 @@
 			// Whether to offer "Secure view": asked on every open, since an
 			// administrator can turn it on or off under an open tab.
 			void secureView.refresh();
+			void commentsFeature.refresh();
 			// Idempotent and usually already resolved (the sidebar picker
 			// loads it at boot). Needed because the link form reads the
 			// owning drive's effective policies out of it.

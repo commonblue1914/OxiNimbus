@@ -13,7 +13,6 @@ describe('displayRole', () => {
 	});
 	it('maps legacy roles and defaults to viewer', () => {
 		expect(displayRole('contributor')).toBe('editor');
-		expect(displayRole('commenter')).toBe('viewer');
 		expect(displayRole('mystery')).toBe('viewer');
 		expect(displayRole(undefined)).toBe('viewer');
 	});
@@ -22,6 +21,12 @@ describe('displayRole', () => {
 	// and a role change saved from that row would widen them for real.
 	it('keeps a secure viewer as itself', () => {
 		expect(displayRole('secure_viewer')).toBe('secure_viewer');
+	});
+	// Pin: "Can comment" (M4) has its own option now. Collapsed to Viewer,
+	// changing anything else on that member's row would have saved them
+	// back as a viewer and silently taken their comments away.
+	it('keeps a commenter as itself', () => {
+		expect(displayRole('commenter')).toBe('commenter');
 	});
 	// Pin: an unknown role must still land on the weakest DOWNLOADING option,
 	// never round up to Editor.
@@ -32,7 +37,13 @@ describe('displayRole', () => {
 
 describe('shareRoles', () => {
 	it('lists every role most privileged first, each once', () => {
-		expect(shareRoles().map((r) => r.v)).toEqual(['owner', 'editor', 'viewer', 'secure_viewer']);
+		expect(shareRoles().map((r) => r.v)).toEqual([
+			'owner',
+			'editor',
+			'commenter',
+			'viewer',
+			'secure_viewer'
+		]);
 	});
 });
 
@@ -58,5 +69,31 @@ describe('offeredRoles', () => {
 		expect(values({ kind: 'file', secureEnabled: false, current: 'secure_viewer' })).toContain(
 			'secure_viewer'
 		);
+	});
+
+	it('offers "Can comment" on files and folders while comments are on', () => {
+		expect(values({ kind: 'file', secureEnabled: false, commentsEnabled: true })).toContain(
+			'commenter'
+		);
+		expect(values({ kind: 'folder', secureEnabled: false, commentsEnabled: true })).toContain(
+			'commenter'
+		);
+	});
+	// Pin: with comments off, or on a calendar, the role grants nothing a
+	// viewer does not have; offering it would promise what the server
+	// then refuses (403 on every comment).
+	it('hides "Can comment" while comments are off, and off files', () => {
+		expect(values({ kind: 'file', secureEnabled: false, commentsEnabled: false })).not.toContain(
+			'commenter'
+		);
+		expect(values({ kind: 'file', secureEnabled: false })).not.toContain('commenter');
+		expect(values({ kind: 'calendar', secureEnabled: false, commentsEnabled: true })).not.toContain(
+			'commenter'
+		);
+	});
+	it('keeps "Can comment" for a member who already holds it', () => {
+		expect(
+			values({ kind: 'file', secureEnabled: false, commentsEnabled: false, current: 'commenter' })
+		).toContain('commenter');
 	});
 });

@@ -4699,6 +4699,95 @@
         }
       }
     },
+    "/api/admin/tenant/comments": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_comment_settings",
+        "responses": {
+          "200": {
+            "description": "Whether this organization lets its people comment on files and suggest edits (the server default, on, if never set)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_comment_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetCommentSettingsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Switched. Off: comments and suggestions are hidden and no new ones are taken; nothing is deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "422": {
+            "description": "Body not `{\"enabled\": bool}`"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
     "/api/admin/tenant/dlp": {
       "get": {
         "tags": [
@@ -10928,6 +11017,41 @@
         }
       }
     },
+    "/api/comments/status": {
+      "get": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "get_status",
+        "responses": {
+          "200": {
+            "description": "Whether the caller's organization has comments and suggested edits on, so a client knows whether to show them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentsStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
+          ]
+        }
+      }
+    },
     "/api/config": {
       "get": {
         "tags": [
@@ -12832,6 +12956,463 @@
         }
       }
     },
+    "/api/files/{id}/comments": {
+      "get": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "list_comments",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's threads (open and resolved, oldest first), the people they name, and what the caller may do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileCommentsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may only view the file (secure view), or this organization has comments turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file, or the caller may not read it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "create_comment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateCommentDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Written. People it mentions who can read the file are told; `unreachable_mentions` lists the names that reached nobody",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentWriteResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty or too long, a bad anchor, an anchor on a reply, or more than 20 mentions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may not comment on this file, or this organization has comments turned off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or thread, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The thread's first comment was deleted, or the file has as many comments as it can keep",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/comments/{comment_id}": {
+      "delete": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "delete_comment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comment_id",
+            "in": "path",
+            "description": "Comment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted (or already was): its text is gone, its place in the thread stays"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Neither its author (with the right to comment) nor someone who manages the file, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or comment, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      },
+      "patch": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "update_comment",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comment_id",
+            "in": "path",
+            "description": "Comment id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCommentDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Changed. People newly mentioned are told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CommentWriteResultDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Empty or too long, or more than 20 mentions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not the comment's author, the caller may not comment, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or comment (or it was deleted), or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/comments/{comment_id}/reopen": {
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "reopen_thread",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comment_id",
+            "in": "path",
+            "description": "Any comment of the thread",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The thread is open again (or already was)"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may not comment on this file, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or thread, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/comments/{comment_id}/resolve": {
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "resolve_thread",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "comment_id",
+            "in": "path",
+            "description": "Any comment of the thread",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The thread is resolved (or already was)"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may not comment on this file, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or thread, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
     "/api/files/{id}/content": {
       "put": {
         "tags": [
@@ -13328,6 +13909,709 @@
           },
           "404": {
             "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/suggestions": {
+      "get": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "list_suggestions",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file's suggested edits without their text (open ones first, then the latest settled ones, at most 200), and what the caller may do",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FileSuggestionsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may only view the file (secure view), or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file, or the caller may not read it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "create_suggestion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteSuggestionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Proposed. Whoever created or last changed the file, if they may update it, and anyone mentioned are told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Too long, not text, changes nothing, or more than 20 mentions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may not comment on this file, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file, or the caller may not read it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Too many open suggestions on this file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "`base_content_hash` is neither the file's content nor a version it keeps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not a JSON body of this shape",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/suggestions/{suggestion_id}": {
+      "get": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "get_suggestion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "description": "Suggestion id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The suggestion, its text, how it stands against the file now (`merge`), the diff, and for one that is behind a text to update it from",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may only view the file (secure view), or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or suggestion, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "update_suggestion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "description": "Suggestion id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/WriteSuggestionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Updated (typically brought up to date with the file)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Too long, not text, changes nothing, or more than 20 mentions",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not its author, the caller may not comment, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or suggestion, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already settled, or a reviewer is applying it right now",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "`base_content_hash` is neither the file's content nor a version it keeps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not a JSON body of this shape",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/suggestions/{suggestion_id}/accept": {
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "accept_suggestion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "description": "Suggestion id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideSuggestionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Applied: the file now holds the suggested text, merged with any change made since (`merged`); its previous content is kept as a version. The author is told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Note too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may not update the file, comments are off, or the content was refused by the virus scanner (`ContentQuarantined`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or suggestion, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`SuggestionConflict`: the file changed since and the changes touch the same lines, or the starting content is no longer kept (its author can update it); `Conflict`: already settled, or another reviewer is applying it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "412": {
+            "description": "The file was saved while this was being applied; try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The content could not be scanned for viruses; try again shortly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "Over the storage quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/suggestions/{suggestion_id}/reject": {
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "reject_suggestion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "description": "Suggestion id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideSuggestionDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Rejected; the file is unchanged. The author is told",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDetailDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Note too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller may not update the file, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or suggestion, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already settled, or another reviewer is applying it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:rw"
+          ]
+        }
+      }
+    },
+    "/api/files/{id}/suggestions/{suggestion_id}/withdraw": {
+      "post": {
+        "tags": [
+          "comments"
+        ],
+        "operationId": "withdraw_suggestion",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "File id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "suggestion_id",
+            "in": "path",
+            "description": "Suggestion id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Withdrawn by its author; the file is unchanged",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuggestionDetailDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not its author, or comments are off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such file or suggestion, or the caller may not read the file",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Already settled, or a reviewer is applying it",
             "content": {
               "application/json": {
                 "schema": {
@@ -21378,7 +22662,7 @@
       },
       "ApiErrorBody": {
         "type": "object",
-        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization), `CannotPreview` (422: a\n    secure view of a file this server cannot draw).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
+        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization), `CannotPreview` (422: a\n    secure view of a file this server cannot draw), `SuggestionConflict`\n    (409: a suggested edit collides with later changes to the file).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
         "required": [
           "status",
           "message",
@@ -22339,6 +23623,295 @@
           }
         }
       },
+      "CommentAnchorDto": {
+        "type": "object",
+        "description": "Where in the file a thread points. Every field is optional; an empty\nanchor is a comment on the whole file.",
+        "properties": {
+          "end_line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Last line of the range; needs `start_line`. Defaults to it."
+          },
+          "page": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "A page (from 1) of a PDF."
+          },
+          "quote": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The text the thread is about (at most 1000 characters)."
+          },
+          "start_line": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "First line (from 1) of a range in a text file."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CommentDto": {
+        "type": "object",
+        "description": "One comment.",
+        "required": [
+          "id",
+          "file_id",
+          "author_id",
+          "body",
+          "mentions",
+          "created_at",
+          "deleted",
+          "moderated"
+        ],
+        "properties": {
+          "author_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "body": {
+            "type": "string",
+            "description": "Plain text. `@username` names someone in `mentions`. Empty once\ndeleted."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "edited_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "People the comment mentions who could see the file when it was\nwritten (and were told)."
+          },
+          "moderated": {
+            "type": "boolean",
+            "description": "Deleted by someone other than its author (a moderator)."
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The thread's first comment; `null` for that comment itself."
+          }
+        }
+      },
+      "CommentPersonDto": {
+        "type": "object",
+        "description": "Someone named in a discussion.",
+        "required": [
+          "id",
+          "username",
+          "is_external"
+        ],
+        "properties": {
+          "family_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "given_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_external": {
+            "type": "boolean",
+            "description": "A guest from outside the organization."
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "CommentSettingsDto": {
+        "type": "object",
+        "description": "Whether this organization lets its people comment and suggest edits.",
+        "required": [
+          "enabled",
+          "default_enabled"
+        ],
+        "properties": {
+          "default_enabled": {
+            "type": "boolean",
+            "description": "What `enabled` is when no administrator has set it."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updated_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The administrator who last changed it; `null` if never set."
+          }
+        }
+      },
+      "CommentThreadDto": {
+        "type": "object",
+        "description": "A thread: its first comment, its replies, and its state.",
+        "required": [
+          "id",
+          "root",
+          "replies",
+          "anchor",
+          "version",
+          "resolved"
+        ],
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/CommentAnchorDto"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The first comment's id."
+          },
+          "replies": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentDto"
+            },
+            "description": "Oldest first."
+          },
+          "resolved": {
+            "type": "boolean"
+          },
+          "resolved_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "resolved_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "root": {
+            "$ref": "#/components/schemas/CommentDto"
+          },
+          "version": {
+            "$ref": "#/components/schemas/CommentVersionDto"
+          }
+        }
+      },
+      "CommentVersionDto": {
+        "type": "object",
+        "description": "Which content a thread was written on, compared with the file now.",
+        "required": [
+          "state"
+        ],
+        "properties": {
+          "modified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "With `earlier`: when that content was written."
+          },
+          "state": {
+            "type": "string",
+            "description": "`current` (the file's content now), `earlier` (content since\nreplaced, still kept as `version_id`), `gone` (content no longer\nkept) or `unknown`."
+          },
+          "version_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "With `earlier`: the version, as `/api/files/{id}/versions` lists it."
+          }
+        }
+      },
+      "CommentWriteResultDto": {
+        "type": "object",
+        "description": "What a write returns: the comment, the people it names, and the\n`@names` that did not reach anyone (no such person, or they cannot see\nthe file: the two are not told apart).",
+        "required": [
+          "comment",
+          "people",
+          "unreachable_mentions"
+        ],
+        "properties": {
+          "comment": {
+            "$ref": "#/components/schemas/CommentDto"
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentPersonDto"
+            }
+          },
+          "unreachable_mentions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CommentsStatusDto": {
+        "type": "object",
+        "description": "`GET /api/comments/status`: whether the caller's organization has\ncomments on, for any member deciding whether to show them.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        }
+      },
       "CompleteUploadRequest": {
         "type": "object",
         "description": "Optional body for `POST /api/uploads/{id}/complete`.\n\nWhen the client supplies `checksum`, the server compares it against\nthe streamed content's hash BEFORE the file row is created — failure\nreleases the blob reference and returns 400, with the chunk parts\nkept on disk for a retry. This is the end-to-end integrity check:\nper-chunk MD5 proves each chunk arrived intact, but only the final\nhash catches mis-ordered or corrupted assemblies.\n\n**`blake3` is highly recommended** — it's the content-addressing\nalgorithm of the blob store itself, so verification is a string\ncomparison against the hash the store already computed, and the\nvalue the client sends equals the `content_hash` they'd later read\nback from `GET /api/files/{id}`. `md5` and `sha256` are accepted\nfor legacy client tooling; they are computed by an in-flight tee\nduring the same streaming pass — no extra disk read either way.\n\n`Default` keeps the existing wire shape: clients that POST with no\nbody get today's behavior (no verification, server just returns\nwhat it computed).",
@@ -22665,6 +24238,32 @@
             "type": "string"
           }
         }
+      },
+      "CreateCommentDto": {
+        "type": "object",
+        "description": "Body of `POST /api/files/{id}/comments`.",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "anchor": {
+            "$ref": "#/components/schemas/CommentAnchorDto",
+            "description": "Where a new thread points. Not allowed on a reply."
+          },
+          "body": {
+            "type": "string",
+            "description": "1 to 10,000 characters. `@username` mentions someone."
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Reply to this thread (its first comment's id). Omit to start one."
+          }
+        },
+        "additionalProperties": false
       },
       "CreateContactRequest": {
         "type": "object",
@@ -23712,6 +25311,20 @@
           }
         }
       },
+      "DecideSuggestionDto": {
+        "type": "object",
+        "description": "Body of the accept and reject calls.",
+        "properties": {
+          "note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A word to the author (at most 2,000 characters)."
+          }
+        },
+        "additionalProperties": false
+      },
       "DedupStatsResponse": {
         "type": "object",
         "description": "Response for dedup stats endpoint",
@@ -24200,6 +25813,63 @@
           "user_code": {
             "type": "string",
             "description": "The user_code displayed on the client device"
+          }
+        }
+      },
+      "DiffHunkDto": {
+        "type": "object",
+        "description": "A run of changed lines with context, as in a unified diff.",
+        "required": [
+          "old_start",
+          "old_lines",
+          "new_start",
+          "new_lines",
+          "lines"
+        ],
+        "properties": {
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffLineDto"
+            }
+          },
+          "new_lines": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "new_start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "old_lines": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "old_start": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "DiffLineDto": {
+        "type": "object",
+        "description": "One line of a diff.",
+        "required": [
+          "kind",
+          "text"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "description": "`context`, `add` or `remove`."
+          },
+          "text": {
+            "type": "string",
+            "description": "Without its line ending."
           }
         }
       },
@@ -25057,6 +26727,66 @@
           }
         }
       },
+      "FileCommentsDto": {
+        "type": "object",
+        "description": "`GET /api/files/{id}/comments`.",
+        "required": [
+          "file_id",
+          "threads",
+          "people",
+          "content_hash",
+          "can_comment",
+          "can_moderate",
+          "can_review",
+          "suggestions_supported",
+          "open_suggestions"
+        ],
+        "properties": {
+          "can_comment": {
+            "type": "boolean",
+            "description": "The caller may write, reply, resolve and reopen."
+          },
+          "can_moderate": {
+            "type": "boolean",
+            "description": "The caller may delete other people's comments."
+          },
+          "can_review": {
+            "type": "boolean",
+            "description": "The caller may accept and reject suggestions."
+          },
+          "content_hash": {
+            "type": "string",
+            "description": "The file's current content hash (what a new comment is anchored to)."
+          },
+          "file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "open_suggestions": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentPersonDto"
+            },
+            "description": "Everyone the threads name."
+          },
+          "suggestions_supported": {
+            "type": "boolean",
+            "description": "The file is text small enough to take suggestions."
+          },
+          "threads": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentThreadDto"
+            },
+            "description": "Open threads and resolved ones, oldest first. A thread whose every\ncomment was deleted is left out."
+          }
+        }
+      },
       "FileContentMetadataDto": {
         "type": "object",
         "description": "Content-derived metadata for one file.\n\nEvery field is optional because extraction is best-effort and\nformat-dependent: a photo fills the camera and geo columns, a `.docx`\nfills `created_at` alone, and content nothing can be read from fills\nnone of them.",
@@ -25130,6 +26860,73 @@
               "null"
             ],
             "format": "int32"
+          }
+        }
+      },
+      "FileDiscussionPayload": {
+        "type": "object",
+        "description": "Payload of the comment and suggestion kinds (M4):\n[`kind::COMMENT_MENTIONED`], [`kind::COMMENT_REPLIED`],\n[`kind::SUGGESTION_CREATED`] and [`kind::SUGGESTION_DECIDED`].\n\nNames are snapshotted when the notification is written, as for\n[`SharegrantedPayload`]. The excerpt is the start of the comment or\nthe suggestion's summary: the recipient could read the file when it\nwas written. The link opens the file with its discussion\n(`/discussion/{file_id}`, with `?thread=` or `?suggestion=`), which\nchecks access again.",
+        "required": [
+          "file_id",
+          "file_name",
+          "actor_id",
+          "actor_name"
+        ],
+        "properties": {
+          "actor_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Who commented, suggested or decided."
+          },
+          "actor_name": {
+            "type": "string",
+            "description": "Their name when this was written."
+          },
+          "comment_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The comment, for the comment kinds."
+          },
+          "excerpt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first 140 characters of the comment or summary."
+          },
+          "file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "file_name": {
+            "type": "string",
+            "description": "The file's name when this was written."
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For `suggestion_decided`: `accepted` or `rejected`."
+          },
+          "suggestion_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The suggestion, for the suggestion kinds."
+          },
+          "thread_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The thread (its first comment's id), for the comment kinds."
           }
         }
       },
@@ -25281,6 +27078,53 @@
           "scanned": {
             "type": "boolean",
             "description": "Whether the current content was checked under the current policy."
+          }
+        }
+      },
+      "FileSuggestionsDto": {
+        "type": "object",
+        "description": "`GET /api/files/{id}/suggestions`.",
+        "required": [
+          "file_id",
+          "suggestions",
+          "people",
+          "content_hash",
+          "can_suggest",
+          "can_review",
+          "supported"
+        ],
+        "properties": {
+          "can_review": {
+            "type": "boolean",
+            "description": "The caller may accept and reject."
+          },
+          "can_suggest": {
+            "type": "boolean",
+            "description": "The caller may propose (and withdraw or update their own)."
+          },
+          "content_hash": {
+            "type": "string"
+          },
+          "file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentPersonDto"
+            }
+          },
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SuggestionDto"
+            },
+            "description": "Newest first."
+          },
+          "supported": {
+            "type": "boolean",
+            "description": "The file is text small enough to take suggestions."
           }
         }
       },
@@ -28447,7 +30291,7 @@
           },
           "door": {
             "type": "string",
-            "description": "The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,\n`tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,\n`delta`, `collab` or `external_mount`."
+            "description": "The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,\n`tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,\n`delta`, `collab`, `external_mount` or `suggestion`."
           },
           "file_name": {
             "type": "string",
@@ -30002,6 +31846,19 @@
         },
         "additionalProperties": false
       },
+      "SetCommentSettingsDto": {
+        "type": "object",
+        "description": "Body of `PUT /api/admin/tenant/comments`.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
       "SetDlpPolicyDto": {
         "type": "object",
         "description": "Replace the caller's organization's policy. Every field is required, so\na request always says the whole policy.",
@@ -30757,6 +32614,156 @@
           "token"
         ]
       },
+      "SuggestionDetailDto": {
+        "type": "object",
+        "description": "`GET /api/files/{id}/suggestions/{suggestion_id}`.",
+        "required": [
+          "suggestion",
+          "people",
+          "proposed_text",
+          "merge",
+          "diff",
+          "diff_truncated",
+          "content_hash"
+        ],
+        "properties": {
+          "content_hash": {
+            "type": "string",
+            "description": "The file's current content hash."
+          },
+          "diff": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiffHunkDto"
+            },
+            "description": "What accepting would change in the file now (`up_to_date`,\n`clean`); for `conflict` and `closed`, what the author changed in\nthe content they started from; for `base_gone`, how the proposed\ntext differs from the file now."
+          },
+          "diff_truncated": {
+            "type": "boolean",
+            "description": "The diff was cut at 5,000 lines."
+          },
+          "merge": {
+            "type": "string",
+            "description": "For an open suggestion, against the file now:\n`up_to_date` (written against the current content), `clean` (the\nfile changed since and the changes merge), `conflict` (they touch\nthe same lines), `base_gone` (the content it was written against\nis no longer kept), `applied` (the file already holds this text),\n`unsupported` (the file is no longer text this server merges).\n`closed` once accepted, rejected or withdrawn."
+          },
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CommentPersonDto"
+            }
+          },
+          "proposed_text": {
+            "type": "string"
+          },
+          "rebase_text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For an open suggestion that is behind: a text to update it from —\nthe merge with conflict markers where the changes collide, or the\nproposed text when the starting content is gone. Base it on\n`content_hash`. `null` otherwise."
+          },
+          "suggestion": {
+            "$ref": "#/components/schemas/SuggestionDto"
+          }
+        }
+      },
+      "SuggestionDto": {
+        "type": "object",
+        "description": "One suggestion, without its text.",
+        "required": [
+          "id",
+          "file_id",
+          "author_id",
+          "summary",
+          "mentions",
+          "status",
+          "base_content_hash",
+          "behind",
+          "proposed_size",
+          "created_at",
+          "updated_at",
+          "merged",
+          "applying"
+        ],
+        "properties": {
+          "applying": {
+            "type": "boolean",
+            "description": "An accept is writing the file right now."
+          },
+          "author_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "base_content_hash": {
+            "type": "string",
+            "description": "The content it was written against."
+          },
+          "behind": {
+            "type": "boolean",
+            "description": "The file has changed since (`open` only): accepting merges."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "decided_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "decided_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "decision_note": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "file_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "merged": {
+            "type": "boolean",
+            "description": "Accepted through a three-way merge with later changes."
+          },
+          "proposed_size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the proposed text in bytes."
+          },
+          "status": {
+            "type": "string",
+            "description": "`open`, `accepted`, `rejected` or `withdrawn`."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What it changes and why, in the author's words (may be empty)."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "TenantDto": {
         "type": "object",
         "description": "A tenant as the platform operator sees it.",
@@ -31230,6 +33237,19 @@
             ]
           }
         }
+      },
+      "UpdateCommentDto": {
+        "type": "object",
+        "description": "Body of `PATCH /api/files/{id}/comments/{comment_id}`.",
+        "required": [
+          "body"
+        ],
+        "properties": {
+          "body": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "UpdateContactRequest": {
         "type": "object",
@@ -31904,6 +33924,29 @@
             "type": "boolean"
           }
         }
+      },
+      "WriteSuggestionDto": {
+        "type": "object",
+        "description": "Body of `POST /api/files/{id}/suggestions` and\n`PUT /api/files/{id}/suggestions/{suggestion_id}`.",
+        "required": [
+          "base_content_hash",
+          "proposed_text"
+        ],
+        "properties": {
+          "base_content_hash": {
+            "type": "string",
+            "description": "The content hash the text was edited from: the file's current one,\nor a version it still keeps."
+          },
+          "proposed_text": {
+            "type": "string",
+            "description": "The whole new text (UTF-8, at most 1 MiB)."
+          },
+          "summary": {
+            "type": "string",
+            "description": "What it changes and why (at most 2,000 characters). `@username`\nmentions someone."
+          }
+        },
+        "additionalProperties": false
       }
     },
     "securitySchemes": {
@@ -31945,6 +33988,10 @@
     {
       "name": "secure-view",
       "description": "View-only sharing: what a secure viewer sees (watermarked pages, never bytes)"
+    },
+    {
+      "name": "comments",
+      "description": "Comments on files (threads, mentions, resolving, moderation) and suggested edits to text files that a reviewer accepts or rejects"
     },
     {
       "name": "favorites",

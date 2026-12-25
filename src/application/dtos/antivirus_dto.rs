@@ -72,7 +72,7 @@ pub struct QuarantineItemDto {
     pub content_hash: String,
     /// The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,
     /// `tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,
-    /// `delta`, `collab` or `external_mount`.
+    /// `delta`, `collab`, `external_mount` or `suggestion`.
     pub door: String,
     /// Who sent it; absent for an anonymous upload-link visitor.
     pub uploader_id: Option<String>,

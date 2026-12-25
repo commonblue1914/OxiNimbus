@@ -446,6 +446,32 @@ until they turn it on, in both modes.
 
 Details: [Secure View](/architecture/secure-view). Gate step 99 covers it.
 
+## Comments and suggested edits (M4)
+
+Each tenant has its own comments switch (`GET`/`PUT
+/api/admin/tenant/comments`, any administrator of the tenant). On until
+they turn it off, in both modes; the default lives in
+`comment_service::DEFAULT_ENABLED`.
+
+- Comments, suggestions and the switch are rows of the tenant
+  (`collab.comments`, `collab.suggestions`,
+  `collab.tenant_comment_settings`, under row-level security). Their
+  foreign keys carry the tenant, so a comment names a file of its own
+  tenant only, and a reply a thread of the same file.
+- `@mentions` are looked up in `auth.users` under row-level security: the
+  same username in two tenants is two people, and only the writer's
+  tenant's is told.
+- The routes are on the allowlist: `/api/files/{id}/comments…` and
+  `…/suggestions…` (under `/api/files`), `GET /api/comments/status`, and
+  the bell, `/api/notifications`, which was closed in multi-tenant mode
+  until mentions needed it. Its rows are the user's own and under
+  row-level security.
+- The message bus is off in multi-tenant mode, so the web app refreshes
+  an open discussion every 20 seconds instead of live updates.
+
+Details: [Comments and Suggestions](/architecture/comments-and-suggestions).
+Gate step 81 covers it.
+
 ## Last connection, SSO invitations, countries (upstream sync, 2026-12)
 
 What came in with OxiCloud main d6c1f821, and how it sits with tenants:

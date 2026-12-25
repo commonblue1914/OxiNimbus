@@ -629,6 +629,23 @@ for needle in 'tenancy.secure_view_set' 'secure_view.page_viewed' \
 done
 echo "   ok: A's switch drew A's pages only; B could not grant the role"
 
+echo "── 81 comments: each organization's discussion, switch and mentions stay its own (M4)"
+hurl --test "${VARS[@]}" 81_comments.hurl
+# A's switch is a row of A's (on again at the end); B never wrote one.
+db_sql -c "SELECT count(*) FROM collab.tenant_comment_settings
+           WHERE tenant_id = '$TENANT_A' AND enabled" | grep -qx 1
+db_sql -c "SELECT count(*) FROM collab.tenant_comment_settings
+           WHERE tenant_id <> '$TENANT_A'" | grep -qx 0
+# Every comment and suggestion carries its file's organization.
+db_sql -c "SELECT count(*) FROM collab.comments c JOIN storage.files f ON f.id = c.file_id
+           WHERE c.tenant_id <> f.tenant_id" | grep -qx 0
+db_sql -c "SELECT count(*) FROM collab.comments WHERE tenant_id = '$TENANT_B'" | grep -qx 1
+db_sql -c "SELECT count(*) FROM collab.suggestions WHERE tenant_id <> '$TENANT_A'" | grep -qx 0
+for needle in 'tenancy.comments_set' 'comment.rejected.*comments_off'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: A's discussion, mentions and switch stayed A's"
+
 echo "── 73 served under a base path"
 kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
 SERVER_PREFIX=/cloud start_server OXICLOUD_BASE_PATH=/cloud

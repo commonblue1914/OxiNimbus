@@ -96,6 +96,12 @@ export interface CollabDocOpts {
 	 *  the CRDT's edits can never reach the original file now, so a
 	 *  silent reload would discard them. */
 	onExternalWriteConflict?: () => void;
+	/** The server ended this session, for any reason (`external_write`,
+	 *  `external_write_conflict`, `grant_revoked`, `resource_deleted`,
+	 *  …). Fired last, after `onExternalWriteConflict` and the
+	 *  read-only flip, so a consumer can offer what to do next — such
+	 *  as reopening a file that was changed from outside. */
+	onRevoked?: (reason: string) => void;
 }
 
 export class CollabDoc {
@@ -112,6 +118,7 @@ export class CollabDoc {
 	#onSyncStateChange?: (state: SyncState) => void;
 	#onCapabilities?: (caps: CollabCapabilities) => void;
 	#onExternalWriteConflict?: () => void;
+	#onRevoked?: (reason: string) => void;
 	/** Dispose fn returned by `messageBus.registerWriteDeniedHandler`,
 	 *  cleared in `destroy()`. */
 	#unregisterWriteDenied: (() => void) | null = null;
@@ -147,6 +154,7 @@ export class CollabDoc {
 		this.#onSyncStateChange = opts.onSyncStateChange;
 		this.#onCapabilities = opts.onCapabilities;
 		this.#onExternalWriteConflict = opts.onExternalWriteConflict;
+		this.#onRevoked = opts.onRevoked;
 		this.doc = new Y.Doc();
 		this.awareness = new awarenessProtocol.Awareness(this.doc);
 	}
@@ -253,6 +261,7 @@ export class CollabDoc {
 					this.#canWrite = false;
 					this.#onCapabilities?.({ canWrite: false });
 				}
+				this.#onRevoked?.(reason);
 			},
 			() => {
 				// The ack is NOT where write permission comes from any

@@ -763,7 +763,12 @@ export const NOTIFICATION_KIND = {
 	SHARE_GRANTED: 'share_granted',
 	NEW_LOGIN_FROM_NEW_DEVICE: 'new_login_from_new_device',
 	JOB_COMPLETED_FOR_YOU: 'job_completed_for_you',
-	STORAGE_QUOTA_THRESHOLD: 'storage_quota_threshold'
+	STORAGE_QUOTA_THRESHOLD: 'storage_quota_threshold',
+	// Comments and suggested edits (payload: `FileDiscussionPayload`).
+	COMMENT_MENTIONED: 'comment_mentioned',
+	COMMENT_REPLIED: 'comment_replied',
+	SUGGESTION_CREATED: 'suggestion_created',
+	SUGGESTION_DECIDED: 'suggestion_decided'
 } as const;
 
 // `share_granted` notification payload. Authoritative on the
@@ -773,6 +778,7 @@ export const NOTIFICATION_KIND = {
 // dropped keys). See `docs/plan/templated-messages.md § Making
 // payloads a real Rust struct` for the original rationale.
 export type { SharegrantedPayload } from './generated/openapi/types.gen';
+export type { FileDiscussionPayload } from './generated/openapi/types.gen';
 
 export type {
 	AppearanceDto,

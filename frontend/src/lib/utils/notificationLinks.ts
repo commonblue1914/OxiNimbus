@@ -62,3 +62,41 @@ export function resourceHref(payload: unknown): string | null {
 	}
 	return null;
 }
+
+/** The notification kinds about a file's discussion (comments, suggested edits). */
+const DISCUSSION_KINDS: ReadonlySet<string> = new Set([
+	'comment_mentioned',
+	'comment_replied',
+	'suggestion_created',
+	'suggestion_decided'
+]);
+
+export function isDiscussionKind(kind: string): boolean {
+	return DISCUSSION_KINDS.has(kind);
+}
+
+/**
+ * Where a comment or suggestion notification opens: the file with its
+ * discussion beside it, scrolled to the thread or opened on the suggested
+ * edit. `/discussion/{id}` needs only the file, not a folder the reader
+ * can browse — a mention on a file shared by itself gives no such folder.
+ */
+export function discussionHref(payload: unknown): string | null {
+	if (typeof payload !== 'object' || payload === null) return null;
+	const p = payload as Record<string, unknown>;
+	const fileId = p.file_id;
+	if (typeof fileId !== 'string' || fileId.length === 0) return null;
+	const base = `/discussion/${encodeURIComponent(fileId)}`;
+	if (typeof p.suggestion_id === 'string' && p.suggestion_id) {
+		return `${base}?suggestion=${encodeURIComponent(p.suggestion_id)}`;
+	}
+	if (typeof p.thread_id === 'string' && p.thread_id) {
+		return `${base}?thread=${encodeURIComponent(p.thread_id)}`;
+	}
+	return base;
+}
+
+/** The link for any persistent notification, by its kind. */
+export function notificationHref(kind: string, payload: unknown): string | null {
+	return isDiscussionKind(kind) ? discussionHref(payload) : resourceHref(payload);
+}

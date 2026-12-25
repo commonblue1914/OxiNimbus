@@ -7,6 +7,7 @@ mod calendar_pg_repository;
 pub mod calendar_sync_change_pg_repository;
 mod calendar_todo_pg_repository;
 mod collab_doc_session_pg_repository;
+pub mod comment_pg_repository;
 mod contact_group_pg_repository;
 mod contact_persistence_dto;
 mod contact_pg_repository;

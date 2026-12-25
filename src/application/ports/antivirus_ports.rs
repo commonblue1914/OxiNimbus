@@ -122,6 +122,8 @@ pub enum UploadDoor {
     Delta,
     Collab,
     ExternalMount,
+    /// A reviewer accepting a suggested edit (M4).
+    Suggestion,
 }
 
 impl UploadDoor {
@@ -139,6 +141,7 @@ impl UploadDoor {
             Self::Delta => "delta",
             Self::Collab => "collab",
             Self::ExternalMount => "external_mount",
+            Self::Suggestion => "suggestion",
         }
     }
 }

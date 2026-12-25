@@ -739,6 +739,11 @@ HURL_FILES=( \
   # M3 phase F. Turns the default tenant's secure view on and back off.
   # Own owner, member, stranger and external guest, deleted at the end.
   "$API_DIR/secure_view.hurl" \
+  # M4. Comments and suggested edits. Turns secure view on and back off
+  # (for its secure-viewer pin) and the comments switch off and back on.
+  # Own owner, editor, commenter, viewer, secure viewer and stranger,
+  # deleted at the end.
+  "$API_DIR/comments.hurl" \
   "$API_DIR/nc_second_user_setup.hurl" \
   "$API_DIR/nc_admin_views_other_user.hurl" \
   "$API_DIR/admin_user_ops.hurl" \

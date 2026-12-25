@@ -69,6 +69,7 @@ that share the ingest helper):
 | `delta` | `POST /api/files/delta/commit` |
 | `collab` | the collaborative editor's save of a Markdown file |
 | `external_mount` | uploads into an external storage mount |
+| `suggestion` | `POST /api/files/{id}/suggestions/{suggestion_id}/accept` (a reviewer applying a suggested edit) |
 
 An external mount keeps its files outside the chunk store, so for an
 organization that scans, the upload is first stored in the chunk store,
