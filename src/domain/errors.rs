@@ -105,6 +105,12 @@ pub enum ErrorKind {
     /// over the size limit, or unreadable (M3 phase F). Maps to HTTP 422.
     /// The person may see the file; this server cannot draw it.
     CannotPreview,
+    /// A suggested edit cannot be applied: the file has changed since it
+    /// was written and the two sets of changes touch the same lines, or
+    /// the content it was written against is no longer kept (M4). Maps to
+    /// HTTP 409. Its author can update it from the merge the suggestion's
+    /// detail offers; retrying the accept as is will not help.
+    SuggestionConflict,
 }
 
 impl ErrorKind {
@@ -141,6 +147,7 @@ impl ErrorKind {
             ErrorKind::ScannerUnavailable => "ScannerUnavailable",
             ErrorKind::DataProtectionBlocked => "DataProtectionBlocked",
             ErrorKind::CannotPreview => "CannotPreview",
+            ErrorKind::SuggestionConflict => "SuggestionConflict",
         }
     }
 
@@ -173,6 +180,7 @@ impl ErrorKind {
             ErrorKind::ScannerUnavailable => "Scanner Unavailable",
             ErrorKind::DataProtectionBlocked => "Data Protection Blocked",
             ErrorKind::CannotPreview => "Cannot Preview",
+            ErrorKind::SuggestionConflict => "Suggestion Conflict",
         }
     }
 }

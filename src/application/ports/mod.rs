@@ -10,6 +10,7 @@ pub mod carddav_ports;
 pub mod change_log_port;
 pub mod chunked_upload_ports;
 pub mod collab_ports;
+pub mod comment_ports;
 pub mod compression_ports;
 pub mod content_index_ports;
 pub mod dedup_ports;

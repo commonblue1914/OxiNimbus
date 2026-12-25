@@ -907,6 +907,7 @@ impl AppServiceFactory {
         secure_view_service: Arc<
             crate::application::services::secure_view_service::SecureViewService,
         >,
+        pool: &Arc<PgPool>,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
         // trait object so the wire remains stable across future bus
@@ -1153,12 +1154,49 @@ impl AppServiceFactory {
             ),
         );
 
+        // Comments and suggested edits on files (M4). Always built: on per
+        // organization unless its administrators turn them off
+        // (`comment_service::DEFAULT_ENABLED`). Accepting a suggestion
+        // saves through the upload service, like any other content write.
+        let (comment_service, suggestion_service) = {
+            use crate::infrastructure::repositories::pg::comment_pg_repository as pg;
+            let suggestions: Arc<
+                dyn crate::application::ports::comment_ports::SuggestionRepository,
+            > = Arc::new(pg::SuggestionPgRepository::new(pool.clone()));
+            let comment_service = Arc::new(
+                crate::application::services::comment_service::CommentService::new(
+                    Arc::new(pg::CommentPgRepository::new(pool.clone())),
+                    suggestions.clone(),
+                    Arc::new(pg::CommentSettingsPgRepository::new(pool.clone())),
+                    Arc::new(pg::PeopleDirectoryPgRepository::new(pool.clone())),
+                    Arc::new(
+                        crate::infrastructure::services::file_text_adapter::FileTextAdapter::new(
+                            repos.file_read_repository.clone(),
+                            repos.file_version_repository.clone(),
+                            core.blob_handler.clone(),
+                            core.upload_scan.clone(),
+                            file_upload_service.clone(),
+                        ),
+                    ),
+                ),
+            );
+            let suggestion_service = Arc::new(
+                crate::application::services::suggestion_service::SuggestionService::new(
+                    comment_service.clone(),
+                    suggestions,
+                ),
+            );
+            (comment_service, suggestion_service)
+        };
+
         tracing::info!("Application services initialized");
 
         ApplicationServices {
             dlp_service,
             network_rules_service,
             secure_view_service,
+            comment_service,
+            suggestion_service,
             file_version_service,
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
@@ -2592,6 +2630,7 @@ impl AppServiceFactory {
             dlp_service.clone(),
             network_rules_service,
             secure_view_service,
+            &pool,
         );
 
         // 5. Share service
@@ -3575,6 +3614,11 @@ impl AppServiceFactory {
             ),
         );
             app_state.notification_service = Some(notification_service.clone());
+            // Mentions, replies and suggestion decisions (M4).
+            app_state
+                .applications
+                .comment_service
+                .set_notifier(notification_service.clone());
 
             // Retention sweep — daily; deletes read notifications
             // older than OXICLOUD_NOTIFICATIONS_RETENTION_DAYS. Same
@@ -4810,6 +4854,12 @@ pub struct ApplicationServices {
     /// View-only sharing with watermarked pages (M3 phase F).
     pub secure_view_service:
         Arc<crate::application::services::secure_view_service::SecureViewService>,
+    /// Comments on files (M4). Always built: on per organization unless
+    /// its administrators turn them off.
+    pub comment_service: Arc<crate::application::services::comment_service::CommentService>,
+    /// Suggested edits to text files (M4), behind the same switch.
+    pub suggestion_service:
+        Arc<crate::application::services::suggestion_service::SuggestionService>,
 }
 
 /// Container for authentication services

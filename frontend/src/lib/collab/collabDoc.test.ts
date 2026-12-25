@@ -266,6 +266,25 @@ describe('external-write conflict', () => {
 		doc.destroy();
 	});
 
+	// Pin: a file changed from outside the editor (an accepted suggested
+	// edit, a WebDAV save) left the editor showing the old text with no
+	// way back but a full page reload. The editor now offers to reopen
+	// the file, which needs the reason the session ended.
+	it('tells the consumer why the session ended', async () => {
+		const onRevoked = vi.fn();
+		const onExternalWriteConflict = vi.fn();
+		const doc = new CollabDoc({ fileId: FILE, onRevoked, onExternalWriteConflict });
+		doc.connect();
+		await bus.open();
+
+		bus.revoke('external_write');
+
+		expect(onRevoked).toHaveBeenCalledWith('external_write');
+		expect(onExternalWriteConflict).not.toHaveBeenCalled();
+		expect(doc.canWrite).toBe(false);
+		doc.destroy();
+	});
+
 	it('does not signal a conflict for an ordinary eviction', async () => {
 		const onExternalWriteConflict = vi.fn();
 		const doc = new CollabDoc({ fileId: FILE, onExternalWriteConflict });

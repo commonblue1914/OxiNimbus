@@ -259,7 +259,8 @@ export type AntivirusSettingDto = {
  * `Retry-After`: the upload could not be scanned and was not stored),
  * `DataProtectionBlocked` (403: the organization's DLP policy keeps
  * the content inside the organization), `CannotPreview` (422: a
- * secure view of a file this server cannot draw).
+ * secure view of a file this server cannot draw), `SuggestionConflict`
+ * (409: a suggested edit collides with later changes to the file).
  * * Handler-emitted literals: `PasswordLoginDisabled`,
  * `EmailNotVerified`, `RegistrationDisabled`,
  * `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -809,6 +810,148 @@ export type ChunkUploadResponseDto = {
 };
 
 /**
+ * Where in the file a thread points. Every field is optional; an empty
+ * anchor is a comment on the whole file.
+ */
+export type CommentAnchorDto = {
+    /**
+     * Last line of the range; needs `start_line`. Defaults to it.
+     */
+    end_line?: number | null;
+    /**
+     * A page (from 1) of a PDF.
+     */
+    page?: number | null;
+    /**
+     * The text the thread is about (at most 1000 characters).
+     */
+    quote?: string | null;
+    /**
+     * First line (from 1) of a range in a text file.
+     */
+    start_line?: number | null;
+};
+
+/**
+ * One comment.
+ */
+export type CommentDto = {
+    author_id: string;
+    /**
+     * Plain text. `@username` names someone in `mentions`. Empty once
+     * deleted.
+     */
+    body: string;
+    created_at: string;
+    deleted: boolean;
+    edited_at?: string | null;
+    file_id: string;
+    id: string;
+    /**
+     * People the comment mentions who could see the file when it was
+     * written (and were told).
+     */
+    mentions: Array<string>;
+    /**
+     * Deleted by someone other than its author (a moderator).
+     */
+    moderated: boolean;
+    /**
+     * The thread's first comment; `null` for that comment itself.
+     */
+    thread_id?: string | null;
+};
+
+/**
+ * Someone named in a discussion.
+ */
+export type CommentPersonDto = {
+    family_name?: string | null;
+    given_name?: string | null;
+    id: string;
+    /**
+     * A guest from outside the organization.
+     */
+    is_external: boolean;
+    username: string;
+};
+
+/**
+ * Whether this organization lets its people comment and suggest edits.
+ */
+export type CommentSettingsDto = {
+    /**
+     * What `enabled` is when no administrator has set it.
+     */
+    default_enabled: boolean;
+    enabled: boolean;
+    updated_at?: string | null;
+    /**
+     * The administrator who last changed it; `null` if never set.
+     */
+    updated_by?: string | null;
+};
+
+/**
+ * A thread: its first comment, its replies, and its state.
+ */
+export type CommentThreadDto = {
+    anchor: CommentAnchorDto;
+    /**
+     * The first comment's id.
+     */
+    id: string;
+    /**
+     * Oldest first.
+     */
+    replies: Array<CommentDto>;
+    resolved: boolean;
+    resolved_at?: string | null;
+    resolved_by?: string | null;
+    root: CommentDto;
+    version: CommentVersionDto;
+};
+
+/**
+ * Which content a thread was written on, compared with the file now.
+ */
+export type CommentVersionDto = {
+    /**
+     * With `earlier`: when that content was written.
+     */
+    modified_at?: string | null;
+    /**
+     * `current` (the file's content now), `earlier` (content since
+     * replaced, still kept as `version_id`), `gone` (content no longer
+     * kept) or `unknown`.
+     */
+    state: string;
+    /**
+     * With `earlier`: the version, as `/api/files/{id}/versions` lists it.
+     */
+    version_id?: string | null;
+};
+
+/**
+ * What a write returns: the comment, the people it names, and the
+ * `@names` that did not reach anyone (no such person, or they cannot see
+ * the file: the two are not told apart).
+ */
+export type CommentWriteResultDto = {
+    comment: CommentDto;
+    people: Array<CommentPersonDto>;
+    unreachable_mentions: Array<string>;
+};
+
+/**
+ * `GET /api/comments/status`: whether the caller's organization has
+ * comments on, for any member deciding whether to show them.
+ */
+export type CommentsStatusDto = {
+    enabled: boolean;
+};
+
+/**
  * Optional body for `POST /api/uploads/{id}/complete`.
  *
  * When the client supplies `checksum`, the server compares it against
@@ -974,6 +1117,24 @@ export type CreateCalendarRequest = {
     color?: string | null;
     description?: string | null;
     name: string;
+};
+
+/**
+ * Body of `POST /api/files/{id}/comments`.
+ */
+export type CreateCommentDto = {
+    /**
+     * Where a new thread points. Not allowed on a reply.
+     */
+    anchor?: CommentAnchorDto;
+    /**
+     * 1 to 10,000 characters. `@username` mentions someone.
+     */
+    body: string;
+    /**
+     * Reply to this thread (its first comment's id). Omit to start one.
+     */
+    thread_id?: string | null;
 };
 
 /**
@@ -1839,6 +2000,16 @@ export type DashboardStatsDto = {
 };
 
 /**
+ * Body of the accept and reject calls.
+ */
+export type DecideSuggestionDto = {
+    /**
+     * A word to the author (at most 2,000 characters).
+     */
+    note?: string | null;
+};
+
+/**
  * Response for dedup stats endpoint
  */
 export type DedupStatsResponse = {
@@ -2216,6 +2387,31 @@ export type DeviceVerifyRequestDto = {
      * The user_code displayed on the client device
      */
     user_code: string;
+};
+
+/**
+ * A run of changed lines with context, as in a unified diff.
+ */
+export type DiffHunkDto = {
+    lines: Array<DiffLineDto>;
+    new_lines: number;
+    new_start: number;
+    old_lines: number;
+    old_start: number;
+};
+
+/**
+ * One line of a diff.
+ */
+export type DiffLineDto = {
+    /**
+     * `context`, `add` or `remove`.
+     */
+    kind: string;
+    /**
+     * Without its line ending.
+     */
+    text: string;
 };
 
 /**
@@ -2979,6 +3175,43 @@ export type FileChangeItemDto = {
 };
 
 /**
+ * `GET /api/files/{id}/comments`.
+ */
+export type FileCommentsDto = {
+    /**
+     * The caller may write, reply, resolve and reopen.
+     */
+    can_comment: boolean;
+    /**
+     * The caller may delete other people's comments.
+     */
+    can_moderate: boolean;
+    /**
+     * The caller may accept and reject suggestions.
+     */
+    can_review: boolean;
+    /**
+     * The file's current content hash (what a new comment is anchored to).
+     */
+    content_hash: string;
+    file_id: string;
+    open_suggestions: number;
+    /**
+     * Everyone the threads name.
+     */
+    people: Array<CommentPersonDto>;
+    /**
+     * The file is text small enough to take suggestions.
+     */
+    suggestions_supported: boolean;
+    /**
+     * Open threads and resolved ones, oldest first. A thread whose every
+     * comment was deleted is left out.
+     */
+    threads: Array<CommentThreadDto>;
+};
+
+/**
  * Content-derived metadata for one file.
  *
  * Every field is optional because extraction is best-effort and
@@ -3032,6 +3265,54 @@ export type FileContentMetadataDto = {
      */
     orientation?: number | null;
     width?: number | null;
+};
+
+/**
+ * Payload of the comment and suggestion kinds (M4):
+ * [`kind::COMMENT_MENTIONED`], [`kind::COMMENT_REPLIED`],
+ * [`kind::SUGGESTION_CREATED`] and [`kind::SUGGESTION_DECIDED`].
+ *
+ * Names are snapshotted when the notification is written, as for
+ * [`SharegrantedPayload`]. The excerpt is the start of the comment or
+ * the suggestion's summary: the recipient could read the file when it
+ * was written. The link opens the file with its discussion
+ * (`/discussion/{file_id}`, with `?thread=` or `?suggestion=`), which
+ * checks access again.
+ */
+export type FileDiscussionPayload = {
+    /**
+     * Who commented, suggested or decided.
+     */
+    actor_id: string;
+    /**
+     * Their name when this was written.
+     */
+    actor_name: string;
+    /**
+     * The comment, for the comment kinds.
+     */
+    comment_id?: string | null;
+    /**
+     * The first 140 characters of the comment or summary.
+     */
+    excerpt?: string | null;
+    file_id: string;
+    /**
+     * The file's name when this was written.
+     */
+    file_name: string;
+    /**
+     * For `suggestion_decided`: `accepted` or `rejected`.
+     */
+    outcome?: string | null;
+    /**
+     * The suggestion, for the suggestion kinds.
+     */
+    suggestion_id?: string | null;
+    /**
+     * The thread (its first comment's id), for the comment kinds.
+     */
+    thread_id?: string | null;
 };
 
 /**
@@ -3181,6 +3462,31 @@ export type FileLabelDto = {
      * Whether the current content was checked under the current policy.
      */
     scanned: boolean;
+};
+
+/**
+ * `GET /api/files/{id}/suggestions`.
+ */
+export type FileSuggestionsDto = {
+    /**
+     * The caller may accept and reject.
+     */
+    can_review: boolean;
+    /**
+     * The caller may propose (and withdraw or update their own).
+     */
+    can_suggest: boolean;
+    content_hash: string;
+    file_id: string;
+    people: Array<CommentPersonDto>;
+    /**
+     * Newest first.
+     */
+    suggestions: Array<SuggestionDto>;
+    /**
+     * The file is text small enough to take suggestions.
+     */
+    supported: boolean;
 };
 
 /**
@@ -5599,7 +5905,7 @@ export type QuarantineItemDto = {
     /**
      * The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,
      * `tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,
-     * `delta`, `collab` or `external_mount`.
+     * `delta`, `collab`, `external_mount` or `suggestion`.
      */
     door: string;
     /**
@@ -6876,6 +7182,13 @@ export type SetAntivirusSettingDto = {
 };
 
 /**
+ * Body of `PUT /api/admin/tenant/comments`.
+ */
+export type SetCommentSettingsDto = {
+    enabled: boolean;
+};
+
+/**
  * Replace the caller's organization's policy. Every field is required, so
  * a request always says the whole policy.
  */
@@ -7381,6 +7694,90 @@ export type SubjectInputDto = {
 export type SubjectTypeDto = 'user' | 'group' | 'token';
 
 /**
+ * `GET /api/files/{id}/suggestions/{suggestion_id}`.
+ */
+export type SuggestionDetailDto = {
+    /**
+     * The file's current content hash.
+     */
+    content_hash: string;
+    /**
+     * What accepting would change in the file now (`up_to_date`,
+     * `clean`); for `conflict` and `closed`, what the author changed in
+     * the content they started from; for `base_gone`, how the proposed
+     * text differs from the file now.
+     */
+    diff: Array<DiffHunkDto>;
+    /**
+     * The diff was cut at 5,000 lines.
+     */
+    diff_truncated: boolean;
+    /**
+     * For an open suggestion, against the file now:
+     * `up_to_date` (written against the current content), `clean` (the
+     * file changed since and the changes merge), `conflict` (they touch
+     * the same lines), `base_gone` (the content it was written against
+     * is no longer kept), `applied` (the file already holds this text),
+     * `unsupported` (the file is no longer text this server merges).
+     * `closed` once accepted, rejected or withdrawn.
+     */
+    merge: string;
+    people: Array<CommentPersonDto>;
+    proposed_text: string;
+    /**
+     * For an open suggestion that is behind: a text to update it from —
+     * the merge with conflict markers where the changes collide, or the
+     * proposed text when the starting content is gone. Base it on
+     * `content_hash`. `null` otherwise.
+     */
+    rebase_text?: string | null;
+    suggestion: SuggestionDto;
+};
+
+/**
+ * One suggestion, without its text.
+ */
+export type SuggestionDto = {
+    /**
+     * An accept is writing the file right now.
+     */
+    applying: boolean;
+    author_id: string;
+    /**
+     * The content it was written against.
+     */
+    base_content_hash: string;
+    /**
+     * The file has changed since (`open` only): accepting merges.
+     */
+    behind: boolean;
+    created_at: string;
+    decided_at?: string | null;
+    decided_by?: string | null;
+    decision_note?: string | null;
+    file_id: string;
+    id: string;
+    mentions: Array<string>;
+    /**
+     * Accepted through a three-way merge with later changes.
+     */
+    merged: boolean;
+    /**
+     * Size of the proposed text in bytes.
+     */
+    proposed_size: number;
+    /**
+     * `open`, `accepted`, `rejected` or `withdrawn`.
+     */
+    status: string;
+    /**
+     * What it changes and why, in the author's words (may be empty).
+     */
+    summary: string;
+    updated_at: string;
+};
+
+/**
  * A tenant as the platform operator sees it.
  */
 export type TenantDto = {
@@ -7678,6 +8075,13 @@ export type UpdateCalendarRequest = {
     color?: string | null;
     description?: string | null;
     name?: string | null;
+};
+
+/**
+ * Body of `PATCH /api/files/{id}/comments/{comment_id}`.
+ */
+export type UpdateCommentDto = {
+    body: string;
 };
 
 /**
@@ -8123,6 +8527,27 @@ export type WebhookTestResultDto = {
      */
     sink: string;
     success: boolean;
+};
+
+/**
+ * Body of `POST /api/files/{id}/suggestions` and
+ * `PUT /api/files/{id}/suggestions/{suggestion_id}`.
+ */
+export type WriteSuggestionDto = {
+    /**
+     * The content hash the text was edited from: the file's current one,
+     * or a version it still keeps.
+     */
+    base_content_hash: string;
+    /**
+     * The whole new text (UTF-8, at most 1 MiB).
+     */
+    proposed_text: string;
+    /**
+     * What it changes and why (at most 2,000 characters). `@username`
+     * mentions someone.
+     */
+    summary?: string;
 };
 
 export type ListAddressBooksData = {
@@ -10550,6 +10975,64 @@ export type ListPartlyScannedFilesResponses = {
 };
 
 export type ListPartlyScannedFilesResponse = ListPartlyScannedFilesResponses[keyof ListPartlyScannedFilesResponses];
+
+export type GetCommentSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/comments';
+};
+
+export type GetCommentSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetCommentSettingsResponses = {
+    /**
+     * Whether this organization lets its people comment on files and suggest edits (the server default, on, if never set)
+     */
+    200: CommentSettingsDto;
+};
+
+export type GetCommentSettingsResponse = GetCommentSettingsResponses[keyof GetCommentSettingsResponses];
+
+export type SetCommentSettingsData = {
+    body: SetCommentSettingsDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/comments';
+};
+
+export type SetCommentSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * Body not `{"enabled": bool}`
+     */
+    422: unknown;
+};
+
+export type SetCommentSettingsResponses = {
+    /**
+     * Switched. Off: comments and suggestions are hidden and no new ones are taken; nothing is deleted
+     */
+    200: CommentSettingsDto;
+};
+
+export type SetCommentSettingsResponse = SetCommentSettingsResponses[keyof SetCommentSettingsResponses];
 
 export type GetDlpPolicyData = {
     body?: never;
@@ -13790,6 +14273,29 @@ export type UpdateEventResponses = {
 
 export type UpdateEventResponse = UpdateEventResponses[keyof UpdateEventResponses];
 
+export type GetStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/comments/status';
+};
+
+export type GetStatusErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+};
+
+export type GetStatusResponses = {
+    /**
+     * Whether the caller's organization has comments and suggested edits on, so a client knows whether to show them
+     */
+    200: CommentsStatusDto;
+};
+
+export type GetStatusResponse = GetStatusResponses[keyof GetStatusResponses];
+
 export type GetConfigData = {
     body?: never;
     path?: never;
@@ -14754,6 +15260,262 @@ export type DownloadFileResponses = {
 
 export type DownloadFileResponse = DownloadFileResponses[keyof DownloadFileResponses];
 
+export type ListCommentsData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/comments';
+};
+
+export type ListCommentsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may only view the file (secure view), or this organization has comments turned off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file, or the caller may not read it
+     */
+    404: ApiErrorBody;
+};
+
+export type ListCommentsError = ListCommentsErrors[keyof ListCommentsErrors];
+
+export type ListCommentsResponses = {
+    /**
+     * The file's threads (open and resolved, oldest first), the people they name, and what the caller may do
+     */
+    200: FileCommentsDto;
+};
+
+export type ListCommentsResponse = ListCommentsResponses[keyof ListCommentsResponses];
+
+export type CreateCommentData = {
+    body: CreateCommentDto;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/comments';
+};
+
+export type CreateCommentErrors = {
+    /**
+     * Empty or too long, a bad anchor, an anchor on a reply, or more than 20 mentions
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may not comment on this file, or this organization has comments turned off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or thread, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+    /**
+     * The thread's first comment was deleted, or the file has as many comments as it can keep
+     */
+    409: ApiErrorBody;
+};
+
+export type CreateCommentError = CreateCommentErrors[keyof CreateCommentErrors];
+
+export type CreateCommentResponses = {
+    /**
+     * Written. People it mentions who can read the file are told; `unreachable_mentions` lists the names that reached nobody
+     */
+    201: CommentWriteResultDto;
+};
+
+export type CreateCommentResponse = CreateCommentResponses[keyof CreateCommentResponses];
+
+export type DeleteCommentData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Comment id
+         */
+        comment_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/comments/{comment_id}';
+};
+
+export type DeleteCommentErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Neither its author (with the right to comment) nor someone who manages the file, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or comment, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+};
+
+export type DeleteCommentError = DeleteCommentErrors[keyof DeleteCommentErrors];
+
+export type DeleteCommentResponses = {
+    /**
+     * Deleted (or already was): its text is gone, its place in the thread stays
+     */
+    204: void;
+};
+
+export type DeleteCommentResponse = DeleteCommentResponses[keyof DeleteCommentResponses];
+
+export type UpdateCommentData = {
+    body: UpdateCommentDto;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Comment id
+         */
+        comment_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/comments/{comment_id}';
+};
+
+export type UpdateCommentErrors = {
+    /**
+     * Empty or too long, or more than 20 mentions
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not the comment's author, the caller may not comment, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or comment (or it was deleted), or the caller may not read the file
+     */
+    404: ApiErrorBody;
+};
+
+export type UpdateCommentError = UpdateCommentErrors[keyof UpdateCommentErrors];
+
+export type UpdateCommentResponses = {
+    /**
+     * Changed. People newly mentioned are told
+     */
+    200: CommentWriteResultDto;
+};
+
+export type UpdateCommentResponse = UpdateCommentResponses[keyof UpdateCommentResponses];
+
+export type ReopenThreadData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Any comment of the thread
+         */
+        comment_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/comments/{comment_id}/reopen';
+};
+
+export type ReopenThreadErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may not comment on this file, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or thread, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+};
+
+export type ReopenThreadError = ReopenThreadErrors[keyof ReopenThreadErrors];
+
+export type ReopenThreadResponses = {
+    /**
+     * The thread is open again (or already was)
+     */
+    204: void;
+};
+
+export type ReopenThreadResponse = ReopenThreadResponses[keyof ReopenThreadResponses];
+
+export type ResolveThreadData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Any comment of the thread
+         */
+        comment_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/comments/{comment_id}/resolve';
+};
+
+export type ResolveThreadErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may not comment on this file, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or thread, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+};
+
+export type ResolveThreadError = ResolveThreadErrors[keyof ResolveThreadErrors];
+
+export type ResolveThreadResponses = {
+    /**
+     * The thread is resolved (or already was)
+     */
+    204: void;
+};
+
+export type ResolveThreadResponse = ResolveThreadResponses[keyof ResolveThreadResponses];
+
 export type ReplaceFileContentData = {
     /**
      * Replacement file stream + optional source_modified_at (epoch ms) and optional expected_hash (64 hex BLAKE3 CAS guard, also accepted via If-Match) and optional on_stale (fail | conflicted_copy, also accepted as the X-OxiCloud-On-Stale header; conflicted_copy keeps a stale update next to the file and answers 201)
@@ -15021,6 +15783,356 @@ export type RenameFileResponses = {
 };
 
 export type RenameFileResponse = RenameFileResponses[keyof RenameFileResponses];
+
+export type ListSuggestionsData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions';
+};
+
+export type ListSuggestionsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may only view the file (secure view), or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file, or the caller may not read it
+     */
+    404: ApiErrorBody;
+};
+
+export type ListSuggestionsError = ListSuggestionsErrors[keyof ListSuggestionsErrors];
+
+export type ListSuggestionsResponses = {
+    /**
+     * The file's suggested edits without their text (open ones first, then the latest settled ones, at most 200), and what the caller may do
+     */
+    200: FileSuggestionsDto;
+};
+
+export type ListSuggestionsResponse = ListSuggestionsResponses[keyof ListSuggestionsResponses];
+
+export type CreateSuggestionData = {
+    body: WriteSuggestionDto;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions';
+};
+
+export type CreateSuggestionErrors = {
+    /**
+     * Too long, not text, changes nothing, or more than 20 mentions
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may not comment on this file, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file, or the caller may not read it
+     */
+    404: ApiErrorBody;
+    /**
+     * Too many open suggestions on this file
+     */
+    409: ApiErrorBody;
+    /**
+     * `base_content_hash` is neither the file's content nor a version it keeps
+     */
+    412: ApiErrorBody;
+    /**
+     * Not a JSON body of this shape
+     */
+    422: ApiErrorBody;
+};
+
+export type CreateSuggestionError = CreateSuggestionErrors[keyof CreateSuggestionErrors];
+
+export type CreateSuggestionResponses = {
+    /**
+     * Proposed. Whoever created or last changed the file, if they may update it, and anyone mentioned are told
+     */
+    201: SuggestionDetailDto;
+};
+
+export type CreateSuggestionResponse = CreateSuggestionResponses[keyof CreateSuggestionResponses];
+
+export type GetSuggestionData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Suggestion id
+         */
+        suggestion_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions/{suggestion_id}';
+};
+
+export type GetSuggestionErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may only view the file (secure view), or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or suggestion, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+};
+
+export type GetSuggestionError = GetSuggestionErrors[keyof GetSuggestionErrors];
+
+export type GetSuggestionResponses = {
+    /**
+     * The suggestion, its text, how it stands against the file now (`merge`), the diff, and for one that is behind a text to update it from
+     */
+    200: SuggestionDetailDto;
+};
+
+export type GetSuggestionResponse = GetSuggestionResponses[keyof GetSuggestionResponses];
+
+export type UpdateSuggestionData = {
+    body: WriteSuggestionDto;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Suggestion id
+         */
+        suggestion_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions/{suggestion_id}';
+};
+
+export type UpdateSuggestionErrors = {
+    /**
+     * Too long, not text, changes nothing, or more than 20 mentions
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not its author, the caller may not comment, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or suggestion, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+    /**
+     * Already settled, or a reviewer is applying it right now
+     */
+    409: ApiErrorBody;
+    /**
+     * `base_content_hash` is neither the file's content nor a version it keeps
+     */
+    412: ApiErrorBody;
+    /**
+     * Not a JSON body of this shape
+     */
+    422: ApiErrorBody;
+};
+
+export type UpdateSuggestionError = UpdateSuggestionErrors[keyof UpdateSuggestionErrors];
+
+export type UpdateSuggestionResponses = {
+    /**
+     * Updated (typically brought up to date with the file)
+     */
+    200: SuggestionDetailDto;
+};
+
+export type UpdateSuggestionResponse = UpdateSuggestionResponses[keyof UpdateSuggestionResponses];
+
+export type AcceptSuggestionData = {
+    body: DecideSuggestionDto;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Suggestion id
+         */
+        suggestion_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions/{suggestion_id}/accept';
+};
+
+export type AcceptSuggestionErrors = {
+    /**
+     * Note too long
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may not update the file, comments are off, or the content was refused by the virus scanner (`ContentQuarantined`)
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or suggestion, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+    /**
+     * `SuggestionConflict`: the file changed since and the changes touch the same lines, or the starting content is no longer kept (its author can update it); `Conflict`: already settled, or another reviewer is applying it
+     */
+    409: ApiErrorBody;
+    /**
+     * The file was saved while this was being applied; try again
+     */
+    412: ApiErrorBody;
+    /**
+     * The content could not be scanned for viruses; try again shortly
+     */
+    503: ApiErrorBody;
+    /**
+     * Over the storage quota
+     */
+    507: ApiErrorBody;
+};
+
+export type AcceptSuggestionError = AcceptSuggestionErrors[keyof AcceptSuggestionErrors];
+
+export type AcceptSuggestionResponses = {
+    /**
+     * Applied: the file now holds the suggested text, merged with any change made since (`merged`); its previous content is kept as a version. The author is told
+     */
+    200: SuggestionDetailDto;
+};
+
+export type AcceptSuggestionResponse = AcceptSuggestionResponses[keyof AcceptSuggestionResponses];
+
+export type RejectSuggestionData = {
+    body: DecideSuggestionDto;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Suggestion id
+         */
+        suggestion_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions/{suggestion_id}/reject';
+};
+
+export type RejectSuggestionErrors = {
+    /**
+     * Note too long
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller may not update the file, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or suggestion, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+    /**
+     * Already settled, or another reviewer is applying it
+     */
+    409: ApiErrorBody;
+};
+
+export type RejectSuggestionError = RejectSuggestionErrors[keyof RejectSuggestionErrors];
+
+export type RejectSuggestionResponses = {
+    /**
+     * Rejected; the file is unchanged. The author is told
+     */
+    200: SuggestionDetailDto;
+};
+
+export type RejectSuggestionResponse = RejectSuggestionResponses[keyof RejectSuggestionResponses];
+
+export type WithdrawSuggestionData = {
+    body?: never;
+    path: {
+        /**
+         * File id
+         */
+        id: string;
+        /**
+         * Suggestion id
+         */
+        suggestion_id: string;
+    };
+    query?: never;
+    url: '/api/files/{id}/suggestions/{suggestion_id}/withdraw';
+};
+
+export type WithdrawSuggestionErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not its author, or comments are off
+     */
+    403: ApiErrorBody;
+    /**
+     * No such file or suggestion, or the caller may not read the file
+     */
+    404: ApiErrorBody;
+    /**
+     * Already settled, or a reviewer is applying it
+     */
+    409: ApiErrorBody;
+};
+
+export type WithdrawSuggestionError = WithdrawSuggestionErrors[keyof WithdrawSuggestionErrors];
+
+export type WithdrawSuggestionResponses = {
+    /**
+     * Withdrawn by its author; the file is unchanged
+     */
+    200: SuggestionDetailDto;
+};
+
+export type WithdrawSuggestionResponse = WithdrawSuggestionResponses[keyof WithdrawSuggestionResponses];
 
 export type GetThumbnailData = {
     body?: never;
@@ -17968,28 +19080,28 @@ export type ListFolderResponses = {
 
 export type ListFolderResponse = ListFolderResponses[keyof ListFolderResponses];
 
-export type GetStatusData = {
+export type GetStatus2Data = {
     body?: never;
     path?: never;
     query?: never;
     url: '/api/secure-view/status';
 };
 
-export type GetStatusErrors = {
+export type GetStatus2Errors = {
     /**
      * Authentication required
      */
     401: unknown;
 };
 
-export type GetStatusResponses = {
+export type GetStatus2Responses = {
     /**
      * Whether the caller's organization has secure view on, so a client knows whether to offer the role when sharing
      */
     200: SecureViewStatusDto;
 };
 
-export type GetStatusResponse = GetStatusResponses[keyof GetStatusResponses];
+export type GetStatus2Response = GetStatus2Responses[keyof GetStatus2Responses];
 
 export type SetupAdminData = {
     body: SetupAdminDto;

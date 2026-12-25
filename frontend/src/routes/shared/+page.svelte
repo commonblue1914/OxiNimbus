@@ -17,6 +17,7 @@
 	} from '$lib/api/endpoints/grants';
 	import { displayRole, offeredRoles, shareRoles } from '$lib/utils/grantFormat';
 	import { secureView } from '$lib/stores/secureView.svelte';
+	import { commentsFeature } from '$lib/stores/comments.svelte';
 	import { expiryToIso } from '$lib/utils/dateInput';
 	import { copyShareLink, deleteShare, getShareById, updateShare } from '$lib/api/endpoints/shares';
 	import { ensureResolvers, resolveLabel } from '$lib/api/endpoints/recipients';
@@ -46,8 +47,9 @@
 	const ROLES = shareRoles();
 	function roleMeta(r: string) {
 		const shown = displayRole(r);
-		// `displayRole` only returns listed roles; [2] is the plain viewer.
-		return ROLES.find((x) => x.v === shown) ?? ROLES[2];
+		// `displayRole` only returns listed roles; the fallback is the plain
+		// viewer, by name (an index broke once "Can comment" was added).
+		return ROLES.find((x) => x.v === shown) ?? ROLES.find((x) => x.v === 'viewer') ?? ROLES[0];
 	}
 	/** One grant's role menu: "Secure view" where the server would accept
 	 *  it, and always for a grant that already holds it. */
@@ -55,6 +57,7 @@
 		return offeredRoles(ROLES, {
 			kind: item.resource_type,
 			secureEnabled: secureView.enabled,
+			commentsEnabled: commentsFeature.enabled,
 			current: displayRole(grant.role)
 		});
 	}
@@ -518,6 +521,7 @@
 		void load(true);
 		// Whether the role menus offer "Secure view".
 		void secureView.refresh();
+		void commentsFeature.refresh();
 	});
 </script>
 

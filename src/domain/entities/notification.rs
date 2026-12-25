@@ -40,6 +40,22 @@ pub mod kind {
     /// (e.g. 80 %, 95 %). Payload carries `used_bytes` / `quota_bytes`
     /// and the crossed percentage.
     pub const STORAGE_QUOTA_THRESHOLD: &str = "storage_quota_threshold";
+
+    /// Someone mentioned the recipient (`@username`) in a comment on a
+    /// file they can read. Payload: [`super::FileDiscussionPayload`].
+    pub const COMMENT_MENTIONED: &str = "comment_mentioned";
+
+    /// Someone replied in a comment thread the recipient wrote in.
+    /// Payload: [`super::FileDiscussionPayload`].
+    pub const COMMENT_REPLIED: &str = "comment_replied";
+
+    /// Someone suggested an edit to a file the recipient created or last
+    /// changed, and may review. Payload: [`super::FileDiscussionPayload`].
+    pub const SUGGESTION_CREATED: &str = "suggestion_created";
+
+    /// A reviewer accepted or rejected the recipient's suggested edit.
+    /// Payload: [`super::FileDiscussionPayload`] with `outcome`.
+    pub const SUGGESTION_DECIDED: &str = "suggestion_decided";
 }
 
 /// One notification row.
@@ -129,4 +145,40 @@ pub struct SharegrantedPayload {
     /// Grant expiry, if bounded. `None` = never expires.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// Payload of the comment and suggestion kinds (M4):
+/// [`kind::COMMENT_MENTIONED`], [`kind::COMMENT_REPLIED`],
+/// [`kind::SUGGESTION_CREATED`] and [`kind::SUGGESTION_DECIDED`].
+///
+/// Names are snapshotted when the notification is written, as for
+/// [`SharegrantedPayload`]. The excerpt is the start of the comment or
+/// the suggestion's summary: the recipient could read the file when it
+/// was written. The link opens the file with its discussion
+/// (`/discussion/{file_id}`, with `?thread=` or `?suggestion=`), which
+/// checks access again.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct FileDiscussionPayload {
+    pub file_id: Uuid,
+    /// The file's name when this was written.
+    pub file_name: String,
+    /// Who commented, suggested or decided.
+    pub actor_id: Uuid,
+    /// Their name when this was written.
+    pub actor_name: String,
+    /// The thread (its first comment's id), for the comment kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thread_id: Option<Uuid>,
+    /// The comment, for the comment kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_id: Option<Uuid>,
+    /// The suggestion, for the suggestion kinds.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suggestion_id: Option<Uuid>,
+    /// The first 140 characters of the comment or summary.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub excerpt: Option<String>,
+    /// For `suggestion_decided`: `accepted` or `rejected`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<String>,
 }

@@ -9,6 +9,7 @@ pub mod calendar_handler;
 pub mod caller_flags;
 pub mod carddav_handler;
 pub mod chunked_upload_handler;
+pub mod comment_handler;
 pub mod config_handler;
 pub mod contacts_handler;
 pub(crate) mod dav_ops;

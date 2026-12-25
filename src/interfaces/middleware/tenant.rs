@@ -370,6 +370,11 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         // tenant allows links at all is its own policy, enforced in
         // `ShareService` (off until the tenant's administrator enables it).
         "/api/shares",
+        // The bell (M4: mentions, replies and suggestion decisions land
+        // here). `notif.notifications` is tenant-scoped under row-level
+        // security, and every statement also names the caller
+        // (`notification_pg_repository.rs`).
+        "/api/notifications",
     ];
     if ALLOWED.iter().any(|p| under(p)) {
         // Content-hash lookups are an existence oracle; kept off.
@@ -386,6 +391,11 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
     // under row-level security, and whether the tenant allows it at all is
     // its own switch (off until its administrator turns it on).
     if (method == Method::GET || method == Method::HEAD) && under("/api/secure-view") {
+        return true;
+    }
+    // Whether the tenant has comments on (M4). The comments themselves live
+    // under `/api/files/{id}/…`, tenant-scoped under row-level security.
+    if (method == Method::GET || method == Method::HEAD) && path == "/api/comments/status" {
         return true;
     }
     // Search (M3 phase A): names through row-level security, content through
@@ -431,6 +441,32 @@ mod tests {
             "/api/address-books/system/contacts",
             other()
         ));
+    }
+
+    /// M4: comments live under `/api/files/{id}/…` (open with the files
+    /// surface), the bell carries their mentions, and the switch's status
+    /// is a member's GET. Only that GET under `/api/comments`: the switch
+    /// itself is set under `/api/admin/tenant`.
+    #[test]
+    fn comments_and_the_bell_are_open_to_every_tenant() {
+        for (m, p) in [
+            (Method::GET, "/api/files/abc/comments"),
+            (Method::POST, "/api/files/abc/comments"),
+            (Method::POST, "/api/files/abc/suggestions/def/accept"),
+            (Method::GET, "/api/comments/status"),
+            (Method::GET, "/api/notifications"),
+            (Method::POST, "/api/notifications/read-all"),
+            (Method::DELETE, "/api/notifications/abc"),
+            (Method::PUT, "/api/admin/tenant/comments"),
+        ] {
+            assert!(multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
+        }
+        for (m, p) in [
+            (Method::POST, "/api/comments/status"),
+            (Method::GET, "/api/comments/added-later"),
+        ] {
+            assert!(!multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
+        }
     }
 
     /// Each of these holds a process-wide index, cache or credential that

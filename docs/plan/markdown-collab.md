@@ -518,6 +518,27 @@ Slice status (2026-09-21):
   On next open, seed fresh from the blob. Simple, honest. This is
   the pragmatic call vs WOPI-style locking; document it in the
   end-user guide.
+
+  *As built (2026-12):* eviction did not discard the stored
+  snapshot, and the next attach resumed it with the file's NEW blob
+  hash as the flush precondition — so the file reopened with its old
+  text and the first keystroke wrote that text back over the change.
+  Found while accepting a suggested edit
+  ([comments-and-suggestions](../architecture/comments-and-suggestions.md)),
+  which writes from outside the editor. Attach now reads the file and
+  compares hashes of raw text (`reconcile_snapshot` in
+  `collab_session_service.rs`): a snapshot equal to the file, or
+  holding unsaved edits on top of it, is resumed; one that was saved
+  once and then superseded is dropped and the doc seeded from the
+  file; one with unsaved text on a version the file has left is
+  resumed but given a precondition no file matches, so its first
+  flush ends the session with `external_write_conflict` and the
+  client keeps the text as a copy (the stored state is then dropped
+  if a client was told). Seeding records the file's hash in
+  `last_flushed_content_hash`, so new rows can tell the cases apart;
+  older rows without it are never dropped. The web editor shows a
+  notice on a plain `external_write` eviction with a button that
+  reopens the file, instead of a silent lock.
 - **File larger than `max_doc_bytes`** (default 1 MiB): refuse
   `attach` with `CollabErr::TooLarge`; editor shows "Open in
   read-only viewer instead". Prevents pathological "collab-edit a

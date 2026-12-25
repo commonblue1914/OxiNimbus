@@ -97,6 +97,11 @@ Paths are relative to `frontend/src/lib/`. Components with inline
 | `components/PdfPreview.svelte` | PDF.js canvas fallback used by `FileViewer` when native PDF viewing is unavailable. Owns cancellation and cleanup of its loading task, page renders and worker. |
 | `components/CollabEditor.svelte` | CodeMirror 6 + Yjs collaborative markdown editing. |
 | `components/WopiEditor.svelte` | The WOPI iframe host for Office documents. |
+| `components/comments/CommentsPanel.svelte` | **The discussion beside a file**: comment threads and suggested edits, loaded from the file id alone and refreshed every 20 s while open. One panel for the viewer and the `/discussion/{id}` page a notification opens, so the two never behave differently. |
+| `components/comments/CommentThread.svelte` | One thread: quote, version note, comments, and the reply / edit / delete / resolve controls the server says the caller may use. Errors show in the thread and keep a typed reply. |
+| `components/comments/CommentComposer.svelte` | The comment text box with `@mention` suggestions (directory search, keyboard-driven, Ctrl/⌘+Enter sends). Used for new threads, replies, edits and a suggestion's note — write a mention box once. |
+| `components/comments/SuggestionDetail.svelte` | One suggested edit: diff, how it stands against the file now, accept / reject / withdraw / update. Explains a refused accept in place. |
+| `components/comments/SuggestionEditor.svelte` | Writing or updating a suggested edit: a plain textarea over the whole text (keeps the file's line endings and the 1 MB cap) plus the note. |
 
 ## Notifications
 
@@ -118,6 +123,7 @@ Paths are relative to `frontend/src/lib/`. Components with inline
 | `components/PolicyList.svelte` | The list-of-toggles both policy surfaces are built from. |
 | `components/admin/JobParamsDialog.svelte` | Trigger dialog built entirely from `JobSummary.parameters`, so it carries no per-job knowledge. |
 | `components/admin/SecureViewSettingsCard.svelte` | The organization's secure view switch (view-only sharing), saved on toggle, refusals shown in the card. Sits on the Drive Policies tab. |
+| `components/admin/CommentSettingsCard.svelte` | The organization's comments switch, same shape as the secure view card beside it (saved on toggle, refusals in the card). On by default; off hides discussions without deleting them. |
 
 ## Navigation helpers
 

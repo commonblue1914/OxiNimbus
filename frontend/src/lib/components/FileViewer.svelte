@@ -8,6 +8,8 @@
 	import WopiEditor from '$lib/components/WopiEditor.svelte';
 	import CollabEditor from '$lib/components/CollabEditor.svelte';
 	import PdfPreview from '$lib/components/PdfPreview.svelte';
+	import CommentsPanel from '$lib/components/comments/CommentsPanel.svelte';
+	import { commentsFeature } from '$lib/stores/comments.svelte';
 	import { hasNativePdfViewer } from '$lib/utils/pdf';
 	import { serverConfig } from '$lib/stores/serverConfig.svelte';
 	import { session } from '$lib/stores/session.svelte';
@@ -35,6 +37,16 @@
 		 *  every content request so the cap charges that link. */
 		shareId?: string | null;
 		/**
+		 * Show the discussion (comments and suggested edits) beside the file.
+		 * Bindable so a host can open the viewer straight onto it — the
+		 * `/discussion/{id}` page a notification links to does.
+		 */
+		discussion?: boolean;
+		/** With `discussion`: scroll to this thread once loaded. */
+		focusThreadId?: string | null;
+		/** With `discussion`: open this suggested edit first. */
+		focusSuggestionId?: string | null;
+		/**
 		 * The files the viewer was opened from, in the order the host shows
 		 * them. Together with `onnavigate`, an image or video gets previous /
 		 * next controls (buttons and ←/→) that step through the other images
@@ -59,7 +71,10 @@
 		readOnly = false,
 		shareId = null,
 		files = [],
-		onnavigate
+		onnavigate,
+		discussion = $bindable(false),
+		focusThreadId = null,
+		focusSuggestionId = null
 	}: Props = $props();
 
 	type Kind = 'image' | 'video' | 'audio' | 'pdf' | 'text' | 'other';
@@ -206,8 +221,33 @@
 			(kindOf(file) === 'text' || TEXTY_EXT_RE.test(file.name))
 	);
 
+	/**
+	 * Whether this viewer offers the discussion. Same two checks as
+	 * `collabForFile`, for the same reasons: a public-link visitor is
+	 * neither allowed comments (the routes are off the anonymous allowlist)
+	 * nor meant to see them, and `readOnly` is the host asking for a bare
+	 * preview. The organization's switch is the third: off hides it.
+	 */
+	const discussionAvailable = $derived(
+		!readOnly && session.isAuthenticated && commentsFeature.enabled
+	);
+	const discussionShown = $derived(discussion && discussionAvailable);
+
+	// Ask the organization's switch again on each opening: an admin may
+	// have changed it since this tab last looked.
+	$effect(() => {
+		if (open && !readOnly && session.isAuthenticated) void commentsFeature.refresh();
+	});
+
+	/** Bumped when an accepted suggestion changes the file: reloads the text preview. */
+	let contentVersion = $state(0);
+	/** Bumped when the live editor asks to reopen a file changed from
+	 *  outside it: remounts the editor, which starts a fresh session. */
+	let editorGeneration = $state(0);
+
 	function close() {
 		open = false;
+		discussion = false;
 		textContent = '';
 		zoom = 1;
 		pdfError = false;
@@ -228,6 +268,16 @@
 
 	function onKeydown(e: KeyboardEvent) {
 		if (!open || wopiOpen) return;
+		// Escape inside the discussion closes the discussion, not the file:
+		// it may hold a half-written comment.
+		if (
+			e.key === 'Escape' &&
+			e.target instanceof HTMLElement &&
+			e.target.closest('[data-testid="comments-panel"]')
+		) {
+			discussion = false;
+			return;
+		}
 		if (e.key === 'Escape') close();
 		else if (e.key === 'ArrowLeft' && prevFile && !arrowsTaken(e)) onnavigate?.(prevFile);
 		else if (e.key === 'ArrowRight' && nextFile && !arrowsTaken(e)) onnavigate?.(nextFile);
@@ -245,6 +295,7 @@
 	$effect(() => {
 		if (!open || !file) return;
 		const f = file;
+		void contentVersion;
 		canEdit = false;
 		zoom = 1;
 		const k = kindOf(f);
@@ -418,6 +469,20 @@
 							<Icon name="external-link-alt" />
 						</a>
 					{/if}
+					{#if discussionAvailable}
+						<button
+							class="btn btn-sm"
+							class:btn-primary={discussionShown}
+							class:btn-secondary={!discussionShown}
+							data-testid="file-viewer-comments-btn"
+							aria-pressed={discussionShown}
+							title={t('comments.open', 'Comments and suggested edits')}
+							onclick={() => (discussion = !discussion)}
+						>
+							<Icon name="comment" />
+							<span class="fv__btn-label">{t('comments.button', 'Comments')}</span>
+						</button>
+					{/if}
 					<button
 						class="fv__close"
 						data-testid="file-viewer-close-btn"
@@ -429,105 +494,133 @@
 				</div>
 			</header>
 
-			<div class="fv__body">
-				{#if collabForFile}
-					<!-- Collab-eligible file (`.md`, `.txt`, anything MIME
+			<div class="fv__main">
+				<div class="fv__body">
+					{#if collabForFile}
+						<!-- Collab-eligible file (`.md`, `.txt`, anything MIME
 					     `text/*` that could be edited as UTF-8). Checked
 					     BEFORE `kind` because a `.txt` with a lost MIME
 					     lands in `kind === 'other'` and would otherwise
 					     miss the text branch. -->
-					<div class="fv__collab">
-						<CollabEditor fileId={file.id} filename={file.name}>
-							{#snippet toolbar()}
-								<!-- Icon-only: this row belongs to the document, not to the
+						<div class="fv__collab">
+							{#key editorGeneration}
+								<CollabEditor
+									fileId={file.id}
+									filename={file.name}
+									onreopen={() => editorGeneration++}
+								>
+									{#snippet toolbar()}
+										<!-- Icon-only: this row belongs to the document, not to the
 								     chrome, so the tools stay out of the way. Names live in
 								     the tooltips. -->
-								<button
-									class="fv__tool"
-									data-testid="file-viewer-collab-fullscreen-btn"
-									onclick={toggleCollabFullscreen}
-									title={collabFullscreen
-										? t('viewer.exit_fullscreen', 'Exit full screen')
-										: t('viewer.fullscreen', 'Full screen')}
-									aria-label={collabFullscreen
-										? t('viewer.exit_fullscreen', 'Exit full screen')
-										: t('viewer.fullscreen', 'Full screen')}
-									aria-pressed={collabFullscreen}
-								>
-									<Icon name={collabFullscreen ? 'compress' : 'expand'} />
-								</button>
-								<a
-									class="fv__tool"
-									data-testid="file-viewer-collab-window-link"
-									href={resolve(`/collab/${file.id}`)}
-									target="_blank"
-									rel="noreferrer"
-									title={t('viewer.open_in_window', 'Open in a window')}
-									aria-label={t('viewer.open_in_window', 'Open in a window')}
-								>
-									<Icon name="external-link-alt" />
-								</a>
-								<a
-									class="fv__tool"
-									data-testid="file-viewer-collab-download-link"
-									href={fileDownloadUrl(file.id, shareId)}
-									download
-									rel="external"
-									title={t('common.download', 'Download')}
-									aria-label={t('common.download', 'Download')}
-								>
-									<Icon name="download" />
-								</a>
-								{#if canEdit && !readOnly}
-									<button
-										class="fv__tool"
-										data-testid="file-viewer-collab-office-btn"
-										onclick={() => (wopiOpen = true)}
-										title={t('viewer.edit_in_office', 'Edit in Office')}
-										aria-label={t('viewer.edit_in_office', 'Edit in Office')}
-									>
-										<Icon name="pen" />
-									</button>
-								{/if}
-							{/snippet}
-						</CollabEditor>
-					</div>
-				{:else if kind === 'image'}
-					<img
-						class="fv__media fv__image"
-						src={fileInlineUrl(file.id, shareId)}
-						alt={file.name}
-						style:transform="scale({zoom})"
-					/>
-				{:else if kind === 'video'}
-					<!-- svelte-ignore a11y_media_has_caption -->
-					<video class="fv__media" src={fileInlineUrl(file.id, shareId)} controls preload="metadata"
-					></video>
-				{:else if kind === 'audio'}
-					<audio class="fv__audio" src={fileInlineUrl(file.id, shareId)} controls></audio>
-				{:else if kind === 'pdf'}
-					{#if pdfError}
+										<button
+											class="fv__tool"
+											data-testid="file-viewer-collab-fullscreen-btn"
+											onclick={toggleCollabFullscreen}
+											title={collabFullscreen
+												? t('viewer.exit_fullscreen', 'Exit full screen')
+												: t('viewer.fullscreen', 'Full screen')}
+											aria-label={collabFullscreen
+												? t('viewer.exit_fullscreen', 'Exit full screen')
+												: t('viewer.fullscreen', 'Full screen')}
+											aria-pressed={collabFullscreen}
+										>
+											<Icon name={collabFullscreen ? 'compress' : 'expand'} />
+										</button>
+										<a
+											class="fv__tool"
+											data-testid="file-viewer-collab-window-link"
+											href={resolve(`/collab/${file.id}`)}
+											target="_blank"
+											rel="noreferrer"
+											title={t('viewer.open_in_window', 'Open in a window')}
+											aria-label={t('viewer.open_in_window', 'Open in a window')}
+										>
+											<Icon name="external-link-alt" />
+										</a>
+										<a
+											class="fv__tool"
+											data-testid="file-viewer-collab-download-link"
+											href={fileDownloadUrl(file.id, shareId)}
+											download
+											rel="external"
+											title={t('common.download', 'Download')}
+											aria-label={t('common.download', 'Download')}
+										>
+											<Icon name="download" />
+										</a>
+										{#if canEdit && !readOnly}
+											<button
+												class="fv__tool"
+												data-testid="file-viewer-collab-office-btn"
+												onclick={() => (wopiOpen = true)}
+												title={t('viewer.edit_in_office', 'Edit in Office')}
+												aria-label={t('viewer.edit_in_office', 'Edit in Office')}
+											>
+												<Icon name="pen" />
+											</button>
+										{/if}
+									{/snippet}
+								</CollabEditor>
+							{/key}
+						</div>
+					{:else if kind === 'image'}
+						<img
+							class="fv__media fv__image"
+							src={fileInlineUrl(file.id, shareId)}
+							alt={file.name}
+							style:transform="scale({zoom})"
+						/>
+					{:else if kind === 'video'}
+						<!-- svelte-ignore a11y_media_has_caption -->
+						<video
+							class="fv__media"
+							src={fileInlineUrl(file.id, shareId)}
+							controls
+							preload="metadata"
+						></video>
+					{:else if kind === 'audio'}
+						<audio class="fv__audio" src={fileInlineUrl(file.id, shareId)} controls></audio>
+					{:else if kind === 'pdf'}
+						{#if pdfError}
+							<div class="fv__status fv__status--center">
+								<Icon name="file" class="fv__big-icon" />
+								<p>{t('files.preview_failed', 'Could not load preview.')}</p>
+							</div>
+						{:else if pdfUrl}
+							<iframe class="fv__pdf" src={pdfUrl} title={file.name}></iframe>
+						{:else if pdfData}
+							<PdfPreview data={pdfData} name={file.name} />
+						{:else}
+							<p class="fv__status">{t('common.loading', 'Loading…')}</p>
+						{/if}
+					{:else if kind === 'text'}
+						{#if textLoading}
+							<p class="fv__status">{t('common.loading', 'Loading…')}</p>
+						{:else}
+							<pre class="fv__text">{textContent}</pre>
+						{/if}
+					{:else}
 						<div class="fv__status fv__status--center">
 							<Icon name="file" class="fv__big-icon" />
-							<p>{t('files.preview_failed', 'Could not load preview.')}</p>
+							<p>{t('files.no_preview', 'No preview available for this file type.')}</p>
 						</div>
-					{:else if pdfUrl}
-						<iframe class="fv__pdf" src={pdfUrl} title={file.name}></iframe>
-					{:else if pdfData}
-						<PdfPreview data={pdfData} name={file.name} />
-					{:else}
-						<p class="fv__status">{t('common.loading', 'Loading…')}</p>
 					{/if}
-				{:else if kind === 'text'}
-					{#if textLoading}
-						<p class="fv__status">{t('common.loading', 'Loading…')}</p>
-					{:else}
-						<pre class="fv__text">{textContent}</pre>
-					{/if}
-				{:else}
-					<div class="fv__status fv__status--center">
-						<Icon name="file" class="fv__big-icon" />
-						<p>{t('files.no_preview', 'No preview available for this file type.')}</p>
+				</div>
+				{#if discussionShown}
+					<div class="fv__discussion">
+						{#key file.id}
+							<CommentsPanel
+								fileId={file.id}
+								initialSuggestionId={focusSuggestionId}
+								{focusThreadId}
+								onclose={() => (discussion = false)}
+								onfilechanged={() => {
+									contentVersion++;
+									onrefresh?.();
+								}}
+							/>
+						{/key}
 					</div>
 				{/if}
 			</div>
@@ -621,6 +714,7 @@
 
 	.fv__panel {
 		position: relative;
+		container-type: inline-size;
 		display: flex;
 		flex-direction: column;
 		width: min(1100px, 100%);
@@ -717,8 +811,40 @@
 		transition: transform 0.12s ease;
 	}
 
+	/* File and discussion side by side; the panel is the one that reflows
+	   (below), on the viewer's own width rather than the window's. */
+	.fv__main {
+		position: relative;
+		flex: 1;
+		min-height: 0;
+		display: flex;
+	}
+
+	.fv__discussion {
+		flex: 0 0 22rem;
+		min-width: 0;
+		min-height: 0;
+	}
+
+	/* Too narrow for both: the discussion covers the file, and its close
+	   button brings the file back. */
+	@container (width < 48rem) {
+		.fv__discussion {
+			position: absolute;
+			inset: 0;
+			z-index: 1;
+		}
+	}
+
+	@container (width < 40rem) {
+		.fv__btn-label {
+			display: none;
+		}
+	}
+
 	.fv__body {
 		flex: 1;
+		min-width: 0;
 		display: flex;
 		align-items: center;
 		justify-content: center;

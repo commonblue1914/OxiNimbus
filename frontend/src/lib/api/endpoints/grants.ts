@@ -23,10 +23,11 @@ export type GrantTargetType = GrantResourceType | 'calendar';
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
 export type SubjectType = 'user' | 'group' | 'email' | 'token';
-/** Roles the share UI exposes. The backend role enum also has `commenter` and
- * `contributor`, which {@link displayRole} collapses to the nearest of these.
- * `secure_viewer` sees watermarked pages only and cannot download. */
-export type ShareRole = 'viewer' | 'editor' | 'owner' | 'secure_viewer';
+/** Roles the share UI exposes. The backend role enum also has `contributor`,
+ * which {@link displayRole} collapses to the nearest of these.
+ * `commenter` reads, comments and suggests edits; `secure_viewer` sees
+ * watermarked pages only and cannot download. */
+export type ShareRole = 'viewer' | 'commenter' | 'editor' | 'owner' | 'secure_viewer';
 
 export interface GrantSubject {
 	type: SubjectType;

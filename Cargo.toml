@@ -251,6 +251,11 @@ regex = "1.12"
 hayro = "0.10.0"
 ab_glyph = "0.2.33"
 maxminddb = { version = "0.33.0", features = ["mmap"] }
+# Suggested edits (M4, docs/architecture/comments-and-suggestions.md): line
+# diffs for review and the three-way merge that applies a suggestion to a
+# file that changed since. MIT OR Apache-2.0; no dependencies without the
+# optional features.
+diffy = { version = "0.5", default-features = false }
 
 [features]
 default = []

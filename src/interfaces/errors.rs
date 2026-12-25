@@ -71,7 +71,8 @@ pub struct ErrorResponse<'a> {
 ///     `Retry-After`: the upload could not be scanned and was not stored),
 ///     `DataProtectionBlocked` (403: the organization's DLP policy keeps
 ///     the content inside the organization), `CannotPreview` (422: a
-///     secure view of a file this server cannot draw).
+///     secure view of a file this server cannot draw), `SuggestionConflict`
+///     (409: a suggested edit collides with later changes to the file).
 ///   * Handler-emitted literals: `PasswordLoginDisabled`,
 ///     `EmailNotVerified`, `RegistrationDisabled`,
 ///     `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -295,6 +296,9 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
         ErrorKind::DataProtectionBlocked => StatusCode::FORBIDDEN,
         // The caller may see the file; this server cannot draw it.
         ErrorKind::CannotPreview => StatusCode::UNPROCESSABLE_ENTITY,
+        // The suggestion collides with later changes to the file: its
+        // author updates it, then a reviewer accepts again.
+        ErrorKind::SuggestionConflict => StatusCode::CONFLICT,
     }
 }
 

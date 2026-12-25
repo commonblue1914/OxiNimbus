@@ -539,6 +539,49 @@ struct ActorState {
     doc_bytes: usize,
 }
 
+/// How a stored editor snapshot relates to the file it belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredSnapshot {
+    /// It holds the file's text, or the file's text plus edits not yet
+    /// written: resume it.
+    Current,
+    /// It holds text that was saved to the file once, and the file has
+    /// changed since (a WebDAV save, a re-upload, an accepted suggested
+    /// edit): nothing in it is unsaved, so start again from the file.
+    Superseded,
+    /// It holds text that never reached the file, and the file has
+    /// changed since. Neither side may be dropped.
+    Diverged,
+}
+
+/// Decide whether a stored snapshot may be resumed.
+///
+/// Before this check the load path resumed every stored snapshot, and
+/// took the file's CURRENT blob hash as the flush precondition. A file
+/// changed from outside while no session was live therefore reopened
+/// with its old text, and the first keystroke wrote that old text back
+/// over the change, past a compare-and-swap that had nothing to catch.
+///
+/// All three are BLAKE3 hashes of the raw text: `snapshot` of the
+/// stored state, `last_flushed` of what the session last wrote to or
+/// seeded from the file, `current` of the file now. A stored row from
+/// before the seed recorded its hash has `last_flushed = None`, so it
+/// can only be `Current` or `Diverged` — never silently dropped.
+fn reconcile_snapshot(snapshot: &str, last_flushed: Option<&str>, current: &str) -> StoredSnapshot {
+    if snapshot == current || last_flushed == Some(current) {
+        StoredSnapshot::Current
+    } else if last_flushed == Some(snapshot) {
+        StoredSnapshot::Superseded
+    } else {
+        StoredSnapshot::Diverged
+    }
+}
+
+/// Flush precondition for a [`StoredSnapshot::Diverged`] session. Never
+/// a real blob hash (those are hex), so the first flush always fails
+/// its compare-and-swap instead of writing.
+const DIVERGED_BASELINE: &str = "collab:diverged-snapshot";
+
 impl ActorState {
     /// Load the persisted snapshot into the actor's `Doc`, OR seed a
     /// fresh doc from `seed_content` (the current file blob text) on
@@ -548,57 +591,105 @@ impl ActorState {
         file_id: Uuid,
         repo: Arc<dyn DocSessionRepository>,
         writer: Arc<dyn DocContentWriter>,
-        seed_content: Option<Vec<u8>>,
+        stored: Option<StoredDocSession>,
+        current_content: Vec<u8>,
         baseline_blob_hash: Option<String>,
         limits: CollabLimits,
     ) -> Result<Self, CollabError> {
-        let doc = Doc::new();
-        let existing = repo.load(file_id).await?;
-        let last_flushed_content_hash = existing
-            .as_ref()
-            .and_then(|r| r.last_flushed_content_hash.clone());
-        let updates_since_snapshot = match existing {
+        let mut baseline_blob_hash = baseline_blob_hash;
+        let current_hash = blake3::hash(&current_content).to_hex().to_string();
+        let resumed = match stored {
             Some(StoredDocSession {
                 state,
                 updates_since_snapshot,
+                last_flushed_content_hash,
                 ..
             }) => {
-                // Restore from the persisted snapshot. Any updates
-                // layered on top since the last compaction are already
-                // folded into `state` — the snapshot IS the whole
-                // history collapsed.
+                // Load-path: apply the persisted snapshot as a single
+                // update. Yjs's `apply_update` is CRDT-merge, so
+                // this reconstructs exactly the state we persisted.
+                let doc = Doc::new();
                 let update = Update::decode_v1(&state)
                     .map_err(|e| CollabError::BadUpdate(format!("load state: {e}")))?;
                 doc.transact_mut()
                     .apply_update(update)
                     .map_err(|e| CollabError::BadUpdate(format!("apply loaded state: {e}")))?;
-                updates_since_snapshot
+                let snapshot_hash = {
+                    let text_ref = doc.get_or_insert_text(ROOT_TEXT_NAME);
+                    let txn = doc.transact();
+                    blake3::hash(text_ref.get_string(&txn).as_bytes())
+                        .to_hex()
+                        .to_string()
+                };
+                match reconcile_snapshot(
+                    &snapshot_hash,
+                    last_flushed_content_hash.as_deref(),
+                    &current_hash,
+                ) {
+                    StoredSnapshot::Current => {
+                        Some((doc, updates_since_snapshot, last_flushed_content_hash))
+                    }
+                    StoredSnapshot::Superseded => {
+                        tracing::info!(
+                            target: "oxicloud::collab",
+                            file_id = %file_id,
+                            "stored editor state predates a write from outside the editor; starting again from the file",
+                        );
+                        None
+                    }
+                    StoredSnapshot::Diverged => {
+                        // Text nobody has saved, on top of a version the
+                        // file has since left. Resume it so it stays in
+                        // front of a person, but give the first flush a
+                        // precondition no file can match: it fails, the
+                        // session ends with `external_write_conflict`,
+                        // and the client keeps the text as a copy. The
+                        // file's own bytes are never touched.
+                        tracing::warn!(
+                            target: "audit",
+                            event = "collab.snapshot_diverged",
+                            reason = "file_changed_with_unsaved_edits",
+                            file_id = %file_id,
+                            "👮🏻‍♂️ stored editor state has unsaved text and the file changed since; it will not be written over the file",
+                        );
+                        baseline_blob_hash = Some(DIVERGED_BASELINE.to_string());
+                        Some((doc, updates_since_snapshot, last_flushed_content_hash))
+                    }
+                }
             }
+            None => None,
+        };
+        let (doc, updates_since_snapshot, last_flushed_content_hash) = match resumed {
+            Some(resumed) => resumed,
             None => {
-                // First-ever attach — seed the CRDT with the current
-                // file text. Empty `Vec<u8>` for a brand-new file
-                // reads as an empty document, which is correct.
-                let content = seed_content.unwrap_or_default();
-                let text = String::from_utf8(content).map_err(|e| {
+                // Seed path: first attach, or the stored state was
+                // superseded. Insert the file's current text, persist a
+                // snapshot, and record which content it equals — that
+                // is what lets the next attach tell a superseded
+                // snapshot from one holding unsaved text.
+                let text = String::from_utf8(current_content).map_err(|e| {
                     CollabError::Storage(DomainError::new(
                         ErrorKind::InvalidInput,
                         "collab",
                         format!("seed content is not valid UTF-8: {e}"),
                     ))
                 })?;
+                let doc = Doc::new();
                 {
                     let text_ref = doc.get_or_insert_text(ROOT_TEXT_NAME);
                     let mut txn = doc.transact_mut();
                     text_ref.insert(&mut txn, 0, &text);
                 }
-                // Persist the seeded snapshot so a second attach hits
-                // the load-path and gets the same starting point.
+                // Persist the seed snapshot immediately so a server
+                // crash right after attach doesn't lose the seeded
+                // state (and the next attach takes the load-path).
                 let snapshot = doc
                     .transact()
                     .encode_state_as_update_v1(&StateVector::default());
                 let sv = doc.transact().state_vector().encode_v1();
                 repo.save_snapshot(file_id, &snapshot, &sv).await?;
-                0
+                repo.record_flush(file_id, &current_hash).await?;
+                (doc, 0, Some(current_hash))
             }
         };
         let (outbox, _) = broadcast::channel(limits.broadcast_capacity);
@@ -1065,10 +1156,31 @@ async fn run_actor(mut state: ActorState, mut inbox: mpsc::Receiver<SessionMsg>)
                                 attached_sockets = state.attached.len(),
                                 "👮🏻‍♂️ collab session ended with unflushed edits: file changed outside the session",
                             );
-                            let _ = state.outbox.send((
-                                INTERNAL_KIND_EVICTED,
-                                b"external_write_conflict".to_vec(),
-                            ));
+                            let told = state
+                                .outbox
+                                .send((
+                                    INTERNAL_KIND_EVICTED,
+                                    b"external_write_conflict".to_vec(),
+                                ))
+                                .unwrap_or(0);
+                            // Someone was told to keep the text as a
+                            // copy, so the stored state has done its
+                            // job: drop it, or every later attach would
+                            // resume the same unsavable text and ask
+                            // for another copy. With nobody told, keep
+                            // it — it is then the only place the text
+                            // exists, and the next attach resumes it as
+                            // `Diverged`.
+                            if told > 0
+                                && let Err(e) = state.repo.delete(state.file_id).await
+                            {
+                                tracing::warn!(
+                                    target: "oxicloud::collab",
+                                    file_id = %state.file_id,
+                                    error = %e,
+                                    "could not drop the conflicted editor state; the next attach will resume it",
+                                );
+                            }
                             break;
                         }
                         // Arm the backoff before logging, so the log can state the
@@ -1181,10 +1293,12 @@ impl CollabSessionService {
         // Slow path: load persisted state OR seed from the blob.
         // Read seed content BEFORE holding the DashMap slot so the
         // network call doesn't block other file-ids' attaches.
-        let seed = match self.repo.load(file_id).await? {
-            Some(_) => None, // load-path — actor reads from repo itself
-            None => Some(self.reader.read_content(caller_id, file_id).await?),
-        };
+        //
+        // The file is read on the load path too: a stored snapshot is
+        // only worth resuming while it still describes this file. See
+        // [`reconcile_snapshot`].
+        let stored = self.repo.load(file_id).await?;
+        let current_content = self.reader.read_content(caller_id, file_id).await?;
         // The blob this actor's CRDT corresponds to, as of right now.
         // Baseline for the flush's compare-and-swap — read on EVERY
         // attach, not just the seeding one: on the load-path the
@@ -1209,7 +1323,8 @@ impl CollabSessionService {
             file_id,
             self.repo.clone(),
             self.writer.clone(),
-            seed,
+            stored,
+            current_content,
             baseline_blob_hash,
             self.limits,
         )
@@ -2621,6 +2736,170 @@ mod tests {
         assert_eq!(reason, "external_write_conflict");
         assert_eq!(writer.write_count(), 0);
         assert_eq!(writer.current_hash().as_deref(), Some("blob-from-webdav"));
+    }
+
+    // ── Resuming stored state after a write from outside ──────────────
+    //
+    // The eviction above ends the LIVE session, but the stored snapshot
+    // outlived it, and the next attach used to resume it whatever the
+    // file held by then — with the file's new blob hash as the flush
+    // precondition. Found while walking through accepting a suggested
+    // edit in the browser: the file reopened with the pre-accept text,
+    // and the first keystroke would have written it back over the
+    // accepted change. Same for a WebDAV save or a re-upload.
+
+    struct Reopen {
+        svc: Arc<CollabSessionService>,
+        repo: Arc<MemRepo>,
+        reader: Arc<StubReader>,
+        writer: Arc<CasWriter>,
+    }
+
+    fn reopen_fixture(limits: CollabLimits) -> Reopen {
+        let repo = Arc::new(MemRepo::new());
+        let reader = Arc::new(StubReader {
+            content: Mutex::new(b"hello".to_vec()),
+            blob_hash: Mutex::new(Some("blob-v1".to_string())),
+        });
+        let writer = Arc::new(CasWriter::new("blob-v1"));
+        let svc = Arc::new(CollabSessionService::new(
+            repo.clone(),
+            reader.clone(),
+            writer.clone(),
+            Arc::new(AllowAll),
+            limits,
+        ));
+        Reopen {
+            svc,
+            repo,
+            reader,
+            writer,
+        }
+    }
+
+    impl Reopen {
+        /// A writer outside the editor replaces the file.
+        fn change_file(&self, text: &str, hash: &str) {
+            *self.reader.content.lock().unwrap() = text.as_bytes().to_vec();
+            *self.reader.blob_hash.lock().unwrap() = Some(hash.to_string());
+            self.writer.external_write(hash);
+        }
+    }
+
+    #[test]
+    fn a_snapshot_is_resumed_only_while_it_describes_the_file() {
+        use StoredSnapshot::*;
+        // Same text as the file.
+        assert_eq!(reconcile_snapshot("a", Some("a"), "a"), Current);
+        assert_eq!(reconcile_snapshot("a", None, "a"), Current);
+        // Unsaved edits on top of the file as it is now.
+        assert_eq!(reconcile_snapshot("b", Some("a"), "a"), Current);
+        // Saved once; the file has moved on since.
+        assert_eq!(reconcile_snapshot("a", Some("a"), "c"), Superseded);
+        // Unsaved edits, and the file moved on: keep both.
+        assert_eq!(reconcile_snapshot("b", Some("a"), "c"), Diverged);
+        // A row from before seeds recorded their hash is never dropped.
+        assert_eq!(reconcile_snapshot("b", None, "c"), Diverged);
+    }
+
+    #[tokio::test]
+    async fn a_file_changed_while_no_session_was_live_reopens_with_its_new_text() {
+        let f = reopen_fixture(CollabLimits::default());
+        let file_id = Uuid::new_v4();
+        let caller = Uuid::new_v4();
+        let session = f.svc.attach_file(caller, file_id).await.unwrap();
+        assert_eq!(session.get_text().await.unwrap(), "hello");
+        f.svc
+            .evict_sessions_for_file(file_id, "external_write")
+            .await;
+
+        f.change_file("hello, accepted", "blob-v2");
+
+        let session = f.svc.attach_file(caller, file_id).await.unwrap();
+        assert_eq!(session.get_text().await.unwrap(), "hello, accepted");
+        dirty(&session, caller, "> ").await;
+        assert!(session.flush_to_blob().await.unwrap());
+        assert_eq!(
+            f.writer.seen_preconditions.lock().unwrap().clone(),
+            vec![Some("blob-v2".to_string())]
+        );
+        assert!(
+            session
+                .get_text()
+                .await
+                .unwrap()
+                .contains("hello, accepted")
+        );
+    }
+
+    #[tokio::test]
+    async fn stored_text_that_was_never_saved_is_not_written_over_a_changed_file() {
+        let f = reopen_fixture(CollabLimits::default());
+        let file_id = Uuid::new_v4();
+        let caller = Uuid::new_v4();
+        let session = f.svc.attach_file(caller, file_id).await.unwrap();
+        dirty(&session, caller, "unsaved ").await;
+        session.force_snapshot().await.unwrap();
+        f.svc
+            .evict_sessions_for_file(file_id, "external_write")
+            .await;
+
+        f.change_file("replaced", "blob-v2");
+
+        // The unsaved text is still offered to the person…
+        let session = f.svc.attach_file(caller, file_id).await.unwrap();
+        assert!(session.get_text().await.unwrap().contains("unsaved"));
+        // …but can never land on the file.
+        dirty(&session, caller, "more ").await;
+        let err = session.flush_to_blob().await.unwrap_err();
+        assert!(
+            matches!(&err, CollabError::Storage(e) if e.kind == ErrorKind::PreconditionFailed),
+            "expected a precondition failure, got {err:?}",
+        );
+        assert_eq!(f.writer.write_count(), 0);
+        assert_eq!(f.writer.current_hash().as_deref(), Some("blob-v2"));
+    }
+
+    #[tokio::test]
+    async fn once_a_client_is_told_to_keep_a_copy_the_next_attach_starts_from_the_file() {
+        let limits = CollabLimits {
+            debounce_idle: Duration::from_millis(50),
+            debounce_max: Duration::from_millis(500),
+            debounce_tick: Duration::from_millis(20),
+            ..CollabLimits::default()
+        };
+        let f = reopen_fixture(limits);
+        let file_id = Uuid::new_v4();
+        let caller = Uuid::new_v4();
+        let session = f.svc.attach_file(caller, file_id).await.unwrap();
+        let mut rx = session.subscribe_updates().await.unwrap();
+        dirty(&session, caller, "unsaved ").await;
+        f.change_file("replaced", "blob-v2");
+
+        let reason = loop {
+            let (kind, payload) = tokio::time::timeout(Duration::from_secs(2), rx.recv())
+                .await
+                .expect("a control frame within 2s")
+                .expect("channel open until the actor drops");
+            if kind == INTERNAL_KIND_EVICTED {
+                break String::from_utf8(payload).unwrap();
+            }
+        };
+        assert_eq!(reason, "external_write_conflict");
+        // The actor drops the stored state just before it stops.
+        tokio::time::timeout(Duration::from_secs(2), async {
+            while f.repo.load(file_id).await.unwrap().is_some() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("stored state dropped after the conflict");
+
+        f.svc
+            .evict_sessions_for_file(file_id, "external_write")
+            .await;
+        let session = f.svc.attach_file(caller, file_id).await.unwrap();
+        assert_eq!(session.get_text().await.unwrap(), "replaced");
     }
 
     #[tokio::test]
