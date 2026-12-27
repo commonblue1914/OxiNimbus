@@ -29,6 +29,36 @@ pub struct SubjectGroupPgRepository {
 }
 
 impl SubjectGroupPgRepository {
+    /// `remove_member`, in the caller's transaction.
+    pub async fn remove_member_in(
+        conn: &mut sqlx::PgConnection,
+        group_id: Uuid,
+        member: GroupMember,
+    ) -> Result<(), SubjectGroupRepositoryError> {
+        let res = match member {
+            GroupMember::User(uid) => sqlx::query(
+                "DELETE FROM auth.subject_group_members
+                  WHERE group_id = $1 AND member_user_id = $2",
+            )
+            .bind(group_id)
+            .bind(uid),
+            GroupMember::Group(gid) => sqlx::query(
+                "DELETE FROM auth.subject_group_members
+                  WHERE group_id = $1 AND member_group_id = $2",
+            )
+            .bind(group_id)
+            .bind(gid),
+        }
+        .execute(conn)
+        .await
+        .map_err(|e| Self::map_sqlx_err("remove_member", e))?;
+
+        if res.rows_affected() == 0 {
+            return Err(SubjectGroupRepositoryError::MemberNotPresent);
+        }
+        Ok(())
+    }
+
     pub fn new(pool: Arc<PgPool>) -> Self {
         Self { pool }
     }
@@ -445,28 +475,12 @@ impl SubjectGroupRepository for SubjectGroupPgRepository {
         group_id: Uuid,
         member: GroupMember,
     ) -> Result<(), SubjectGroupRepositoryError> {
-        let res = match member {
-            GroupMember::User(uid) => sqlx::query(
-                "DELETE FROM auth.subject_group_members
-                  WHERE group_id = $1 AND member_user_id = $2",
-            )
-            .bind(group_id)
-            .bind(uid),
-            GroupMember::Group(gid) => sqlx::query(
-                "DELETE FROM auth.subject_group_members
-                  WHERE group_id = $1 AND member_group_id = $2",
-            )
-            .bind(group_id)
-            .bind(gid),
-        }
-        .execute(self.pool.as_ref())
-        .await
-        .map_err(|e| Self::map_sqlx_err("remove_member", e))?;
-
-        if res.rows_affected() == 0 {
-            return Err(SubjectGroupRepositoryError::MemberNotPresent);
-        }
-        Ok(())
+        let mut conn = self
+            .pool
+            .acquire()
+            .await
+            .map_err(|e| Self::map_sqlx_err("remove_member", e))?;
+        Self::remove_member_in(&mut conn, group_id, member).await
     }
 
     async fn list_direct_members(

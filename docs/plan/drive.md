@@ -506,7 +506,7 @@ against the same table.
 | Remove sole owner of personal drive | Refuse. The only deletion path for a personal drive is user-deletion via cascade. |
 | Delete personal drive | Refuse from the API. Only ON DELETE CASCADE (user deletion) drops it. |
 | Rename personal or shared drive | Allowed for any owner-role caller. The drive's display name lives on its root folder (§3) — rename via `PATCH /api/folders/<root_folder_id>`, not a drive-specific endpoint. |
-| Remove last owner of shared drive | Refuse — drive must always have ≥1 owner. App-layer check on `DELETE FROM role_grants WHERE resource_type='drive' AND resource_id=$drive AND role='owner'`. |
+| Remove last owner of shared drive | Refuse — drive must always have ≥1 active owner (`docs/architecture/owner-departure.md` § What an active owner is). App-layer check on `DELETE FROM role_grants WHERE resource_type='drive' AND resource_id=$drive AND role='owner'`. |
 
 ### 7. Quota model
 

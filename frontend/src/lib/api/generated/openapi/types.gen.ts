@@ -18271,6 +18271,10 @@ export type SubjectGroupDeleteErrors = {
      * Group not found
      */
     404: ApiErrorBody;
+    /**
+     * The group is the last active owner of a shared drive
+     */
+    409: ApiErrorBody;
 };
 
 export type SubjectGroupDeleteError = SubjectGroupDeleteErrors[keyof SubjectGroupDeleteErrors];
@@ -18521,6 +18525,10 @@ export type SubjectGroupRemoveGroupMemberErrors = {
      * Group or member not found
      */
     404: ApiErrorBody;
+    /**
+     * The last active owner of a shared drive would be removed
+     */
+    409: ApiErrorBody;
 };
 
 export type SubjectGroupRemoveGroupMemberError = SubjectGroupRemoveGroupMemberErrors[keyof SubjectGroupRemoveGroupMemberErrors];
@@ -18563,6 +18571,10 @@ export type SubjectGroupRemoveUserMemberErrors = {
      * Group or member not found
      */
     404: ApiErrorBody;
+    /**
+     * The last active owner of a shared drive would be removed
+     */
+    409: ApiErrorBody;
 };
 
 export type SubjectGroupRemoveUserMemberError = SubjectGroupRemoveUserMemberErrors[keyof SubjectGroupRemoveUserMemberErrors];
