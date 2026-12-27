@@ -73,7 +73,13 @@ export interface AsyncAction {
 	clearError(): void;
 }
 
-export function useAsyncAction(): AsyncAction {
+/**
+ * `describe` words a failure for the person. The default is the app-wide
+ * `errorMessage`; a feature whose server refusals are already sentences for
+ * the person passes its own (partner sharing: `partnerErrorMessage`), so
+ * they are not swapped for the general wording.
+ */
+export function useAsyncAction(describe?: (e: unknown) => string): AsyncAction {
 	let busy = $state(false);
 	let error = $state<string | null>(null);
 
@@ -93,7 +99,9 @@ export function useAsyncAction(): AsyncAction {
 				return true;
 			} catch (e) {
 				busy = false;
-				error = errorMessage(e);
+				// Read the default here, not as a parameter default: a test that
+				// mocks `$lib/utils/errors` without `errorMessage` can still mount.
+				error = (describe ?? errorMessage)(e);
 				return false;
 			}
 		},

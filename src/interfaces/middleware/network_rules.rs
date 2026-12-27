@@ -372,4 +372,23 @@ mod tests {
             assert_eq!(doors(path), DoorSet::EMPTY, "{path}");
         }
     }
+
+    /// M4: what a partner organization's server calls is not a person's
+    /// door. Its address is the partner's data centre, not anybody's
+    /// office, so "sync only from our network" must not cut partners off;
+    /// who may call is the partner list an administrator keeps. Named
+    /// here so that adding `/ocm` to a prefix list is a decision.
+    #[test]
+    fn partner_server_doors_are_not_gated_by_address() {
+        for path in [
+            "/.well-known/ocm",
+            "/ocm-provider",
+            "/ocm/shares",
+            "/ocm/notifications",
+            "/ocm/invite-accepted",
+            "/ocm/dav/0190b6a4-0000-7000-8000-000000000001/a.txt",
+        ] {
+            assert_eq!(doors(path), DoorSet::EMPTY, "{path}");
+        }
+    }
 }

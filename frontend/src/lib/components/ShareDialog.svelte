@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import { errorToast } from '$lib/utils/errors';
 	import { useAsyncAction } from '$lib/composables/useAsyncAction.svelte';
 	import {
@@ -34,6 +35,25 @@
 	} from '$lib/api/endpoints/recipients';
 	import { getFolderAncestorsWithGrants } from '$lib/api/endpoints/folders';
 	import { getFile } from '$lib/api/endpoints/files';
+	import type { PartnerContactDto } from '$lib/api/endpoints/partners';
+	import {
+		contactLabel,
+		contactPartnerLabel
+	} from '$lib/components/partners/contacts/partnerContactsFormat';
+	import PartnerBadge from '$lib/components/partners/share/PartnerBadge.svelte';
+	import PartnerIdentity from '$lib/components/partners/share/PartnerIdentity.svelte';
+	import {
+		PARTNER_PICKER_LIMIT,
+		loadPartnerContacts,
+		matchPartnerContacts,
+		partnerContactByEmail,
+		partnerContactFinder,
+		partnerContactRecipient,
+		partnerRoleChoices,
+		partnerSharingApplies
+	} from '$lib/utils/partnerContacts';
+	import { partnerErrorMessage, shareChangeRefused } from '$lib/utils/partnerErrors';
+	import { partnerSharingAvailable } from '$lib/utils/partnerSharing';
 	import { resolve } from '$app/paths';
 	import type { ItemType, ShareItem } from '$lib/api/types';
 	import type { GrantTargetType } from '$lib/api/endpoints/grants';
@@ -119,21 +139,27 @@
 	 * a new role cannot appear in one and not the other. The secure option
 	 * is there only where the server would accept it (`offeredRoles`).
 	 */
-	const roleChoices = $derived(
-		offeredRoles([...ROLES].reverse(), {
+	const roleChoices = $derived.by(() => {
+		const offered = offeredRoles([...ROLES].reverse(), {
 			kind: item?.kind ?? '',
 			secureEnabled: secureView.enabled,
 			commentsEnabled: commentsFeature.enabled
-		})
-	);
+		});
+		// One role is chosen for the whole queue, so a partner contact in it
+		// narrows the choice for everyone queued with them: the server takes
+		// view and edit for such a person and refuses the rest. See
+		// `picksIncludePartner`.
+		return picksIncludePartner ? partnerRoleChoices(offered) : offered;
+	});
 	/** The roles a member's own picker offers: theirs is always among them. */
 	function memberRoleChoices(m: Member) {
-		return offeredRoles(ROLES, {
+		const offered = offeredRoles(ROLES, {
 			kind: item?.kind ?? '',
 			secureEnabled: secureView.enabled,
 			commentsEnabled: commentsFeature.enabled,
 			current: m.role
 		});
+		return m.isPartner ? partnerRoleChoices(offered, m.role) : offered;
 	}
 	function roleLabel(r: ShareRole): string {
 		return ROLES.find((x) => x.v === r)?.l ?? r;
@@ -146,6 +172,8 @@
 	interface Member {
 		subject: GrantSubject;
 		recipient: Recipient;
+		/** A person at a partner organization: the grant says so. */
+		isPartner: boolean;
 		role: ShareRole;
 		grantIds: string[];
 		/** Representative grant id for notify (any grant on this subject). */
@@ -248,6 +276,75 @@
 	function recipientKey(r: Recipient): string {
 		return `${r.type === 'email' ? 'user' : r.type}:${r.id}`;
 	}
+
+	// ── Partner contacts ─────────────────────────────────────────────────────
+	//
+	// People at partner organizations the caller exchanged an invitation with.
+	// A contact is shared with through the SAME path as a colleague: its id is
+	// a user subject, `createGrant` writes the grant, and the server sends the
+	// share to the partner. So this section adds no second way to share. It
+	// only makes such a person findable and recognisable, and keeps the dialog
+	// from offering what the server would refuse (any role but view and edit)
+	// or claiming what did not happen (an email from here).
+	//
+	// Everything below is inert unless `partnerSharing` holds, which is what
+	// keeps the dialog exactly as it was where the operator has not switched
+	// the feature on: no request, no group in the picker, no mark on a row.
+	/**
+	 * Whether partner contacts are offered for this item at all.
+	 *
+	 * Three conditions, each one the server's own: the operator turned the
+	 * feature on (every partner route answers 404 otherwise), the caller is
+	 * not a guest (guests get 403), and the item is a file or a folder (a
+	 * drive or a calendar cannot be shared with a partner).
+	 */
+	const partnerSharing = $derived(
+		partnerSharingAvailable() && partnerSharingApplies(item?.kind ?? '')
+	);
+	let partnerContacts = $state<PartnerContactDto[]>([]);
+	/** Contacts matching the search, in their own group under the directory's. */
+	let partnerResults = $state<Recipient[]>([]);
+	const findPartner = $derived(partnerContactFinder(partnerContacts));
+	/**
+	 * The caller's contact behind a pick, a search result or a grant's
+	 * subject, if there is one, among those loaded for this opening.
+	 *
+	 * For a pick or a result this also says THAT it is a person at a partner
+	 * organization: there is no grant yet, and only a contact can be shared
+	 * with. For somebody who has access already the grant says that
+	 * (`Member.isPartner`), and the contact only gives the name: it is gone
+	 * once the caller removed it, while the share stays.
+	 */
+	function partnerOf(s: { type: string; id: string }): PartnerContactDto | undefined {
+		return findPartner(s);
+	}
+	/** A queued partner contact narrows the role choice; see `roleChoices`. */
+	const picksIncludePartner = $derived(picks.some((p) => partnerOf(p) !== undefined));
+
+	// Once per opening, through `loadPartnerContacts`, which "Shared by me"
+	// loads them through too: a failed load is no contacts, never a broken
+	// dialog. The effect reads `open` and `partnerSharing` only (the loader
+	// asks who gets the feature once more, hence `untrack`), so
+	// re-pointing the dialog at another file or folder (`onretarget`) keeps
+	// the list: contacts belong to the person, not to the item. They are kept
+	// while the dialog is closed too, and replaced on the next opening, so a
+	// pick still queued from last time is still recognised as a contact.
+	$effect(() => {
+		if (!partnerSharing) {
+			partnerContacts = [];
+			partnerResults = [];
+			return;
+		}
+		if (!open) return;
+		let alive = true;
+		void untrack(loadPartnerContacts).then((list) => {
+			if (alive) partnerContacts = list;
+		});
+		return () => {
+			alive = false;
+		};
+	});
+
 	// Add-grant inline-error UX via the shared composable — a failed
 	// `createGrant` (duplicate grant, policy-forbidden, authz denial)
 	// renders inline below the add row instead of as a corner toast.
@@ -267,13 +364,20 @@
 		// eslint-disable-next-line svelte/prefer-svelte-reactivity
 		const bySubject = new Map<
 			string,
-			{ subject: GrantSubject; role: ShareRole; ids: string[]; expiry: string | null }
+			{
+				subject: GrantSubject;
+				isPartner: boolean;
+				role: ShareRole;
+				ids: string[];
+				expiry: string | null;
+			}
 		>();
 		for (const g of grants) {
 			if (g.subject.type === 'token') continue;
 			const key = `${g.subject.type}:${g.subject.id}`;
 			const entry = bySubject.get(key) ?? {
 				subject: g.subject,
+				isPartner: g.is_partner,
 				role: 'viewer' as ShareRole,
 				ids: [],
 				expiry: null
@@ -288,6 +392,7 @@
 		return [...bySubject.values()].map((e) => ({
 			subject: e.subject,
 			recipient: resolveRecipient(e.subject.type as 'user' | 'group', e.subject.id),
+			isPartner: e.isPartner,
 			role: e.role,
 			grantIds: e.ids,
 			notifyGrantId: e.ids[0],
@@ -363,6 +468,7 @@
 					{
 						subject: g.subject,
 						recipient: resolveRecipient(g.subject.type as 'user' | 'group', g.subject.id),
+						isPartner: g.is_partner,
 						role: displayRole(g.role),
 						grantIds: [g.id],
 						expiry: isoToDate(g.expires_at),
@@ -458,16 +564,39 @@
 					.filter((m) => m.inherited)
 					.map((m) => [`${m.subject.type}:${m.subject.id}`, m.inherited!.label])
 			);
-			results = (await searchRecipients(query))
-				.filter((r) => !direct.has(recipientKey(r)))
-				.map((r) => {
-					const source = inheritedFrom.get(recipientKey(r));
-					if (!source) return r;
-					// Appended, not replacing: the existing sublabel is usually
-					// the email, which is how you tell two people apart.
-					const note = t('share.already_via', { source }, 'already has access via {{source}}');
-					return { ...r, sublabel: r.sublabel ? `${r.sublabel} · ${note}` : note };
-				});
+			// One rule for both groups in the picker: whoever is already
+			// there is not offered, and inherited access says where it
+			// comes from.
+			const offer = (found: Recipient[]) =>
+				found
+					.filter((r) => !direct.has(recipientKey(r)))
+					.map((r) => {
+						const source = inheritedFrom.get(recipientKey(r));
+						if (!source) return r;
+						// Appended, not replacing: the existing sublabel is usually
+						// the email, which is how you tell two people apart.
+						const note = t('share.already_via', { source }, 'already has access via {{source}}');
+						return { ...r, sublabel: r.sublabel ? `${r.sublabel} · ${note}` : note };
+					});
+			// Partner contacts are matched HERE, against the list loaded when
+			// the dialog opened: they are the caller's own, a handful, and the
+			// directory search knows nothing of them. Matched before the
+			// directory answers so both groups belong to the same query.
+			// Empty while the feature is off, which leaves the picker as it was.
+			const contacts = matchPartnerContacts(partnerContacts, query).map(partnerContactRecipient);
+			// A contact is listed once, in its own group: should the directory
+			// ever return the same id, the row that says "Partner" is the one
+			// that stays. The same goes for a contact's address typed in full:
+			// the directory does not own it, so the search adds "Invite by
+			// email", which would make a guest account here for someone who is
+			// already a contact. That row is dropped; the contact is the offer.
+			results = offer(
+				(await searchRecipients(query)).filter(
+					(r) =>
+						!partnerOf(r) && !(r.type === 'email' && partnerContactByEmail(partnerContacts, r.id))
+				)
+			);
+			partnerResults = offer(contacts).slice(0, PARTNER_PICKER_LIMIT);
 		}, 200);
 	}
 
@@ -478,12 +607,17 @@
 
 	/** Queue a recipient; nothing is granted until [Add]. */
 	function selectRecipient(r: Recipient) {
+		// A contact whose partner is paused is listed but not pickable: its
+		// row is a disabled button, and this is the same rule for any other
+		// way of reaching here. The server would refuse the grant anyway.
+		if (partnerOf(r)?.usable === false) return;
 		if (!picks.some((p) => recipientKey(p) === recipientKey(r))) picks.push(r);
 		// The query goes, the field stays: the next name is typed straight
 		// into it. Results are dropped so the list does not linger over a
 		// name already queued.
 		query = '';
 		results = [];
+		partnerResults = [];
 		// Picking happens by clicking a result, which takes focus — and that
 		// result is then removed, leaving focus nowhere. Hand it back to the
 		// field so a second name is just typing, no mouse trip.
@@ -534,8 +668,10 @@
 			// realistic size here, so the round trips are not worth racing.
 			const outcomes: NotifyOutcome[] = [];
 			const failed: Recipient[] = [];
+			const sharedWithPartners: PartnerContactDto[] = [];
 			let firstError: unknown = null;
 			for (const r of picks) {
+				const partner = partnerOf(r);
 				try {
 					const res = await createGrant(
 						subjectInput(r),
@@ -543,10 +679,20 @@
 						newRole,
 						expiryToIso(newExpiry)
 					);
-					outcomes.push(...res.notification.outcomes);
+					// A partner contact is told by their own server, never by a
+					// mail from this one, so whatever the answer carries for them
+					// stays out of the email summary: "1 notified by email" about
+					// such a person would be a statement nobody can stand behind.
+					if (partner) sharedWithPartners.push(partner);
+					else outcomes.push(...res.notification.outcomes);
 				} catch (e) {
 					failed.push(r);
-					firstError ??= e;
+					// A refusal about a partner contact is the server's own
+					// sentence and names what is wrong ("Aurora GmbH did not
+					// accept the request…", "…is switched off at the moment").
+					// The general wording would turn each of them into "You
+					// don't have permission to do that", which is not the case.
+					firstError ??= partner ? new Error(partnerErrorMessage(e), { cause: e }) : e;
 				}
 			}
 			// The granted ones leave the queue and the refused ones stay, so a
@@ -556,6 +702,7 @@
 			// friction that made this a list in the first place.
 			picks = failed;
 			summarizeNotifications(outcomes);
+			announcePartnerShares(sharedWithPartners);
 			onchange?.(item!.id);
 			await loadGrants();
 			announceSharedState();
@@ -570,8 +717,16 @@
 		});
 	}
 
-	async function changeRole(m: Member, role: ShareRole) {
-		if (!item || role === m.role) return;
+	// A refused change of role or end date on one row of the people list is
+	// worded by `shareChangeRefused`, the one function "Shared by me" uses
+	// too. For a partner's person the server writes such a change the way it
+	// writes a new share, and refuses it with the same sentences, so it is
+	// shown as written (see `addSelected`); anyone else's goes through the
+	// general toast, as before.
+
+	/** `false` when the change was refused: the role is what it was. */
+	async function changeRole(m: Member, role: ShareRole): Promise<boolean> {
+		if (!item || role === m.role) return true;
 		try {
 			await updateGrantRole(
 				m.subject,
@@ -581,8 +736,10 @@
 			);
 			onchange?.(item.id);
 			await loadGrants();
+			return true;
 		} catch (e) {
-			errorToast(e);
+			shareChangeRefused(e, m.isPartner);
+			return false;
 		}
 	}
 
@@ -598,7 +755,7 @@
 			onchange?.(item.id);
 			await loadGrants();
 		} catch (e) {
-			errorToast(e);
+			shareChangeRefused(e, m.isPartner);
 		}
 	}
 
@@ -649,6 +806,29 @@
 		if (lines.length === 0) return;
 		const onlySent = coalesced === 0 && rateLimited === 0 && skipped === 0;
 		ui.notify(lines.join(' '), onlySent ? 'success' : 'info');
+	}
+
+	/**
+	 * Say what happens next for the partner contacts just shared with.
+	 *
+	 * The counterpart of `summarizeNotifications` for people this server does
+	 * not write to: it says where they will find the item, since that is all
+	 * that is known here, and nothing about a message.
+	 */
+	function announcePartnerShares(contacts: PartnerContactDto[]) {
+		if (contacts.length === 0) return;
+		ui.notify(
+			contacts
+				.map((c) =>
+					t(
+						'share.partner.shared',
+						{ name: contactLabel(c), partner_name: contactPartnerLabel(c) },
+						'Shared. {{name}} will see it in their own cloud at {{partner_name}}.'
+					)
+				)
+				.join(' '),
+			'success'
+		);
 	}
 
 	// Members grouped by role, highest privilege first.
@@ -1038,15 +1218,24 @@
 							{#if picks.length > 0}
 								<div class="sh-picks" data-testid="share-dialog-selected">
 									{#each picks as p (p.type + p.id)}
+										{@const partner = partnerOf(p)}
 										<span class="sh-picked" data-testid={`share-dialog-pick-${p.type}-${p.id}`}>
 											<Icon
-												name={p.type === 'group'
-													? 'user-group'
-													: p.type === 'email'
-														? 'envelope'
-														: 'user'}
+												name={partner
+													? 'building-circle-check'
+													: p.type === 'group'
+														? 'user-group'
+														: p.type === 'email'
+															? 'envelope'
+															: 'user'}
 											/>
 											<span class="sh-picked__label">{p.label}</span>
+											<!-- Marked in the queue too: this is the last look
+											     before [Add], and the moment to notice that one of
+											     the names is outside the organization. -->
+											{#if partner}
+												<PartnerBadge organization={contactPartnerLabel(partner)} />
+											{/if}
 											<button
 												class="btn-action"
 												data-testid={`share-dialog-unpick-${p.type}-${p.id}`}
@@ -1067,7 +1256,7 @@
 								oninput={onQueryInput}
 								autocomplete="off"
 							/>
-							{#if results.length > 0}
+							{#if results.length > 0 || partnerResults.length > 0}
 								<ul class="results">
 									{#each results as r (r.type + r.id)}
 										<li>
@@ -1094,6 +1283,72 @@
 											</button>
 										</li>
 									{/each}
+									{#if partnerResults.length > 0}
+										<!--
+											Partner contacts, in a group of their own. Mixed in
+											with colleagues they would be one more name in a list
+											read at typing speed; set apart and marked, picking
+											one is a decision to share outside the organization.
+
+											Names and organizations here were written by another
+											organization: text only, never markup, a class or an
+											address.
+
+											A paused partner's people are listed, disabled, and
+											say why. Left out, they would look like contacts that
+											had vanished.
+										-->
+										<li class="results__group" data-testid="share-dialog-partner-group">
+											<span class="results__heading" aria-hidden="true">
+												{t('share.partner.group', 'Partner contacts')}
+											</span>
+											<ul
+												class="results__sublist"
+												aria-label={t('share.partner.group', 'Partner contacts')}
+											>
+												{#each partnerResults as r (r.id)}
+													{@const paused = partnerOf(r)?.usable !== true}
+													<li>
+														<button
+															class="result"
+															data-testid={`share-dialog-partner-result-${r.id}`}
+															disabled={paused}
+															onclick={() => selectRecipient(r)}
+														>
+															<Icon name="building-circle-check" />
+															<span class="result__text">
+																<span class="result__name">
+																	<span class="result__name-text">{r.label}</span>
+																	<PartnerBadge />
+																</span>
+																{#if r.sublabel}
+																	<span class="result__sub">{r.sublabel}</span>
+																{/if}
+																{#if paused}
+																	<span class="result__sub">
+																		{t(
+																			'share.partner.paused',
+																			'Sharing with this person is paused'
+																		)}
+																	</span>
+																{/if}
+															</span>
+														</button>
+													</li>
+												{/each}
+											</ul>
+											<!-- The way to the page where contacts are invited and
+											     removed. Only ever drawn inside this group, so it
+											     cannot appear where the feature is off. -->
+											<a
+												class="results__manage"
+												href={resolve('/partners')}
+												data-testid="share-dialog-partner-manage-link"
+											>
+												{t('share.partner.manage', 'Manage partner contacts')}
+											</a>
+										</li>
+									{/if}
 								</ul>
 							{/if}
 						</div>
@@ -1129,6 +1384,21 @@
 								</button>
 							{/each}
 						</div>
+						{#if picksIncludePartner}
+							<!--
+								Why the choice just shrank, and what [Add] will do. One
+								role serves the whole queue, so a partner contact in it
+								takes "Can manage" away from the colleagues queued with
+								them; said here, that reads as a rule rather than as a
+								control that lost its options.
+							-->
+							<p class="sh-partner-note" data-testid="share-dialog-partner-note">
+								{t(
+									'share.partner.roles_hint',
+									'A partner contact can only view or edit. The item stays here and they open it from their own cloud.'
+								)}
+							</p>
+						{/if}
 						<div class="add-row__line add-row__line--commit">
 							{@render expiryChip(newExpiry, (v) => (newExpiry = v))}
 							<!--
@@ -1165,7 +1435,7 @@
 					{/if}
 				</div>
 				{#if addGrantAction.error}
-					<p class="form-error" role="alert">{addGrantAction.error}</p>
+					<p class="form-error add-row__error" role="alert">{addGrantAction.error}</p>
 				{/if}
 			{/if}
 
@@ -1199,7 +1469,25 @@
 									class:member--inherited={m.inherited}
 									class:member--expired={m.expiry && new Date(m.expiry) < new Date()}
 								>
-									{#if m.subject.type === 'user'}
+									{#if m.isPartner}
+										{@const contact = partnerOf(m.subject)}
+										<!--
+											A person at a partner organization: the grant
+											says so, whether or not they are still one of the
+											reader's contacts. The contact, where there is one,
+											gives the name and the organization. Not through
+											`UserVignette`: the account behind the grant is not
+											a colleague's profile.
+										-->
+										<PartnerIdentity
+											userId={m.subject.id}
+											{contact}
+											testId={`share-dialog-member-partner-${m.subject.id}`}
+											note={contact?.usable === false
+												? t('share.partner.paused', 'Sharing with this person is paused')
+												: undefined}
+										/>
+									{:else if m.subject.type === 'user'}
 										<UserVignette
 											userId={m.subject.id}
 											fallbackLabel={m.recipient.label}
@@ -1287,17 +1575,29 @@
 											class="role-select"
 											data-testid={`share-dialog-member-role-${m.subject.type}-${m.subject.id}`}
 											value={m.role}
-											onchange={(e) => changeRole(m, e.currentTarget.value as ShareRole)}
+											onchange={async (e) => {
+												const picker = e.currentTarget;
+												// A picker keeps what was picked, so after a
+												// refusal it is put back to the role they have.
+												if (!(await changeRole(m, picker.value as ShareRole)))
+													picker.value = m.role;
+											}}
 										>
 											{#each memberRoleChoices(m) as r (r.v)}<option value={r.v}>{r.l}</option
 												>{/each}
 										</select>
-										<button
-											class="btn-action"
-											data-testid={`share-dialog-member-notify-${m.subject.type}-${m.subject.id}`}
-											title={t('share.notifyByEmail', 'Notify by email')}
-											onclick={() => notifyMember(m)}><Icon name="paper-plane" /></button
-										>
+										<!-- No "Notify by email" for a partner contact: this
+										     server has no mailbox for them (their own server
+										     tells them), so the button could only report that
+										     nobody was written to. -->
+										{#if !m.isPartner}
+											<button
+												class="btn-action"
+												data-testid={`share-dialog-member-notify-${m.subject.type}-${m.subject.id}`}
+												title={t('share.notifyByEmail', 'Notify by email')}
+												onclick={() => notifyMember(m)}><Icon name="paper-plane" /></button
+											>
+										{/if}
 										<button
 											class="btn-action btn-action--delete"
 											data-testid={`share-dialog-member-remove-${m.subject.type}-${m.subject.id}`}
@@ -1686,6 +1986,12 @@
 		flex: none;
 	}
 
+	/* Air before the list of people with access, whose first heading would
+	   otherwise sit right under the refusal. */
+	.add-row__error {
+		margin-bottom: var(--space-4);
+	}
+
 	.search {
 		position: relative;
 		flex: 1;
@@ -1780,6 +2086,79 @@
 	}
 
 	.result__sub {
+		color: var(--color-text-muted);
+		font-size: var(--text-sm);
+	}
+
+	/*
+	 * Partner contacts in the picker: a group of their own under the
+	 * directory's results, each row two lines (who, then which organization)
+	 * so a long organization name wraps under the person instead of pushing
+	 * the name out of a dialog-width dropdown.
+	 */
+	.results > li + .results__group {
+		margin-top: var(--space-1);
+		padding-top: var(--space-1);
+		border-top: 1px solid var(--color-border);
+	}
+
+	.results__heading {
+		display: block;
+		padding: var(--space-1) var(--space-2);
+		color: var(--color-text-muted);
+		font-size: var(--text-xs);
+		font-weight: var(--weight-semibold);
+	}
+
+	.results__sublist {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+	}
+
+	.results__manage {
+		display: block;
+		padding: var(--space-1) var(--space-2);
+		color: var(--color-accent-text);
+		font-size: var(--text-sm);
+	}
+
+	.result__text {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		min-width: 0;
+	}
+
+	.result__name {
+		display: flex;
+		align-items: center;
+		gap: var(--space-1);
+		min-width: 0;
+	}
+
+	.result__name-text {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+
+	/* A paused partner's contact: listed so it does not look lost, but not
+	   pickable. Muted by colour rather than opacity, because the line that
+	   says WHY it is off has to stay readable. */
+	.result:disabled {
+		color: var(--color-text-muted);
+		cursor: not-allowed;
+	}
+
+	.result:disabled:hover {
+		background: none;
+	}
+
+	/* Under the role picker while a partner contact is queued: a rule being
+	   stated, so quiet text, not a warning. */
+	.sh-partner-note {
+		margin: 0;
 		color: var(--color-text-muted);
 		font-size: var(--text-sm);
 	}

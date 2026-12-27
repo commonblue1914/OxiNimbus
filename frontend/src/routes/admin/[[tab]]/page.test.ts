@@ -85,7 +85,31 @@ vi.mock('$lib/api/endpoints/admin', () => ({
 	verifyMigration: vi.fn()
 }));
 
+// The Policies tab mounts four cards that each load their own data. The pins
+// for that tab (last section) are about whether the PAGE mounts one of them,
+// so all four are test doubles: the partner card's own, which always draws
+// its mark (the real card hides itself when the feature is off, and would
+// make "absent" pass with the page's gate deleted), and a plain mark for its
+// three neighbours.
+vi.mock(
+	'$lib/components/admin/PartnerOrganizationsCard.svelte',
+	async () => await import('$lib/components/admin/__mocks__/PartnerOrganizationsCard.svelte')
+);
+vi.mock(
+	'$lib/components/admin/SecureViewSettingsCard.svelte',
+	async () => await import('$lib/components/__mocks__/CardStub.svelte')
+);
+vi.mock(
+	'$lib/components/admin/CommentSettingsCard.svelte',
+	async () => await import('$lib/components/__mocks__/CardStub.svelte')
+);
+vi.mock(
+	'$lib/components/AdminDrivePoliciesPanel.svelte',
+	async () => await import('$lib/components/__mocks__/CardStub.svelte')
+);
+
 import * as admin from '$lib/api/endpoints/admin';
+import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import AdminPage from './+page.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -155,6 +179,9 @@ beforeEach(() => {
 	// doesn't leak into the next test (default = /admin →
 	// dashboard).
 	setTab(undefined);
+	// Partner sharing as the operator ships it: off. The store is real, so
+	// the test that switches it on must not reach the next.
+	serverConfig.features = { ...serverConfig.features, partner_sharing: false };
 	m(admin.getDashboard).mockResolvedValue(dashboard);
 	m(admin.listUsers).mockResolvedValue({ total: 1, users: [user] });
 	m(admin.listPlugins).mockResolvedValue({ available: true, enabled: true, plugins: [] });
@@ -225,6 +252,54 @@ it('loads users when the users tab is opened and creates a user', async () => {
 	});
 	await fireEvent.click(screen.getByTestId('admin-create-user-submit-btn'));
 	await waitFor(() => expect(admin.createUser).toHaveBeenCalled());
+});
+
+// Pin: the account behind a person at a partner organization, in the list of
+// users. The row offered "Promote to internal user", which the server refuses
+// for such an account every time, carried the "mail" mark ("logs in via
+// magic-link only") though nobody can sign in to it, and called the person by
+// the account's made-up address. A guest beside it keeps menu and mark.
+it('offers nothing the server refuses for a person at a partner organization', async () => {
+	const guest = (id: string, over: object, person: object) => ({
+		...user,
+		has_password: false,
+		...over,
+		user: { ...user.user, id, username: null, is_external: true, ...person }
+	});
+	m(admin.listUsers).mockResolvedValue({
+		total: 2,
+		users: [
+			guest(
+				'u-ada',
+				{ federation_kind: 'ocm', federation_issuer: 'cloud.aurora.example' },
+				{
+					email: 'ocm-0123456789abcdef0123456789abcdef@partner.invalid',
+					given_name: 'Ada Lindqvist',
+					family_name: '(cloud.aurora.example)'
+				}
+			),
+			guest('u-guest', {}, { email: 'guest@example.com' })
+		]
+	});
+	setTab('users');
+	const { container } = render(AdminPage);
+
+	const menu = await screen.findByTestId('admin-user-actions-u-ada');
+	const row = menu.closest('tr') as HTMLElement;
+	expect(row.querySelector('.partner-badge')?.textContent).toBe('Partner');
+	expect(row.querySelector('.section-chip--mail')).toBeNull();
+	expect(menu.getAttribute('aria-label')).toBe('Actions for Ada Lindqvist (cloud.aurora.example)');
+	expect(container.textContent).not.toContain('partner.invalid');
+
+	await fireEvent.click(menu);
+	expect(await screen.findByTestId('admin-user-actions-u-ada-toggle-active')).toBeTruthy();
+	expect(screen.queryByTestId('admin-user-actions-u-ada-promote-internal')).toBeNull();
+	await fireEvent.click(menu);
+
+	const guestMenu = screen.getByTestId('admin-user-actions-u-guest');
+	expect(guestMenu.closest('tr')?.querySelector('.section-chip--mail')).not.toBeNull();
+	await fireEvent.click(guestMenu);
+	expect(await screen.findByTestId('admin-user-actions-u-guest-promote-internal')).toBeTruthy();
 });
 
 async function fillCreateUser(username: string) {
@@ -528,4 +603,38 @@ it('starts a migration from the per-entry Migrate & activate button', async () =
 	render(AdminPage);
 	await fireEvent.click(await screen.findByTestId('admin-storage-migrate-s3_prod'));
 	await waitFor(() => expect(admin.migrationAction).toHaveBeenCalledWith('start', 's3_prod'));
+});
+
+// ── Policies tab: the partner organizations card ───────────────────────
+//
+// Pin: the page mounts "Partner organizations" on the Policies tab only
+// where the operator switched partner sharing on
+// (`serverConfig.features.partner_sharing`). With the feature off every one
+// of the card's routes answers 404, so the page must not draw it; with it
+// on, the card has no other home, so a tab that lost it would leave an
+// administrator no way to approve a partner. The card is a test double that
+// always draws (see the mocks at the top), so both states are the page's
+// own decision. Its three neighbours on the tab prove the tab rendered.
+it('mounts the partner organizations card on the Policies tab where partner sharing is on', async () => {
+	serverConfig.features = { ...serverConfig.features, partner_sharing: true };
+	setTab('policies');
+	render(AdminPage);
+	expect(await screen.findByTestId('partner-organizations-card-stub')).toBeTruthy();
+	expect(screen.getAllByTestId('card-stub')).toHaveLength(3);
+});
+
+it('leaves the partner organizations card out where partner sharing is off', async () => {
+	setTab('policies');
+	render(AdminPage);
+	await waitFor(() => expect(screen.getAllByTestId('card-stub')).toHaveLength(3));
+	expect(screen.queryByTestId('partner-organizations-card-stub')).toBeNull();
+});
+
+// The card belongs to the Policies tab alone: switched on, it does not turn
+// up on the tab an administrator lands on.
+it('keeps the partner organizations card off the other tabs', async () => {
+	serverConfig.features = { ...serverConfig.features, partner_sharing: true };
+	render(AdminPage);
+	await waitFor(() => expect(admin.getDashboard).toHaveBeenCalled());
+	expect(screen.queryByTestId('partner-organizations-card-stub')).toBeNull();
 });

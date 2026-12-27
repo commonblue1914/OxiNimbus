@@ -165,6 +165,8 @@ pub struct GrantRowRaw {
     pub share_name: Option<String>,
     /// Whether that link is password-protected. Null on non-token rows.
     pub share_has_password: Option<bool>,
+    /// The subject is a person at a partner organization.
+    pub is_partner: bool,
 }
 
 /// Type alias for paginated folder rows (includes total_count as
@@ -1976,13 +1978,14 @@ impl FolderDbRepository {
         folder_ids: &[Uuid],
         drive_id: Uuid,
     ) -> Result<Vec<GrantRowRaw>, DomainError> {
-        sqlx::query_as::<_, GrantRowRaw>(
+        sqlx::query_as::<_, GrantRowRaw>(&format!(
             r#"
             SELECT g.id, g.subject_type, g.subject_id,
                    g.resource_type, g.resource_id,
                    g.role::text AS role, g.granted_by, g.granted_at, g.expires_at,
                    s.item_name AS share_name,
-                   (s.password_hash IS NOT NULL) AS share_has_password
+                   (s.password_hash IS NOT NULL) AS share_has_password,
+                   {}
               FROM storage.role_grants g
               LEFT JOIN storage.shares s
                      ON g.subject_type = 'token' AND s.id = g.subject_id
@@ -1993,7 +1996,8 @@ impl FolderDbRepository {
                    )
              ORDER BY g.role ASC, g.granted_at DESC
             "#,
-        )
+            super::ocm_pg_repository::grant_to_partner("g"),
+        ))
         .bind(folder_ids)
         .bind(drive_id)
         .fetch_all(self.pool())

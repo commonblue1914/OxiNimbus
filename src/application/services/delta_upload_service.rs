@@ -37,7 +37,7 @@ use crate::application::dtos::file_dto::FileDto;
 use crate::application::ports::antivirus_ports::{ScanContext, UploadDoor, UploadTarget};
 use crate::application::ports::authorization_ports::AuthorizationEngine;
 use crate::application::ports::file_ports::{FileUploadUseCase, StoredBlob};
-use crate::application::ports::storage_ports::{FileReadPort, StorageUsagePort};
+use crate::application::ports::storage_ports::FileReadPort;
 use crate::application::services::file_upload_service::FileUploadService;
 use crate::application::services::storage_usage_service::StorageUsageService;
 use crate::application::services::upload_scan_service::UploadScanService;
@@ -376,13 +376,10 @@ impl DeltaUploadService {
         // ── Quota check: full size on Create, net growth on Update ──
         match &mode {
             CommitMode::Create { folder_id, .. } => {
-                self.quota
-                    .check_storage_quota(caller_id, total_size)
-                    .await?;
                 let folder_uuid = Uuid::parse_str(folder_id)
                     .map_err(|_| DomainError::not_found("Folder", folder_id.clone()))?;
                 self.quota
-                    .check_drive_quota_by_folder(folder_uuid, total_size)
+                    .check_upload_quotas_by_folder(caller_id, folder_uuid, total_size)
                     .await?;
             }
             CommitMode::Update { file_id } => {
@@ -397,14 +394,10 @@ impl DeltaUploadService {
                 }
                 let growth = total_size.saturating_sub(existing.size());
                 if growth > 0 {
-                    self.quota.check_storage_quota(caller_id, growth).await?;
-                    if let Some(folder_uuid) =
-                        existing.folder_id().and_then(|s| Uuid::parse_str(s).ok())
-                    {
-                        self.quota
-                            .check_drive_quota_by_folder(folder_uuid, growth)
-                            .await?;
-                    }
+                    let folder_uuid = existing.folder_id().and_then(|s| Uuid::parse_str(s).ok());
+                    self.quota
+                        .check_upload_quotas_into(caller_id, folder_uuid, growth)
+                        .await?;
                 }
             }
         }

@@ -18,9 +18,15 @@
 	import { goto } from '$app/navigation';
 	import { resolve } from '$app/paths';
 	import UserVignette from '$lib/components/UserVignette.svelte';
+	import { sharedByLabel } from '$lib/components/partners/browser/partnerShares';
 	import Icon from '$lib/icons/Icon.svelte';
 	import { t } from '$lib/i18n/index.svelte';
-	import { isDiscussionKind, notificationHref, resourceHref } from '$lib/utils/notificationLinks';
+	import {
+		isDiscussionKind,
+		notificationHref,
+		partnerSharePayload,
+		resourceHref
+	} from '$lib/utils/notificationLinks';
 	import type { FileDiscussionPayload, Notification, SharegrantedPayload } from '$lib/api/types';
 	import { NOTIFICATION_KIND } from '$lib/api/types';
 	import { notifications } from '$lib/composables/useNotifications.svelte';
@@ -75,12 +81,25 @@
 			case NOTIFICATION_KIND.SUGGESTION_CREATED:
 			case NOTIFICATION_KIND.SUGGESTION_DECIDED:
 				return 'code-pull-request';
+			case NOTIFICATION_KIND.PARTNER_SHARE_RECEIVED:
+				return 'share-alt';
 			default:
 				return 'bell';
 		}
 	}
 
 	// `resourceHref` lives in `$lib/utils/notificationLinks` (unit-tested there).
+
+	/**
+	 * What a "shared by a partner organization" row says, or `null` for any
+	 * other kind, and for a payload that cannot be read: the row then falls
+	 * through to the general line below instead of a sentence with holes.
+	 * The names in it were written by another organization and are only
+	 * ever rendered as text.
+	 */
+	const partnerShare = $derived(
+		row.kind === NOTIFICATION_KIND.PARTNER_SHARE_RECEIVED ? partnerSharePayload(row.payload) : null
+	);
 
 	/** The sentence for a discussion notification, before the file's name. */
 	function discussionVerb(kind: string, p: FileDiscussionPayload): string {
@@ -154,7 +173,7 @@
 		<Icon name={persistentIcon(row.kind)} />
 	</span>
 	<div class="notif-item-body">
-		<div class="notif-item-text">
+		<div class="notif-item-text" class:notif-item-text--wrap={partnerShare !== null}>
 			{#if row.kind === NOTIFICATION_KIND.SHARE_GRANTED}
 				{@const p = row.payload as unknown as SharegrantedPayload}
 				{@const href = resourceHref(row.payload)}
@@ -198,6 +217,28 @@
 				{#if p.excerpt}
 					<span class="notif-item-excerpt">“{p.excerpt}”</span>
 				{/if}
+			{:else if partnerShare}
+				{@const href = notificationHref(row.kind, row.payload)}
+				<!-- Who it is from, worded as on the list the row links to.
+				     The lint exemptions are the two the branches above carry,
+				     for the same reasons: `{' '}` is the space between two
+				     parts of the sentence, and the link is a runtime path
+				     that goes through `runtimeResolve`. -->
+				<strong>{sharedByLabel(partnerShare)}</strong>
+				<!-- eslint-disable-next-line svelte/no-useless-mustaches -->
+				{' '}{t(
+					'notifications.partner_share_received.verb',
+					'shared'
+				)}<!-- eslint-disable-next-line svelte/no-useless-mustaches -->
+				{' '}
+				{#if href}
+					<!-- eslint-disable-next-line svelte/no-navigation-without-resolve -->
+					<a href={runtimeResolve(href)} onclick={onAnchorClick}>{partnerShare.name}</a>
+				{:else}
+					<strong>{partnerShare.name}</strong>
+				{/if}
+				<!-- eslint-disable-next-line svelte/no-useless-mustaches -->
+				{' '}{t('notifications.partner_share_received.with_you', 'with you')}
 			{:else}
 				<!-- Generic fallback for kinds without their own template
 				     yet (new_login_from_new_device, job_completed_for_you,
@@ -237,6 +278,18 @@
 	 * in this component but interacts with the parent's `.notif-item`
 	 * hover state.
 	 */
+	/* One line is not enough for a person, their organization and the name
+	   of what they shared: cut to one, the row dropped the name, which is
+	   what it is about. */
+	.notif-item-text--wrap {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+
+	.notif-item-text a {
+		color: var(--color-accent-text);
+	}
+
 	.notif-item-excerpt {
 		display: block;
 		margin-top: 0.15rem;

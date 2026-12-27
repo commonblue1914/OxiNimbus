@@ -1407,6 +1407,20 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
             app = app.merge(webdav_protected.layer(access_log!("http::dav")));
         }
 
+        // Open Cloud Mesh (M4): the addresses a partner organization's
+        // server calls, and the door it reads shared files through.
+        // Mounted whatever `OXICLOUD_ENABLE_OCM` says: while it is off the
+        // handlers answer 404 themselves, so turning it on later changes
+        // no routing. No session layer on purpose. These callers have no
+        // account here; each handler checks its caller against the
+        // partner list an administrator keeps
+        // (`docs/architecture/partner-sharing.md`).
+        app = app.merge(
+            interfaces::api::handlers::ocm_handler::ocm_routes()
+                .with_state(app_state.clone())
+                .layer(access_log!("http::ocm")),
+        );
+
         app = app
             // Web (HTML pages) — also the ServeDir fallback root, so
             // static asset hits land here. We keep them on the `web`

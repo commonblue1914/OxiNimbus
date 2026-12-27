@@ -76,7 +76,8 @@ pub fn admin_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>> {
         .merge(super::secure_view_handler::admin_routes())
         .merge(super::comment_handler::admin_routes())
         .merge(super::tus_admin_handler::admin_routes())
-        .merge(super::owner_departure_handler::admin_routes());
+        .merge(super::owner_departure_handler::admin_routes())
+        .merge(super::partner_handler::admin_routes());
 
     // External file mounts — CRUD registered only when the feature
     // is enabled server-side. Matches the pattern used for the

@@ -126,7 +126,7 @@ pub enum NotifyOutcome {
     RateLimited { retry_after_secs: u32 },
     /// No mail dispatched. `reason` is a stable enum-style key:
     /// `recipient_opted_out`, `operator_disabled`, `no_email`,
-    /// `account_inactive`, `subject_is_token`.
+    /// `account_inactive`, `partner_account`, `subject_is_token`.
     NotApplicable { reason: &'static str },
 }
 
@@ -325,12 +325,10 @@ impl RecipientNotificationService {
         resource: Resource,
         trigger: NotifyTrigger,
     ) -> NotifyOutcome {
-        // 1. Account state — deactivated users get no mail regardless.
-        if !recipient.is_active() {
-            self.audit_skipped(granter, recipient, resource, trigger, "account_inactive");
-            return NotifyOutcome::NotApplicable {
-                reason: "account_inactive",
-            };
+        // 1. An account that gets no mail, whatever is configured.
+        if let Some(reason) = never_mailed(recipient) {
+            self.audit_skipped(granter, recipient, resource, trigger, reason);
+            return NotifyOutcome::NotApplicable { reason };
         }
 
         // 2. Choose the dispatch arm.
@@ -587,6 +585,23 @@ impl RecipientNotificationService {
     }
 }
 
+/// Why no mail about a share ever goes to this account, if it never does:
+/// one that is switched off, and the stand-in for a person at a partner
+/// organization, whose address is made up (`ocm-…@partner.invalid`).
+/// That person is told by their own server.
+///
+/// Asked before the choice of mail: a stand-in is an external account
+/// without a password, which is what an invitation goes to.
+fn never_mailed(recipient: &User) -> Option<&'static str> {
+    if !recipient.is_active() {
+        Some("account_inactive")
+    } else if recipient.is_ocm_user() {
+        Some("partner_account")
+    } else {
+        None
+    }
+}
+
 /// Reuses the same partial template as `MagicLinkInviteService`. The
 /// duplication is intentional: askama derive macros need a struct per
 /// callsite, and pulling the rendering struct out of the magic-link
@@ -681,6 +696,46 @@ mod tests {
         let dto = set.to_dto();
         assert_eq!(dto.total_recipients, 0);
         assert!(dto.outcomes.is_empty());
+    }
+
+    // "Notify by email" and "Resend invitation email" are offered next to
+    // every grant to an external account, and a partner's person has one.
+    // Nothing pinned that the request ends here: without this check it
+    // would mail a sign-in link to a made-up address, and count it against
+    // the sender. The reasons are what the web app reads.
+    #[test]
+    fn a_partner_organizations_person_is_never_mailed_about_a_share() {
+        use crate::domain::entities::user::{FederationKind, UserRole};
+        let external = |email: &str, kind: Option<FederationKind>| {
+            let (issuer, subject) = match kind {
+                Some(_) => (
+                    Some("cloud.example".into()),
+                    Some("4c51@cloud.example".into()),
+                ),
+                None => (None, None),
+            };
+            User::new(
+                email.to_string(),
+                None,
+                None,
+                kind,
+                issuer,
+                subject,
+                UserRole::User,
+                0,
+                true,
+            )
+            .expect("external account")
+        };
+        let mut standin = external(
+            "ocm-0123456789abcdef0123456789abcdef@partner.invalid",
+            Some(FederationKind::Ocm),
+        );
+        assert_eq!(never_mailed(&standin), Some("partner_account"));
+        standin.deactivate();
+        assert_eq!(never_mailed(&standin), Some("account_inactive"));
+        // An ordinary guest is who the invitation mail is for.
+        assert_eq!(never_mailed(&external("guest@example.org", None)), None);
     }
 
     #[test]

@@ -2784,6 +2784,7 @@ impl FeaturesConfig {
             enable_message_bus: true,
             enable_markdown_collab: true,
             enable_shared_worker_bus: true,
+            enable_ocm: true,
             webdav_drive_listing_prefix: base.webdav_drive_listing_prefix,
             grant_cleanup: base.grant_cleanup,
             app_password_lifecycle: base.app_password_lifecycle,
@@ -3025,6 +3026,25 @@ pub struct FeaturesConfig {
     /// Set it to `false` to put every tab back on its own WebSocket.
     /// See `docs/plan/message-bus-via-shared-worker.md`.
     pub enable_shared_worker_bus: bool,
+
+    /// Sharing with partner organizations over Open Cloud Mesh: another
+    /// tenant of this server, or another server (OxiNimbus, OpenCloud).
+    ///
+    /// Off (the default, as OpenCloud's `OC_ENABLE_OCM`): `/.well-known/ocm`,
+    /// `/ocm-provider` and everything under `/ocm` answer 404, and so do
+    /// the REST surfaces under `/api/partners`, `/api/partner-shares` and
+    /// `/api/admin/tenant/partners`, once their sign-in and role gates are
+    /// passed (the routes are mounted either way). No outbound request to
+    /// a partner is ever made.
+    ///
+    /// On: each organization still exchanges nothing until its
+    /// administrator has approved a partner. NOT forced off in
+    /// multi-tenant mode: every table is tenant-scoped and a partner that
+    /// is another tenant of this server is reached through the front door
+    /// like any other. See `docs/architecture/partner-sharing.md`.
+    ///
+    /// Env: `OXICLOUD_ENABLE_OCM` (default `false`).
+    pub enable_ocm: bool,
 
     /// Background purge of expired `storage.role_grants` rows.
     ///
@@ -3810,6 +3830,9 @@ impl Default for FeaturesConfig {
             // `OXICLOUD_ENABLE_SHARED_WORKER_BUS=false` restores per-tab
             // for an operator who needs it.
             enable_shared_worker_bus: true,
+            // Off until an operator asks for it: it opens unauthenticated
+            // server-to-server endpoints and lets the server call out.
+            enable_ocm: false,
             grant_cleanup: GrantCleanupConfig::default(),
             app_password_lifecycle: AppPasswordLifecycleConfig::default(),
             notifications_retention_days: 30, // 30 days is the plan's default
@@ -4422,6 +4445,8 @@ pub struct AppConfig {
     pub faces: FacesConfig,
     /// Multi-tenant mode. See [`TenancyConfig`].
     pub tenancy: TenancyConfig,
+    /// Partner sharing (Open Cloud Mesh): the settings beside the switch.
+    pub ocm: OcmConfig,
 }
 
 /// Multi-tenant mode — `docs/architecture/multi-tenancy.md`.
@@ -4444,6 +4469,22 @@ pub struct TenancyConfig {
     /// so without one the instance answers nothing; other tenants get
     /// theirs through `POST /api/platform/tenants`.
     pub default_hostnames: Vec<String>,
+}
+
+/// Partner sharing (Open Cloud Mesh) settings beside the feature switch
+/// (`FeaturesConfig::enable_ocm`). See `docs/architecture/partner-sharing.md`.
+#[derive(Debug, Clone, Default)]
+pub struct OcmConfig {
+    /// `OXICLOUD_OCM_INTERNAL_HOSTS`, as written. Partner hosts the
+    /// operator allows on a private address, on a port other than 443 or
+    /// over plain HTTP (an intranet partner, a test rig). Parsed strictly
+    /// when the partner-sharing services are built, so a malformed entry
+    /// stops the boot instead of being ignored.
+    pub internal_hosts: String,
+    /// `OXICLOUD_OCM_SECRET_KEY`: 32 bytes, base64. Encrypts the secrets
+    /// partners hand this server. Unset: a key is created once in
+    /// `<storage>/.ocm_key`.
+    pub secret_key: Option<String>,
 }
 
 /// Server-side i18n knobs.
@@ -4585,6 +4626,7 @@ impl Default for AppConfig {
             plugins: PluginConfig::default(),
             faces: FacesConfig::default(),
             tenancy: TenancyConfig::default(),
+            ocm: OcmConfig::default(),
             metrics_listen: None,
             startup_jobs: parse_startup_jobs(DEFAULT_STARTUP_JOBS),
             scheduled_jobs: parse_scheduled_jobs(DEFAULT_SCHEDULED_JOBS),
@@ -5440,6 +5482,25 @@ impl AppConfig {
             && let Ok(val) = enable_shared_worker_bus
         {
             config.features.enable_shared_worker_bus = val;
+        }
+
+        // Partner sharing (Open Cloud Mesh). Strict on purpose: a typo must
+        // not quietly leave the server-to-server endpoints open, or closed
+        // for an operator who believes they are on.
+        if let Ok(v) = env::var("OXICLOUD_ENABLE_OCM") {
+            config.features.enable_ocm = match v.trim().to_ascii_lowercase().as_str() {
+                "true" | "1" | "yes" | "on" => true,
+                "false" | "0" | "no" | "off" | "" => false,
+                other => panic!("OXICLOUD_ENABLE_OCM must be true or false, got `{other}`"),
+            };
+        }
+        if let Ok(v) = env::var("OXICLOUD_OCM_INTERNAL_HOSTS") {
+            config.ocm.internal_hosts = v;
+        }
+        if let Ok(v) = env::var("OXICLOUD_OCM_SECRET_KEY")
+            && !v.trim().is_empty()
+        {
+            config.ocm.secret_key = Some(v);
         }
 
         // Slice E — notification retention. Read as u32 so a
@@ -6511,6 +6572,10 @@ impl AppConfig {
         off!(f.enable_message_bus, "message_bus");
         off!(f.enable_markdown_collab, "markdown_collab");
         off!(self.wopi.enabled, "wopi");
+        // Partner sharing (`enable_ocm`) is NOT in this list: its tables
+        // are tenant-scoped, its housekeeping runs once per organization
+        // and its doors are opened per hostname by the tenant layer.
+        // `docs/architecture/multi-tenancy.md` § Partner organizations.
         if !forced.is_empty() {
             tracing::warn!(
                 target: "audit",
@@ -6871,9 +6936,13 @@ mod tests {
         config.features.enable_carddav = true;
         config.features.enable_calendars = true;
         config.features.enable_search = true;
+        config.features.enable_ocm = true;
         config.wopi.enabled = true;
         config.tenancy.multi_tenant = true;
         config.apply_multi_tenant_feature_limits();
+        // M4: two organizations of one server are partners like two
+        // servers are, so partner sharing stays the operator's choice.
+        assert!(config.features.enable_ocm);
         assert!(config.features.enable_webdav);
         assert!(config.features.enable_nextcloud);
         assert!(config.nextcloud.enabled);

@@ -338,6 +338,14 @@ pub struct FeaturesDto {
     /// `docs/plan/message-bus-via-shared-worker.md` for the rollout
     /// story and fallback matrix.
     pub shared_worker_bus: bool,
+    /// Sharing with partner organizations (Open Cloud Mesh): the partner
+    /// list in the organization's settings, a member's contacts and
+    /// invitations, and shares to and from partners' people. OFF by
+    /// default, as in OpenCloud. When `false` every partner route answers
+    /// 404 and the web app shows none of it. See
+    /// `FeaturesConfig::enable_ocm` and
+    /// `docs/architecture/partner-sharing.md`.
+    pub partner_sharing: bool,
     /// What the loaded IP→country database calls itself, or absent when no
     /// database is configured.
     ///
@@ -464,6 +472,9 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ServerConfig
             nextcloud: f.enable_nextcloud,
             markdown_collab: f.enable_markdown_collab,
             shared_worker_bus: f.enable_shared_worker_bus,
+            // The services, not the flag: the flag with nothing behind it
+            // (the OpenAPI generator's state) offers nothing.
+            partner_sharing: f.enable_ocm && state.partner_service.is_some(),
             // Named so the About dialog credits the vendor whose data is
             // ACTUALLY loaded, rather than the one we happen to document.
             geoip_database: state.ip_geolocation.as_ref().map(|g| g.database_type()),

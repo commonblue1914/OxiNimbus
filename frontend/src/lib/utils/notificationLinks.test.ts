@@ -1,5 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { discussionHref, notificationHref, resourceHref } from './notificationLinks';
+import {
+	discussionHref,
+	notificationHref,
+	partnerShareHref,
+	partnerSharePayload,
+	resourceHref
+} from './notificationLinks';
 
 describe('resourceHref', () => {
 	it('opens ordinary shares where they always did', () => {
@@ -54,5 +60,79 @@ describe('discussionHref', () => {
 		expect(notificationHref('share_granted', { resource_type: 'folder', resource_id: 'd1' })).toBe(
 			'/files/d1'
 		);
+	});
+});
+
+describe('a share from a partner organization', () => {
+	const payload = {
+		share_id: 's1',
+		name: 'Q3 plans',
+		resource_type: 'folder',
+		sender_name: 'Ada Lindqvist',
+		partner_name: 'Aurora GmbH'
+	};
+
+	it('reads the payload the server sends', () => {
+		expect(partnerSharePayload(payload)).toEqual(payload);
+		expect(partnerSharePayload({ ...payload, resource_type: 'file' })?.resource_type).toBe('file');
+	});
+
+	// Pin: the bell opens the list, where the share waits to be accepted.
+	// Sent through `resourceHref` like an ordinary share, the row had no
+	// link at all (there is no `resource_id`), and a link to the share
+	// itself would be refused until it is accepted.
+	it('opens the list of what was shared with the reader', () => {
+		expect(partnerShareHref(payload)).toBe('/shared-with-me');
+		expect(notificationHref('partner_share_received', payload)).toBe('/shared-with-me');
+		expect(notificationHref('partner_share_received', { ...payload, resource_type: 'file' })).toBe(
+			'/shared-with-me'
+		);
+	});
+
+	// Pin: every name in the payload was written by another organization
+	// and the row puts them in a sentence. A payload with one missing must
+	// read as "not one of these", so the row falls back to its general
+	// line instead of "undefined at undefined shared … with you".
+	it('does not read a payload with a name missing', () => {
+		for (const broken of [
+			null,
+			undefined,
+			'partner_share_received',
+			{},
+			{ ...payload, share_id: undefined },
+			{ ...payload, name: '' },
+			{ ...payload, sender_name: '   ' },
+			{ ...payload, partner_name: null },
+			{ ...payload, sender_name: 7 }
+		]) {
+			expect(partnerSharePayload(broken), JSON.stringify(broken)).toBeNull();
+			expect(notificationHref('partner_share_received', broken)).toBeNull();
+		}
+	});
+
+	// The kind of item only picks a word or an icon; one this version does
+	// not know is treated as a file, not as a reason to drop the row.
+	it('treats an unknown kind of item as a file', () => {
+		expect(partnerSharePayload({ ...payload, resource_type: 'calendar' })?.resource_type).toBe(
+			'file'
+		);
+		expect(partnerSharePayload({ ...payload, resource_type: undefined })?.resource_type).toBe(
+			'file'
+		);
+	});
+
+	// Pin: a payload that happens to carry an ordinary share's fields must
+	// not send the reader into this server's files. The kind decides.
+	it('never links into the ordinary file pages', () => {
+		expect(
+			notificationHref('partner_share_received', {
+				...payload,
+				resource_id: 'd1',
+				file_id: 'f1'
+			})
+		).toBe('/shared-with-me');
+		expect(
+			notificationHref('partner_share_received', { resource_type: 'folder', resource_id: 'd1' })
+		).toBeNull();
 	});
 });

@@ -1144,6 +1144,30 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
         ]),
     );
 
+    // Sharing with partner organizations (M4). Two nests, both for
+    // internal users only: a guest or a partner's own stand-in account
+    // has no partners. What a member keeps (invitations, contacts) is the
+    // `sharing` area on the whole nest; the shares-received nest is MIXED
+    // (the list is `sharing`, what is inside a share is `files`), so it
+    // declares its areas per route in `partner_handler::share_routes`.
+    // The partner list itself is administration and is merged into
+    // `/api/admin`. See `docs/architecture/partner-sharing.md`.
+    let partner_router = crate::interfaces::api::handlers::partner_handler::member_routes()
+        .with_state(app_state.clone());
+    router = router.nest(
+        "/partners",
+        partner_router.policy([
+            Condition::role(MinRole::Internal),
+            Condition::scope_by_verb(Scope::Sharing),
+        ]),
+    );
+    let partner_share_router = crate::interfaces::api::handlers::partner_handler::share_routes()
+        .with_state(app_state.clone());
+    router = router.nest(
+        "/partner-shares",
+        partner_share_router.policy([Condition::role(MinRole::Internal)]),
+    );
+
     // Per-user profile lookup `/api/users/{id}` — authenticated only,
     // throttled by a per-caller limiter inside the handler. External
     // callers are 403'd in the service layer.

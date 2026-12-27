@@ -186,6 +186,20 @@ rather than as a visible error.
 | `OXICLOUD_FILE_VERSIONS_RETENTION_DAYS` | `365` | The hourly `file_versions_retention` job deletes versions replaced longer ago than this (server clock — a client-asserted mtime cannot age a version out). `0` = no age limit. |
 | `OXICLOUD_WEBDAV_DRIVE_LISTING_PREFIX` | `@drive` | Native WebDAV URL segment that renders the caller's drive list. Sanitized by trimming leading/trailing `/`. Three shapes: (1) default `@drive` — `/webdav/…` addresses the caller's default personal drive (back-compat), `/webdav/@drive/` returns the drive listing, `/webdav/@drive/<uuid\|name>/…` targets a specific drive. (2) empty string `""` — `/webdav/` IS the drive listing, `/webdav/<uuid\|name>/…` targets a specific drive, no default-drive shortcut. (3) any other string (e.g. `drives`) — same shape as `@drive` with that segment substituted. Only drives the caller has Read on via `role_grants` resolve. |
 
+### Sharing with partner organizations
+
+Files and folders shared with named people in another organization: one
+on this server, or on another OxiNimbus or OpenCloud server. Off by
+default. Each organization's administrator approves its partners in the
+web app; until then nothing is exchanged. See
+[partner sharing](../architecture/partner-sharing.md).
+
+| Variable | Default | Description |
+|---|---|---|
+| `OXICLOUD_ENABLE_OCM` | `false` | Turns it on (as OpenCloud's `OC_ENABLE_OCM`). The server then refuses to start unless `OXICLOUD_BASE_URL` is set to its public `https` address, sign-in is enabled and the key below can be read (or nothing is sealed with it yet, and it can be created). Off: every `/ocm/*` route, `/.well-known/ocm` and the `/api/partners*` routes answer 404 |
+| `OXICLOUD_OCM_INTERNAL_HOSTS` | — | Comma-separated partner hosts the server may reach on a private address, on a port other than 443, or over plain HTTP when written with `http://` (an intranet partner, a test rig). A partner whose certificate is signed by an authority of its own also needs that authority in the file `SSL_CERT_FILE` names (it replaces the system's list). Every other partner must be a DNS name whose addresses are all public, over HTTPS. With several organizations each entry names the one it is for: `<organization id>=<host>` |
+| `OXICLOUD_OCM_SECRET_KEY` | created in `<storage>/.ocm_key` | Key that seals the secrets partners hand this server: 32 bytes, base64 (`openssl rand -base64 32`). Back it up with the database; without it every share received from a partner has to be sent again. Set it explicitly when more than one instance runs or the storage directory is not kept. The file is only ever created while the database holds no partner secrets: once it does, a start without the key is refused and names the fingerprint of the key that is missing. Every start logs the fingerprint of the key in use |
+
 ### Secure view (view-only sharing with watermarks)
 
 Each organization turns the secure viewer role on itself

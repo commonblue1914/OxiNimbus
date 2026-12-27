@@ -161,10 +161,14 @@ file, so the check sits there once:
   thumbnail, metadata, WOPI, collaborative editing and search results all
   go through it. The refusal looks like any other missing grant: `404`.
 - `check_files_read_batch` filters the same way, one query per page.
-- Folder listings (`FolderService::list_resources_paged_with_perms`)
-  hide, from outside callers, the files they may not receive: a name can
-  say as much as the content. A page may then be shorter than its limit;
-  the cursor is unchanged.
+- Folder listings hide, from outside callers, the files they may not
+  receive: a name can say as much as the content. In
+  `FolderService::list_resources_paged_with_perms` a page may then be
+  shorter than its limit; the cursor is unchanged. In
+  `FileRetrievalService` (`GET /api/files?folder_id=` and the WebDAV
+  listing, which people at a [partner organization](partner-sharing.md)
+  read through `/ocm/dav`) a page is filled up instead, because its
+  callers take a short one for the last.
 
 Doors that hand out a whole folder at once check every live file under
 it (one streamed `ltree` walk that stops at the first file kept in):

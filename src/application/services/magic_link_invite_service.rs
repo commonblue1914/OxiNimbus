@@ -63,6 +63,8 @@ pub enum Eligibility {
 ///
 /// Precedence ladder (PR 19):
 ///
+/// 0. **A partner organization's person** (Open Cloud Mesh stand-in
+///    account) → always reject with `"ocm_user"`. Nobody signs in to it.
 /// 1. **OIDC linked** → always reject with `"oidc_user"`. The IdP is the
 ///    security boundary and may enforce MFA that magic-link would
 ///    bypass. The `open_to_password_users` flag has **no effect**.
@@ -81,6 +83,11 @@ pub fn magic_link_eligibility(
     open_to_password_users: bool,
     open_to_oidc_users: bool,
 ) -> Eligibility {
+    // A partner organization's person: a stand-in account nobody signs in
+    // to, whatever the operator opened up. No flag widens this.
+    if user.is_ocm_user() {
+        return Eligibility::Reject("ocm_user");
+    }
     if user.is_oidc_user() {
         return if open_to_oidc_users {
             Eligibility::Allow
@@ -96,6 +103,17 @@ pub fn magic_link_eligibility(
         };
     }
     Eligibility::Allow
+}
+
+/// Whether an account that was refused a sign-in link is told so by
+/// mail (which way its account does sign in).
+///
+/// A partner organization's person is the one refusal with nobody to
+/// tell: the account stands for someone who signs in elsewhere, and its
+/// address is made up (`ocm-…@partner.invalid`). The coaching mail used
+/// to be written to it all the same.
+pub fn coaching_mail_for(reason: &str) -> bool {
+    reason != "ocm_user"
 }
 
 pub struct MagicLinkInviteService {
@@ -545,6 +563,20 @@ impl MagicLinkInviteService {
             // Per-reason template keys:
             //   * `oidc_user`    → "sign in via SSO"
             //   * `has_password` → "sign in with your password"
+            //
+            // `ocm_user` gets no mail at all: see `coaching_mail_for`.
+            if !coaching_mail_for(reason) {
+                tracing::info!(
+                    target: "audit",
+                    event = "auth.magic_link_send",
+                    reason = reason,
+                    user_id = %user.id(),
+                    username = %user.display_for_audit(),
+                    "🔗 login-link suppressed: nobody signs in to '{}', and nothing is mailed to it",
+                    user.display_for_audit(),
+                );
+                return Ok(());
+            }
             tracing::info!(
                 target: "audit",
                 event = "auth.magic_link_coaching",
@@ -668,6 +700,21 @@ impl MagicLinkInviteService {
         user: &User,
         request_challenge: &str,
     ) -> Result<(), DomainError> {
+        // A partner organization's person: no token, no mail, ever.
+        // (Unreachable without a session, which such an account cannot
+        // have; refused here anyway because the OIDC check below is what
+        // used to cover it and no longer does.)
+        if user.is_ocm_user() {
+            tracing::info!(
+                target: "audit",
+                event = "auth.magic_link_send",
+                reason = "ocm_user",
+                user_id = %user.id(),
+                username = %user.display_for_audit(),
+                "🔗 verify-link suppressed: a partner organization's person",
+            );
+            return Ok(());
+        }
         // OIDC boundary is unconditional even here — the IdP owns the
         // identity contract and we must not mint a session-primitive
         // for a user it manages.
@@ -1001,6 +1048,21 @@ impl MagicLinkInviteService {
     /// owner from retrying — their next login attempt mints a fresh
     /// token and tries again. Audit log carries the delivery outcome.
     pub(crate) async fn send_unbound_login_link(&self, user: &User) -> Result<(), DomainError> {
+        // Never for a partner organization's person, whoever calls: the
+        // caller's own decision (`passwordless_recovery`) already says
+        // so, and this function is the one that would mint a working
+        // sign-in token, so it does not take the caller's word for it.
+        if user.is_ocm_user() {
+            tracing::info!(
+                target: "audit",
+                event = "auth.magic_link_send",
+                reason = "ocm_user",
+                user_id = %user.id(),
+                username = %user.display_for_audit(),
+                "🔗 unbound login link suppressed: a partner organization's person",
+            );
+            return Ok(());
+        }
         let token = MagicLinkToken::new(
             user.id(),
             chrono::Duration::minutes(self.magic_link_cfg.login_ttl_minutes as i64),
@@ -1264,6 +1326,42 @@ mod tests {
             true,
         )
         .expect("test user")
+    }
+
+    /// A partner organization's person gets no sign-in link and no
+    /// coaching mail, whatever the operator opened up. The form's
+    /// refusal existed before this pin; what it used to do next was
+    /// write a "your account signs in another way" mail to the stand-in
+    /// account's made-up address.
+    #[test]
+    fn a_partner_organizations_person_gets_no_link_and_no_coaching_mail() {
+        use crate::domain::entities::user::FederationKind;
+        let standin = User::new(
+            "ocm-0123456789abcdef0123456789abcdef@partner.invalid".to_string(),
+            None,
+            None,
+            Some(FederationKind::Ocm),
+            Some("cloud.example".to_string()),
+            Some("4c510ada@https://idp.example".to_string()),
+            UserRole::User,
+            0,
+            true,
+        )
+        .expect("stand-in");
+        for pw in [false, true] {
+            for oidc in [false, true] {
+                assert_eq!(
+                    magic_link_eligibility(&standin, pw, oidc),
+                    Eligibility::Reject("ocm_user"),
+                    "no flag opens a stand-in account (pw={pw}, oidc={oidc})"
+                );
+            }
+        }
+        assert!(!coaching_mail_for("ocm_user"));
+        // The two refusals that have a real person behind them keep
+        // their mail.
+        assert!(coaching_mail_for("oidc_user"));
+        assert!(coaching_mail_for("has_password"));
     }
 
     #[test]

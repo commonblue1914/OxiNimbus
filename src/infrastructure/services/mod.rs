@@ -63,6 +63,9 @@ pub mod nextcloud_chunked_upload_service;
 pub mod noop_face_analyzer;
 pub mod notifications_cleanup_service;
 pub mod notify_selftest_service;
+pub mod ocm_http;
+pub mod ocm_net_guard;
+pub mod ocm_secrets;
 pub mod oidc_service;
 #[cfg(feature = "faces-onnx")]
 pub mod onnx_face_analyzer;

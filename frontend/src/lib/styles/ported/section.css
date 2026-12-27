@@ -458,6 +458,89 @@
         place-self: start end;
     }
 
+    /* Sharing with partner organizations: five tables on four surfaces.
+       Same reading order as above: what the row is and its control first,
+       the facts below in pairs.
+
+       `partners` is the administrator's list (`admin/partners/PartnerTable`).
+       The status gets a line of its own because it can carry a warning
+       sentence under the chip. */
+    .section-page .section-table--partners tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'who actions'
+            'status status'
+            'runs counts'
+            'ends checked';
+    }
+
+    /* `/partners`: a member's contacts, and their invitations nobody has
+       answered yet. The date gets a line of its own: with its label beside
+       it, it widened the second column and left the first so narrow that
+       addresses broke in the middle of a word. */
+    .section-page .section-table--partner-contacts tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'who actions'
+            'org org'
+            'since since';
+    }
+
+    .section-page .section-table--partner-invites tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'note actions'
+            'org org'
+            'expires expires';
+    }
+
+    /* What partners shared, above the list on `/shared-with-me`. The row's
+       buttons get a line of their own: a pending share has two, and they do
+       not fit beside a name on a phone. */
+    .section-page .section-table--partner-shares tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'item item'
+            'from from'
+            'when access'
+            'actions actions';
+    }
+
+    /* Inside one share (`/partner-shares/…`): the name and its download
+       first, size and date below. */
+    .section-page .section-table--partner-items tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'name actions'
+            'size modified';
+    }
+
+    .section-page .section-table--partners tbody td[data-area='who'],
+    .section-page .section-table--partner-contacts tbody td[data-area='who'],
+    .section-page .section-table--partner-contacts tbody td[data-area='org'],
+    .section-page .section-table--partner-invites tbody td[data-area='note'],
+    .section-page .section-table--partner-invites tbody td[data-area='org'],
+    .section-page .section-table--partner-shares tbody td[data-area='item'],
+    .section-page .section-table--partner-shares tbody td[data-area='from'],
+    .section-page .section-table--partner-items tbody td[data-area='name'] {
+        min-width: 0;
+    }
+
+    .section-page .section-table--partners tbody td[data-area='counts'],
+    .section-page .section-table--partners tbody td[data-area='checked'],
+    .section-page .section-table--partner-shares tbody td[data-area='access'],
+    .section-page .section-table--partner-shares tbody td[data-area='actions'],
+    .section-page .section-table--partner-items tbody td[data-area='modified'] {
+        justify-self: end;
+    }
+
+    .section-page .section-table--partners tbody td[data-area='actions'],
+    .section-page .section-table--partner-contacts tbody td[data-area='actions'],
+    .section-page .section-table--partner-invites tbody td[data-area='actions'],
+    .section-page .section-table--partner-items tbody td[data-area='actions'] {
+        place-self: start end;
+    }
+
     .section-page .section-table--cards tbody tr:last-child {
         margin-bottom: 0;
     }
@@ -658,7 +741,8 @@
     font-size: var(--text-sm);
 }
 
-.section-page .section-mono {
+.section-page .section-mono,
+.section-page input.section-mono {
     font-family: var(--font-mono);
 }
 
@@ -735,7 +819,7 @@
 /* A secondary line under a cell's primary value: an address, a device. */
 .section-page .section-cell__sub {
     display: block;
-    color: var(--text-secondary);
+    color: var(--color-text-secondary);
     font-size: 0.75rem;
     white-space: nowrap;
     overflow: hidden;

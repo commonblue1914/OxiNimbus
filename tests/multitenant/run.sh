@@ -71,13 +71,21 @@ env -i PATH="$PATH" HOME="$HOME" \
   OXICLOUD_ENABLE_NEXTCLOUD=true \
   OXICLOUD_RATE_LIMIT_LOGIN_MAX=1000 OXICLOUD_RATE_LIMIT_REFRESH_MAX=1000 \
   RUST_LOG="warn,audit=info" "$@" \
-  "$BIN" >>"$WORK/server.log" 2>&1 &
+  "$BIN" >>"${SERVER_LOG:-$WORK/server.log}" 2>&1 &
 SERVER_PID=$!
 for _ in $(seq 1 90); do
   curl -sf -o /dev/null -H "Host: platform.test" "$BASE${SERVER_PREFIX:-}/api/config" && break
-  kill -0 $SERVER_PID 2>/dev/null || { echo "server exited:"; tail -40 "$WORK/server.log"; exit 1; }
+  if ! kill -0 $SERVER_PID 2>/dev/null; then
+    # MUST_REFUSE=1: the settings are ones the server has to refuse. It
+    # says why as it stops, into SERVER_LOG (a refused start ends in the
+    # panic every fatal start-up error ends in, which the last check of
+    # this script must not find in the server's own log).
+    if [ -n "${MUST_REFUSE:-}" ]; then cd "$HERE"; return 0; fi
+    echo "server exited:"; tail -40 "$WORK/server.log"; exit 1
+  fi
   sleep 1
 done
+if [ -n "${MUST_REFUSE:-}" ]; then echo "the server started with settings it has to refuse"; exit 1; fi
 cd "$HERE"
 }
 
@@ -680,6 +688,391 @@ for needle in 'org_unit.created' 'org_unit.admin_added' \
   grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
 done
 echo "   ok: each organization's units, administrators and groups stayed its own"
+
+echo "── 83 partner organizations: A and B share through Open Cloud Mesh, L gets nothing (M4)"
+# An organization is known to its partners by `<hostname>:<public port>`,
+# so the feature wants a public address. Plain HTTP only because this rig
+# says so for that very address (the entry names the default organization,
+# as every entry on a multi-tenant server names one).
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server OXICLOUD_ENABLE_OCM=true OXICLOUD_BASE_URL="http://platform.test:$PORT" \
+  OXICLOUD_OCM_INTERNAL_HOSTS="00000000-0000-4000-8000-000000000001=http://platform.test:$PORT"
+VARS+=(--variable "ocm_port=$PORT")
+hurl --test "${VARS[@]}" 83_partner_sharing.hurl
+# Each organization's list is its own, and L's is empty.
+db_sql -c "SELECT count(*) FROM ocm.partners WHERE tenant_id = '$TENANT_A' AND host = 'b.test:$PORT'" | grep -qx 1
+db_sql -c "SELECT count(*) FROM ocm.partners WHERE tenant_id = '$TENANT_B' AND host = 'a.test:$PORT'" | grep -qx 1
+db_sql -c "SELECT count(*) FROM ocm.partners WHERE tenant_id NOT IN ('$TENANT_A', '$TENANT_B')" | grep -qx 0
+# A person at a partner is a stand-in account of the organization that
+# knows them: external, without a password or a mailbox, one per person.
+db_sql -c "SELECT count(*) FROM auth.users WHERE federation_kind = 'ocm' AND tenant_id = '$TENANT_A'" | grep -qx 1
+db_sql -c "SELECT count(*) FROM auth.users WHERE federation_kind = 'ocm' AND tenant_id = '$TENANT_B'" | grep -qx 1
+db_sql -c "SELECT count(*) FROM auth.users WHERE federation_kind = 'ocm'
+            AND (NOT is_external OR password_hash IS NOT NULL OR email NOT LIKE 'ocm-%@partner.invalid'
+                 OR tenant_id NOT IN ('$TENANT_A', '$TENANT_B'))" | grep -qx 0
+db_sql -c "SELECT count(*) FROM ocm.remote_users r JOIN auth.users u ON u.id = r.user_id
+            WHERE r.tenant_id <> u.tenant_id" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.sessions s JOIN auth.users u ON u.id = s.user_id
+            WHERE u.federation_kind = 'ocm'" | grep -qx 0
+# What A sent is A's, what B received is B's: the three real shares on
+# A's side (the folder was taken back, shared again at once and taken
+# back again: one record, the second send's), and on B's the two Bo kept
+# plus the forged offer that named a real contact, which never got past
+# 'unverified'. The other forged offers left no row at all: two that no
+# contact stood behind, one that offered the third's secret a second
+# time under another id (one secret is one share; it would otherwise be
+# a second row for the same secret, two lines below), and one that came
+# while B had A suspended.
+db_sql -c "SELECT count(*) FROM ocm.sent_shares WHERE tenant_id = '$TENANT_A'" | grep -qx 3
+db_sql -c "SELECT count(*) FROM ocm.sent_shares WHERE tenant_id <> '$TENANT_A'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE tenant_id = '$TENANT_B'
+            AND state IN ('pending', 'accepted')" | grep -qx 2
+db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE tenant_id <> '$TENANT_B'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE provider_id IN ('forged-1', 'forged-2', 'forged-4', 'forged-5')" | grep -qx 0
+db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE provider_id = 'forged-3'
+            AND state IN ('pending', 'accepted')" | grep -qx 0
+# What Bo uploaded into the shared folder is A's file and was passed
+# straight through: B keeps no file of it, nor a stray one.
+db_sql -c "SELECT count(*) FROM storage.files WHERE tenant_id = '$TENANT_A' AND name = 'from-bo.txt'" | grep -qx 1
+db_sql -c "SELECT count(*) FROM storage.files WHERE tenant_id <> '$TENANT_A'
+            AND name IN ('from-bo.txt', 'late.txt', 'again.txt')" | grep -qx 0
+# A partner's person holds nothing but what a share record backs: a
+# viewer or editor grant on a file or a folder.
+db_sql -c "SELECT count(*) FROM storage.role_grants g JOIN auth.users u ON u.id = g.subject_id
+            WHERE g.subject_type = 'user' AND u.federation_kind = 'ocm'
+              AND (g.resource_type NOT IN ('file', 'folder') OR g.role::text NOT IN ('viewer', 'editor')
+                   OR NOT EXISTS (SELECT 1 FROM ocm.sent_shares s
+                                   WHERE s.tenant_id = g.tenant_id AND s.remote_user_id = g.subject_id
+                                     AND s.resource_type = g.resource_type AND s.resource_id = g.resource_id))" | grep -qx 0
+# No secret in clear anywhere. A sent share keeps a hash; a received one
+# keeps the secret sealed (the forged offer's secret is known here, so
+# its absence can be checked) and a hash to recognise it; an invitation
+# keeps a hash.
+db_sql -c "SELECT count(*) FROM ocm.sent_shares WHERE octet_length(secret_hash) <> 32" | grep -qx 0
+db_sql -c "SELECT count(*) FROM ocm.received_shares
+            WHERE position('s3cret-forged'::bytea in secret_sealed) > 0
+               OR octet_length(secret_hash) <> 32" | grep -qx 0
+db_sql -c "SELECT count(*) FROM ocm.received_shares
+            WHERE secret_hash = sha256('s3cret-forged-000000000002'::bytea)" | grep -qx 1
+if grep -aq 's3cret-forged' "$WORK/server.log"; then echo "a share secret reached the log"; exit 1; fi
+test -f "$WORK/storage/.ocm_key" || { echo "no key file for sealing partners' secrets"; exit 1; }
+test "$(stat -c %a "$WORK/storage/.ocm_key")" = 600
+# What a partner's person writes takes up the owner's space, never their
+# own: their account may use none, and charging it was refused by the
+# database and logged with every upload.
+if grep -aq 'users_external_no_storage' "$WORK/server.log"; then echo "a partner's upload was charged to their own account"; exit 1; fi
+# The start that made that key said so, once, at a level an operator sees;
+# and no start, then or since, found stored secrets it could not open.
+test "$(grep -ac "a key for partners' share secrets was created" "$WORK/server.log")" = 1 \
+  || { echo "the new partner key was not announced exactly once"; exit 1; }
+if grep -aq 'ocm.secret_unreadable' "$WORK/server.log"; then echo "a stored secret could not be opened"; exit 1; fi
+# Nobody signs in to a stand-in account. A password tried on its address
+# gets the answer an address nobody has gets, is audited as what it is
+# (`ocm_user`, where it used to read as a member without a password and
+# got that member's recovery: a real sign-in link), and no sign-in token
+# exists for such an account. This rig has no SMTP, so the mailing itself
+# is pinned by the unit tests beside `passwordless_recovery` and
+# `coaching_mail_for`.
+STANDIN=$(db_sql -c "SELECT email FROM auth.users WHERE federation_kind = 'ocm' AND tenant_id = '$TENANT_A'")
+test -n "$STANDIN"
+login_code() { curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/auth/login" -H "Host: a.test" \
+  -H 'Content-Type: application/json' -d "{\"username\":\"$1\",\"password\":\"Not-A-Password-1!\"}"; }
+REFUSED=$(login_code nobody-by-that-name@a.test)
+test "$REFUSED" -ge 400 && test "$REFUSED" -lt 500
+test "$(login_code "$STANDIN")" = "$REFUSED"
+db_sql -c "SELECT count(*) FROM auth.magic_link_tokens t JOIN auth.users u ON u.id = t.user_id
+            WHERE u.federation_kind = 'ocm'" | grep -qx 0
+if grep -aq 'auth.login_magic_link_sent' "$WORK/server.log"; then echo "a sign-in link was mailed"; exit 1; fi
+# The person an administrator switched off and on again is on, and was
+# never switched by anything else (the scenario's own steps say so; this
+# is the state 84 starts from).
+db_sql -c "SELECT count(*) FROM auth.users WHERE federation_kind = 'ocm' AND tenant_id = '$TENANT_A' AND active" | grep -qx 1
+for needle in 'tenancy.partner_address_set' 'tenancy.partner_added' 'tenancy.partner_updated' \
+              'tenancy.partner_suspended' 'tenancy.partner_resumed' 'tenancy.partner_rejected.*own_organization' \
+              'ocm.invite_created' 'ocm.invite_accepted.*incoming' 'ocm.invite_accepted.*outgoing' \
+              'ocm.invite_rejected' 'ocm.remote_user_created' 'ocm.share_sent' 'ocm.share_received' \
+              'ocm.share_rejected' 'ocm.share_accepted' 'ocm.share_declined' \
+              'ocm.share_rejected.*secret_already_used' 'partner_share.rejected.*read_only' \
+              'grant.rejected.*partner_not_a_contact' 'grant.rejected.*partner_role' \
+              'grant.rejected.*partner_not_active' 'ocm.dav_rejected.*no_live_grant' \
+              'ocm.dav_rejected.*partner_not_active' 'ocm.dav_rejected.*read_only' \
+              'grant.rejected.*forbid_external_sharing.*partner_share' 'grant.rejected.*forbid_sharing' \
+              'ocm.invite_rejected.*person_switched_off.*redeem' \
+              'ocm.invite_rejected.*person_switched_off.*accept' \
+              'ocm.invite_rejected.*not_found_for_caller' 'ocm.dav_rejected.*account_not_active' \
+              'partner_share.rejected.*partner_not_active' 'user.admin_mutation_rejected.*ocm_user' \
+              'user.promote_rejected.*ocm_user' \
+              'auth.login_rejected.*no_password.*ocm_user' \
+              'tenancy.partner_rejected.*ip_literal' 'ocm.invite_rejected.*unknown_partner.*redeem' \
+              'ocm.invite_rejected.*too_many_open.*create' 'ocm.invite_rejected.*partner_not_active.*create' \
+              'ocm.contact_rejected.*not_found_for_caller'; do
+  grep -Eaq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+# Once the partner is known, a refused invitation names it by id and host.
+grep -Eaq 'ocm.invite_rejected.*refused_by_partner.*accept.*partner_id.*Some\([0-9a-f-]{36}\).*host.*Some\("a\.test' "$WORK/server.log" \
+  || { echo "a refused invitation does not name the partner"; exit 1; }
+# Every share that was sent was recorded as sent: none was taken back
+# after the partner had said yes.
+if grep -Eaq 'ocm.share_not_sent.*(not_recorded|removed_while_sending)' "$WORK/server.log"; then echo "an accepted share was taken back"; exit 1; fi
+echo "   ok: partners, contacts and shares stayed with their organizations; taking back worked at once"
+
+echo "── 83b a received share's end date is the sender's, not the copy B keeps"
+# What B stored of a share's end date is the offer's word, and the sender
+# can move the date without telling anyone. B's server used to refuse a
+# share on its own stored date. With that date put into the past in B's
+# row (as the database's owner; no request can do it), Bo still reads
+# what A still serves.
+db_sql -c "UPDATE ocm.received_shares SET expires_at = '2020-01-01T00:00:00Z'
+            WHERE tenant_id = '$TENANT_B' AND name = 'partner-report.txt' AND state = 'accepted'" >/dev/null
+db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE tenant_id = '$TENANT_B' AND expires_at < now()" | grep -qx 1
+hurl --test "${VARS[@]}" 83b_partner_share_end_date.hurl
+if grep -Eaq 'partner_share.rejected.*share_expired' "$WORK/server.log"; then echo "B refused a share on its own copy of the end date"; exit 1; fi
+echo "   ok: a share A still serves is read, whatever end date B's row carries"
+
+echo "── 83c a share that does not reach the partner leaves nothing; how many partners, how long a request"
+# The partner refuses, or cannot be reached: the member is told which,
+# and neither the grant nor the record stays. B's server does neither by
+# itself, so A's row for it is pointed elsewhere for a moment (as the
+# database's owner; no request can): at a path B does not have, then at a
+# host that is nowhere.
+token_of() { curl -sf -X POST "$BASE/api/auth/login" -H "Host: $1" -H 'Content-Type: application/json' \
+  -d "{\"username\":\"$2\",\"password\":\"$3\"}" | jq -r .access_token; }
+A_ADA=$(token_of a.test ps-ada 'PartnerAdaPassA1!')
+A_BO=$(db_sql -c "SELECT id FROM auth.users WHERE federation_kind = 'ocm' AND tenant_id = '$TENANT_A'")
+UNSENT=$(db_sql -c "SELECT f.id FROM storage.files f JOIN auth.users u ON u.id = f.created_by
+                     WHERE f.tenant_id = '$TENANT_A' AND f.name = 'only-a.txt' AND u.username = 'ps-ada'")
+test -n "$A_ADA" && test -n "$A_BO" && test -n "$UNSENT"
+share_unsent() { curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/grants" -H "Host: a.test" \
+  -H "Authorization: Bearer $A_ADA" -H 'Content-Type: application/json' \
+  -d "{\"subject\":{\"type\":\"user\",\"id\":\"$A_BO\"},\"resource\":{\"type\":\"file\",\"id\":\"$UNSENT\"},\"role\":\"viewer\"}"; }
+nothing_left() {
+  db_sql -c "SELECT count(*) FROM storage.role_grants WHERE subject_id = '$A_BO' AND resource_id = '$UNSENT'" | grep -qx 0
+  db_sql -c "SELECT count(*) FROM ocm.sent_shares WHERE resource_id = '$UNSENT'" | grep -qx 0
+}
+a_calls_b() { db_sql -c "UPDATE ocm.partners SET host = '$1', end_point_path = '$2' WHERE tenant_id = '$TENANT_A'" >/dev/null; }
+a_calls_b "b.test:$PORT" /ocm-nowhere
+test "$(share_unsent)" = 409; nothing_left
+a_calls_b "gone.test:$PORT" /ocm
+test "$(share_unsent)" = 503; nothing_left
+a_calls_b "b.test:$PORT" /ocm
+for needle in 'ocm.share_not_sent.*refused_by_partner' 'ocm.share_not_sent.*port_not_443' 'ocm.egress_refused.*port_not_443'; do
+  grep -Eaq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+# An organization lists at most 200 partners. L, who has none, gets 200
+# made-up ones, is refused the next, and loses them again.
+db_sql -c "INSERT INTO ocm.partners (tenant_id, host, display_name, end_point_path)
+           SELECT t.id, 'filler-' || n || '.test', 'Filler ' || n, '/ocm'
+             FROM auth.tenants t, generate_series(1, 200) n WHERE t.slug = 'tenant-l'" >/dev/null
+L_ADMIN=$(token_of l.test owner 'OwnerPasswordL1!')
+test -n "$L_ADMIN"
+l_adds_a() { curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/api/admin/tenant/partners" -H "Host: l.test" \
+  -H "Authorization: Bearer $L_ADMIN" -H 'Content-Type: application/json' -d "{\"host\":\"a.test:$PORT\"}"; }
+test "$(l_adds_a)" = 507 || { echo "a 201st partner was not refused"; exit 1; }
+db_sql -c "DELETE FROM ocm.partners WHERE host LIKE 'filler-%.test'" >/dev/null
+grep -Eaq 'tenancy.partner_rejected.*too_many_partners' "$WORK/server.log" || { echo "missing audit line: too_many_partners"; exit 1; }
+# The control routes read 64 KiB and no more.
+body_of() { head -c "$1" /dev/zero | tr '\0' 'x' | curl -s -o /dev/null -w '%{http_code}' -X POST "$BASE/ocm/shares" \
+  -H 'Host: b.test' -H 'Content-Type: application/json' --data-binary @-; }
+test "$(body_of 65536)" = 400 && test "$(body_of 65537)" = 413 || { echo "/ocm/shares does not stop at 64 KiB"; exit 1; }
+echo "   ok: a failed send left no grant and no record; 200 partners and 64 KiB are the most"
+
+echo "── 84 the door a partner's server reads through, called directly"
+# The secrets that open A's two live shares exist only sealed in B's rows.
+# Swap their hashes for those of two known strings (as the database's
+# owner; the server could not) and knock the way B's server would.
+FILE_SHARE=$(db_sql -c "SELECT s.id FROM ocm.sent_shares s JOIN storage.files f ON f.id = s.resource_id
+                         WHERE s.tenant_id = '$TENANT_A' AND s.resource_type = 'file' AND f.name = 'partner-report.txt'")
+FOLDER_SHARE=$(db_sql -c "SELECT s.id FROM ocm.sent_shares s JOIN storage.folders f ON f.id = s.resource_id
+                           WHERE s.tenant_id = '$TENANT_A' AND s.resource_type = 'folder' AND f.name = 'ps-Door'")
+DOOR_FOLDER=$(db_sql -c "SELECT id FROM storage.folders WHERE tenant_id = '$TENANT_A' AND name = 'ps-Door'")
+A_PARTNER_B=$(db_sql -c "SELECT id FROM ocm.partners WHERE tenant_id = '$TENANT_A'")
+test -n "$FILE_SHARE" && test -n "$FOLDER_SHARE" && test -n "$DOOR_FOLDER" && test -n "$A_PARTNER_B"
+db_sql -c "UPDATE ocm.sent_shares SET secret_hash = sha256('gate-file-secret'::bytea) WHERE id = '$FILE_SHARE'" >/dev/null
+db_sql -c "UPDATE ocm.sent_shares SET secret_hash = sha256('gate-folder-secret'::bytea) WHERE id = '$FOLDER_SHARE'" >/dev/null
+# One caller with wrong secrets: 401 until its limit, then 429 with the
+# time to wait. From an address of its own, so that only this caller is
+# counted. The right secret from that very address still opens the share:
+# the limit answers wrong secrets and never slows a right one.
+door_from_2() { curl -s -o /dev/null -D "$WORK/door.headers" -w '%{http_code}' --interface 127.0.0.2 -X PROPFIND \
+  "$BASE/ocm/dav/$FILE_SHARE" -H 'Host: a.test' -H "Authorization: Bearer $1" -H 'Depth: 0'; }
+SHUT=
+for _ in $(seq 1 100); do
+  case "$(door_from_2 wrong)" in
+    401) ;;
+    429) SHUT=1; break ;;
+    *) echo "the door gave a wrong secret another answer"; exit 1 ;;
+  esac
+done
+test -n "$SHUT" || { echo "wrong secrets at the door were never answered 429"; exit 1; }
+grep -Eiq '^retry-after: *[0-9]+' "$WORK/door.headers"
+test "$(door_from_2 gate-file-secret)" = 207 || { echo "a right secret was slowed down by wrong ones"; exit 1; }
+# (Step 83 wrote such lines too, into the same log: count, do not look.)
+READ_ONLY_BEFORE=$(grep -Eac 'ocm.dav_rejected.*read_only' "$WORK/server.log" || true)
+hurl --test "${VARS[@]}" --variable "file_share=$FILE_SHARE" --variable file_secret=gate-file-secret \
+  --variable "folder_share=$FOLDER_SHARE" --variable folder_secret=gate-folder-secret \
+  --variable "door_folder_id=$DOOR_FOLDER" --variable "a_partner_b=$A_PARTNER_B" 84_partner_door.hurl
+# What the partner's server wrote is A's file, in A's organization, and
+# nothing was removed through the door.
+db_sql -c "SELECT count(*) FROM storage.files f JOIN storage.folders d ON d.id = f.folder_id
+            WHERE d.tenant_id = '$TENANT_A' AND d.name = 'Made by partner' AND f.name = 'door.txt'
+              AND f.tenant_id = '$TENANT_A' AND NOT f.is_trashed" | grep -qx 1
+db_sql -c "SELECT count(*) FROM storage.files WHERE name IN ('escaped.txt', 'after-removal.txt', 'no-room.txt')" | grep -qx 0
+# Removing the partner removed A's side of it: the share records and the
+# grants (two of them, for one person: the audit line counts grants, it
+# used to count accounts). The stand-in account itself is left as it was,
+# switched on; the partner's status is what keeps it from being used. B's
+# own list is B's business and still names A.
+db_sql -c "SELECT count(*) FROM ocm.sent_shares WHERE tenant_id = '$TENANT_A'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM storage.role_grants g JOIN auth.users u ON u.id = g.subject_id
+            WHERE g.subject_type = 'user' AND u.federation_kind = 'ocm' AND g.tenant_id = '$TENANT_A'" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.users WHERE federation_kind = 'ocm' AND tenant_id = '$TENANT_A' AND active" | grep -qx 1
+db_sql -c "SELECT count(*) FROM ocm.partners WHERE tenant_id = '$TENANT_A' AND status = 'removed'
+            AND last_error IS NULL" | grep -qx 1
+db_sql -c "SELECT count(*) FROM ocm.partners WHERE tenant_id = '$TENANT_B'" | grep -qx 1
+# (`[m=]`: the value follows `=`, or the colour reset the log wraps it in.)
+for needle in 'tenancy.partner_removed.*grants_removed[^ ]*[m=]2( |$)' 'ocm.dav_rejected.*bad_secret' \
+              'ocm.dav_rejected.*root_move' 'ocm.dav_rejected.*outside_share' 'ocm.dav_rejected.*file_move' \
+              'ocm.dav_rejected.*bad_path' "ocm.dav_rejected.*no_secret.*$FOLDER_SHARE" \
+              'storage.quota_exceeded.*owner_quota'; do
+  grep -Eaq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+# The four writes to the view-only file (§ 5), one line each.
+test $(($(grep -Eac 'ocm.dav_rejected.*read_only' "$WORK/server.log") - READ_ONLY_BEFORE)) = 4 \
+  || { echo "a refused write to a view-only share wrote no line"; exit 1; }
+# The six requests for something no share allows (§ 3: delete, copy, lock
+# and so on). The door answered them 405 and said nothing about it, so an
+# administrator could not see that a partner's server kept trying.
+test "$(grep -Eac 'ocm.dav_rejected.*method_not_allowed' "$WORK/server.log")" = 6 \
+  || { echo "a refused method at the door wrote no line"; exit 1; }
+echo "   ok: the door let a partner's server into its share and nowhere else"
+
+echo "── 84b each organization of this server has its own budget at a neighbour's door"
+# Organizations of one server reach each other through its own listener,
+# so they all arrive from one address. Counted by address they were ONE
+# caller: what B sent to A was taken from L's budget too, and one member
+# could shut A's door to every neighbour. B now asks A to describe itself
+# until A says no (300 a minute per caller), and L, who has asked nothing
+# yet, is still answered; so is a caller from outside, here this script.
+B_ADMIN=$(token_of b.test owner 'OwnerPasswordB1!')
+ORG_L=$(db_sql -c "SELECT id FROM auth.tenants WHERE slug = 'tenant-l'")
+B_PARTNER_A=$(db_sql -c "SELECT id FROM ocm.partners WHERE tenant_id = '$TENANT_B' AND status <> 'removed'")
+test -n "$B_ADMIN" && test -n "$ORG_L" && test -n "$B_PARTNER_A"
+b_checks_a() { curl -sf -X POST "$BASE/api/admin/tenant/partners/$B_PARTNER_A/check" -H "Host: b.test" \
+  -H "Authorization: Bearer $B_ADMIN" | jq -r '.last_error // "ok"'; }
+test "$(b_checks_a)" = ok
+SHUT=
+for _ in $(seq 1 700); do
+  # `not_ocm` is what the list keeps when the partner answered with a
+  # refusal; the audit line below says that it was the budget.
+  case "$(b_checks_a)" in
+    ok) ;;
+    not_ocm) SHUT=1; break ;;
+    *) echo "B's check of A failed for another reason"; exit 1 ;;
+  esac
+done
+test -n "$SHUT" || { echo "B never used up its budget at A's door"; exit 1; }
+# L approves A as a partner, which asks A the same question B was just
+# refused; and A's description is still there for an outside caller.
+test "$(l_adds_a)" = 201 || { echo "B's calls used up L's budget at A's door"; exit 1; }
+test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: a.test' "$BASE/.well-known/ocm")" = 200
+# B itself is still refused: it was B's budget that ran out, not a pause.
+test "$(b_checks_a)" = not_ocm
+grep -Eaq "ocm.rate_limited.*org:$TENANT_B" "$WORK/server.log" || { echo "missing audit line: ocm.rate_limited for B"; exit 1; }
+if grep -Ea 'ocm.rate_limited' "$WORK/server.log" | grep -Eaqv "org:$TENANT_B"; then
+  echo "someone other than B was refused at a partner door"; exit 1
+fi
+grep -Eaq "tenancy.partner_check_failed.*unexpected_status.*$B_PARTNER_A" "$WORK/server.log" || { echo "missing audit line: tenancy.partner_check_failed"; exit 1; }
+grep -Eaq 'ocm.invite_rejected.*rate_limited' "$WORK/server.log" || { echo "missing audit line: ocm.invite_rejected rate_limited"; exit 1; }
+echo "   ok: B ran out of its own budget at A's door; L and an outside caller were still answered"
+
+echo "── 84c the key that seals partners' secrets is never replaced once something is sealed"
+# B holds secrets A gave it, sealed with the key in the storage directory.
+# That directory is not always kept (a container without a volume, a
+# database restored elsewhere). The server used to make itself a new key
+# and start cleanly, and every share received so far was unusable from
+# then on with the old key gone. Without the key it now refuses to start,
+# names the key it wants, and makes nothing.
+OCM_ON=(OXICLOUD_ENABLE_OCM=true OXICLOUD_BASE_URL="http://platform.test:$PORT"
+        OXICLOUD_OCM_INTERNAL_HOSTS="00000000-0000-4000-8000-000000000001=http://platform.test:$PORT")
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+# (The other settings it refuses to start without: a public address that
+# somebody chose, and one that is https unless the operator named it.)
+MUST_REFUSE=1 SERVER_LOG="$WORK/refused.log" start_server OXICLOUD_ENABLE_OCM=true
+grep -aq 'OXICLOUD_ENABLE_OCM needs OXICLOUD_BASE_URL: ' "$WORK/refused.log"
+MUST_REFUSE=1 SERVER_LOG="$WORK/refused.log" start_server OXICLOUD_ENABLE_OCM=true OXICLOUD_BASE_URL="http://platform.test:$PORT"
+grep -aq 'OXICLOUD_ENABLE_OCM needs OXICLOUD_BASE_URL to be https://' "$WORK/refused.log"
+KEY_FP=$(grep -a "a key for partners' share secrets was created" "$WORK/server.log" \
+          | sed -E 's/\x1b\[[0-9;]*m//g; s/.*fingerprint=([0-9a-f:]+).*/\1/')
+test -n "$KEY_FP"
+mv "$WORK/storage/.ocm_key" "$WORK/ocm_key.kept"
+MUST_REFUSE=1 SERVER_LOG="$WORK/refused.log" start_server "${OCM_ON[@]}"
+grep -aF "key fingerprint $KEY_FP" "$WORK/refused.log" | grep -aq 'OXICLOUD_OCM_SECRET_KEY' \
+  || { echo "the refusal does not name the missing key"; tail -5 "$WORK/refused.log"; exit 1; }
+test ! -e "$WORK/storage/.ocm_key" || { echo "a new key was made over sealed secrets"; exit 1; }
+# With another key set by hand the server starts, and says at once, at
+# error level, that what is stored was sealed with a key it does not have.
+start_server "${OCM_ON[@]}" OXICLOUD_OCM_SECRET_KEY="$(head -c 32 /dev/zero | base64)"
+grep -Ea 'ERROR.*ocm.secret_unreadable.*other_key' "$WORK/server.log" | grep -aqF "$KEY_FP" \
+  || { echo "a start with another key was not loud"; exit 1; }
+test ! -e "$WORK/storage/.ocm_key"
+# So does a member who opens such a share: a plain failure for Bo, never
+# a request to the partner without a secret, and a line that names the
+# share.
+B_SHARE=$(db_sql -c "SELECT id FROM ocm.received_shares WHERE tenant_id = '$TENANT_B' AND name = 'partner-report.txt'")
+test -n "$B_SHARE"
+bo_opens() { curl -s -o /dev/null -w '%{http_code}' "$BASE/api/partner-shares/$B_SHARE/items" -H 'Host: b.test' \
+  -H "Authorization: Bearer $(token_of b.test ps-bo 'PartnerBoPassB1!')"; }
+test "$(bo_opens)" = 500
+grep -Ea 'ERROR.*ocm.secret_unreadable' "$WORK/server.log" | grep -aqF "$B_SHARE" \
+  || { echo "opening a share sealed with another key was not logged with the share"; exit 1; }
+# The key put back: a quiet start, and the rig is as it was for whatever
+# comes next (its own key, fresh budgets).
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+UNREADABLE=$(grep -ac 'ocm.secret_unreadable' "$WORK/server.log")
+mv "$WORK/ocm_key.kept" "$WORK/storage/.ocm_key"
+# (And the forged offer that never proved itself, step 83's `forged-3`,
+# has now had its time: the housekeeping's first round, at the start,
+# gives it up. Its time counts from its arrival or from B's last change
+# of the partner, whichever is later, so both are an hour ago.)
+db_sql -c "UPDATE ocm.received_shares SET created_at = now() - interval '1 hour'
+            WHERE tenant_id = '$TENANT_B' AND provider_id = 'forged-3'" >/dev/null
+db_sql -c "UPDATE ocm.partners SET updated_at = now() - interval '1 hour' WHERE id = '$B_PARTNER_A'" >/dev/null
+FORGED=$(db_sql -c "SELECT id FROM ocm.received_shares WHERE tenant_id = '$TENANT_B' AND provider_id = 'forged-3'")
+test -n "$FORGED"
+start_server "${OCM_ON[@]}"
+# The old key opens what it sealed: Bo's request reaches A again, who has
+# ended the partnership since (step 84) and says no.
+test "$(bo_opens)" = 403
+test "$(grep -ac 'ocm.secret_unreadable' "$WORK/server.log")" = "$UNREADABLE" \
+  || { echo "with the right key back stored secrets still could not be opened"; exit 1; }
+test "$(grep -ac "a key for partners' share secrets was created" "$WORK/server.log")" = 1
+# Somebody offered a share in the name of a real contact and could not
+# serve it: worth a line of its own that names the offer and the partner.
+# It used to go with nothing but a number in `ocm.housekeeping`.
+for _ in $(seq 1 60); do
+  db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE id = '$FORGED'" | grep -qx 0 && break
+  sleep 0.5
+done
+db_sql -c "SELECT count(*) FROM ocm.received_shares WHERE id = '$FORGED'" | grep -qx 0 \
+  || { echo "an offer that never proved itself was kept"; exit 1; }
+sleep 1
+grep -Ea 'ocm.share_rejected.*not_served_by_partner' "$WORK/server.log" | grep -aF "$FORGED" | grep -acF "$B_PARTNER_A" | grep -qx 1 \
+  || { echo "an offer that never proved itself went without a line of its own"; exit 1; }
+echo "   ok: no key, no start; another key, a loud start; the old key was never replaced"
+
+echo "── 84d under a base path the partner addresses move along"
+# The whole application answers below the prefix and nowhere else, so
+# that is where an organization's description is (a proxy sends the
+# request for it at the root of the host there), what it names, and
+# where its neighbours on this server look for it.
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+SERVER_PREFIX=/cloud start_server "${OCM_ON[@]}" OXICLOUD_BASE_PATH=/cloud OXICLOUD_BASE_URL="http://platform.test:$PORT/cloud"
+test "$(curl -sf -H 'Host: a.test' "$BASE/cloud/.well-known/ocm" | jq -r '.endPoint + " " + .resourceTypes[0].protocols.webdav')" \
+  = "http://a.test:$PORT/cloud/ocm /cloud/ocm/dav/"
+test "$(curl -s -o /dev/null -w '%{http_code}' -H 'Host: a.test' "$BASE/.well-known/ocm")" = 404
+test "$(BASE="$BASE/cloud" b_checks_a)" = ok
+db_sql -c "SELECT end_point_path FROM ocm.partners WHERE tenant_id = '$TENANT_B' AND host = 'a.test:$PORT'" | grep -qx /cloud/ocm
+echo "   ok: described, found and called below the prefix"
 
 echo "── 73 served under a base path"
 kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true

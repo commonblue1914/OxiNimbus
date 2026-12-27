@@ -51,6 +51,8 @@ import {
 } from '$lib/api/endpoints/notifications';
 import type { Notification, SharegrantedPayload } from '$lib/api/types';
 import { NOTIFICATION_KIND } from '$lib/api/types';
+import { sharedByLabel } from '$lib/components/partners/browser/partnerShares';
+import { partnerSharePayload } from '$lib/utils/notificationLinks';
 import log from 'loglevel';
 
 const bellLog = log.getLogger('oxi:notifications');
@@ -90,13 +92,23 @@ export function summaryFor(row: Notification): string {
 				'notifications.persistent.quota_threshold',
 				'You are approaching your storage quota.'
 			);
-		default:
-			return t(
-				'notifications.persistent.generic',
-				{ kind: row.kind },
-				`Notification (${row.kind}).`
-			);
+		case NOTIFICATION_KIND.PARTNER_SHARE_RECEIVED: {
+			// The same sentence as the bell's row. Read field by field
+			// (`partnerSharePayload`): the names come from another
+			// organization, and a payload that cannot be read gets the
+			// general line below, not "undefined shared …".
+			const p = partnerSharePayload(row.payload);
+			if (p) {
+				return t(
+					'notifications.persistent.partner_share_received',
+					{ sender: sharedByLabel(p), name: p.name },
+					'{{sender}} shared "{{name}}" with you.'
+				);
+			}
+			break;
+		}
 	}
+	return t('notifications.persistent.generic', { kind: row.kind }, `Notification (${row.kind}).`);
 }
 
 /**

@@ -27,6 +27,7 @@ pub mod name_conflict_pg;
 pub mod network_rules_pg_repository;
 mod nextcloud_object_id_repository;
 mod notification_pg_repository;
+pub mod ocm_pg_repository;
 pub mod ocr_setting_pg_repository;
 mod opaque_pg_repository;
 pub mod org_unit_pg_repository;

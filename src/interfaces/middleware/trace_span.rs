@@ -44,6 +44,8 @@
 //!   `/ocs`, `/status.php`, `/login/v2`, `/index.php/204`).
 //! - `http::dav` — CalDAV / CardDAV / WebDAV + RFC 6764 discovery.
 //! - `http::wopi` — WOPI host protocol (M365 / Collabora).
+//! - `http::ocm` — Open Cloud Mesh: what a partner organization's server
+//!   calls (`/ocm/*`, `/.well-known/ocm`).
 //! - `http::probe` — `/health`, `/ready`, `/version`, `/openapi.json`.
 //! - `http::web` — HTML pages + magic-link redemption.
 //! - `http::static` — `ServeDir` fallback (CSS/JS/images at bare URLs).

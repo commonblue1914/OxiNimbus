@@ -136,6 +136,7 @@ Not gated, on purpose:
 | `/wopi/*` | called by the office server, not the person; its token comes from the gated `/api/wopi/editor-url` |
 | `/api/auth/refresh` | only renews a session; every call made with it is gated |
 | The OIDC back-channel logout | called by the identity provider |
+| `/.well-known/ocm`, `/ocm-provider`, `/ocm/*` | called by a partner organization's server, at an address this organization's administrator approved by name; the share's secret, the partner list and the proof call decide. See [partner sharing](partner-sharing.md) |
 | Health, readiness, metrics | operators' probes |
 
 Refusals: `403` with `error_type: NetworkNotAllowed` on `/api`, plain text

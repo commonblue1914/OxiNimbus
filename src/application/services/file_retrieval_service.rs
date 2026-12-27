@@ -246,6 +246,35 @@ impl FileRetrievalService {
             .await
     }
 
+    /// Of a folder's `files`, those `caller` may be shown under the
+    /// organization's data protection: someone outside it (a guest, a
+    /// person at a partner) is not shown a file that must stay inside,
+    /// because a name can say as much as the content. The same rule as
+    /// `FolderService::list_resources_paged_with_perms`. All of them for a
+    /// member, or with the policy off; an external mount's files have no
+    /// verdict (and no UUID) and are left alone.
+    async fn shown_to(
+        &self,
+        caller: Uuid,
+        mut files: Vec<FileDto>,
+    ) -> Result<Vec<FileDto>, DomainError> {
+        let Some(authz) = &self.authz else {
+            return Ok(files);
+        };
+        let ids: Vec<Uuid> = files
+            .iter()
+            .filter_map(|f| Uuid::parse_str(&f.id).ok())
+            .collect();
+        if ids.is_empty() {
+            return Ok(files);
+        }
+        let allowed = authz.egress_filter(Subject::User(caller), &ids).await?;
+        if allowed.len() < ids.len() {
+            files.retain(|f| Uuid::parse_str(&f.id).map_or(true, |id| allowed.contains(&id)));
+        }
+        Ok(files)
+    }
+
     /// Authorize then `stat` a file inside an external mount. Authorization
     /// collapses onto the mount-root folder (a `Read` grant there covers
     /// everything in the mount).
@@ -772,7 +801,8 @@ impl FileRetrievalUseCase for FileRetrievalService {
         }
         self.require_target_folder_perm(folder_id, Permission::Read, owner_id)
             .await?;
-        self.list_files(folder_id).await
+        let files = self.list_files(folder_id).await?;
+        self.shown_to(owner_id, files).await
     }
 
     async fn get_file_stream(
@@ -963,10 +993,250 @@ impl FileRetrievalUseCase for FileRetrievalService {
         };
         self.require_target_folder_perm(folder_id, Permission::Read, owner_id)
             .await?;
-        let files = self
-            .file_read
-            .list_files_batch(folder_id, after_name, limit)
-            .await?;
-        Ok(files.into_iter().map(FileDto::from).collect())
+        // Callers page by the last name they got and stop at a page shorter
+        // than `limit`. So a page that lost files to data protection is
+        // filled up from what follows: short means the end, here too.
+        let mut shown: Vec<FileDto> = Vec::new();
+        let mut after = after_name.map(str::to_owned);
+        loop {
+            let page = self
+                .file_read
+                .list_files_batch(folder_id, after.as_deref(), limit)
+                .await?;
+            let last_page = (page.len() as i64) < limit;
+            after = page.last().map(|f| f.name().to_string());
+            let page = page.into_iter().map(FileDto::from).collect();
+            shown.append(&mut self.shown_to(owner_id, page).await?);
+            if last_page || shown.len() as i64 >= limit {
+                break;
+            }
+        }
+        shown.truncate(limit.max(0) as usize);
+        Ok(shown)
+    }
+}
+
+#[cfg(all(test, feature = "integration_tests"))]
+mod integration_tests {
+    //! Listing a folder for someone outside the organization while data
+    //! protection keeps some of its files inside. The rule was applied to
+    //! the web app's listing only; `/ocm/dav` is the first WebDAV door an
+    //! outside account comes through, and it told a partner the names,
+    //! sizes and dates of files whose content it refused
+    //! (tests/multitenant/84_partner_door.hurl asks at the door itself).
+    //! What a scripted suite cannot do cheaply is a folder longer than a
+    //! page: here the pages are two files long.
+    use super::*;
+    use crate::application::ports::dlp_ports::{EgressAudience, EgressGuardPort};
+    use crate::domain::repositories::folder_repository::FolderRepository;
+    use crate::infrastructure::repositories::pg::SubjectGroupPgRepository;
+    use crate::infrastructure::repositories::pg::folder_db_repository::FolderDbRepository;
+    use crate::infrastructure::services::blob_handler::BlobHandler;
+    use crate::infrastructure::services::local_blob_backend::LocalBlobBackend;
+    use crate::integration_test_support::{seeded_drive, test_db_url};
+    use sqlx::postgres::PgPoolOptions;
+    use std::collections::HashSet;
+
+    /// Keeps these files inside, and is asked about files only.
+    struct KeepsInside(HashSet<Uuid>);
+
+    #[async_trait::async_trait]
+    impl EgressGuardPort for KeepsInside {
+        async fn active(&self) -> bool {
+            true
+        }
+        async fn files_allowed_out(
+            &self,
+            _audience: EgressAudience,
+            _subject: Subject,
+            file_ids: &[Uuid],
+        ) -> HashSet<Uuid> {
+            file_ids
+                .iter()
+                .copied()
+                .filter(|id| !self.0.contains(id))
+                .collect()
+        }
+        async fn require_file_out(
+            &self,
+            _audience: EgressAudience,
+            _actor: Subject,
+            _file_id: Uuid,
+        ) -> Result<(), DomainError> {
+            unreachable!("a listing asks for the page")
+        }
+        async fn require_subtree_out(
+            &self,
+            _audience: EgressAudience,
+            _actor: Subject,
+            _folder_id: Uuid,
+        ) -> Result<(), DomainError> {
+            unreachable!("a listing asks for the page")
+        }
+        async fn require_version_out(
+            &self,
+            _audience: EgressAudience,
+            _actor: Subject,
+            _file_id: Uuid,
+        ) -> Result<(), DomainError> {
+            unreachable!("a listing asks for the page")
+        }
+    }
+
+    #[tokio::test]
+    async fn an_outside_caller_is_not_shown_what_must_stay_inside() {
+        let pool = Arc::new(
+            PgPoolOptions::new()
+                .max_connections(4)
+                .connect(&test_db_url())
+                .await
+                .expect("connect to test DB — run tests/common/spawn-db.sh first"),
+        );
+        let (member, drive, drive_root) = seeded_drive(&pool).await;
+        let folders = Arc::new(FolderDbRepository::new(pool.clone()));
+        // Whatever an earlier run left: the folder takes its files along.
+        for statement in [
+            "DELETE FROM storage.role_grants WHERE subject_id IN
+                 (SELECT id FROM auth.users WHERE email = 'rust-test-outside@example.test')",
+            "DELETE FROM auth.users WHERE email = 'rust-test-outside@example.test'",
+            "DELETE FROM storage.files WHERE folder_id IN
+                 (SELECT id FROM storage.folders WHERE name = 'rust-test-kept-inside')",
+            "DELETE FROM storage.folders WHERE name = 'rust-test-kept-inside'",
+        ] {
+            sqlx::query(statement).execute(pool.as_ref()).await.unwrap();
+        }
+        let folder = folders
+            .create_folder(
+                "rust-test-kept-inside".into(),
+                Some(drive_root.to_string()),
+                member,
+            )
+            .await
+            .expect("create folder");
+        let folder_id = Uuid::parse_str(folder.id()).unwrap();
+        let mut kept = HashSet::new();
+        for (name, inside) in [
+            ("a.txt", false),
+            ("b.txt", true),
+            ("c.txt", true),
+            ("d.txt", true),
+            ("e.txt", false),
+            ("f.txt", false),
+        ] {
+            let id: Uuid = sqlx::query_scalar(
+                "INSERT INTO storage.files
+                     (name, drive_id, folder_id, blob_hash, size, created_by, updated_by)
+                 VALUES ($1, $2, $3, $4, 1, $5, $5) RETURNING id",
+            )
+            .bind(name)
+            .bind(drive)
+            .bind(folder_id)
+            .bind(blake3::hash(name.as_bytes()).to_hex().to_string())
+            .bind(member)
+            .fetch_one(pool.as_ref())
+            .await
+            .expect("seed file");
+            if inside {
+                kept.insert(id);
+            }
+        }
+        let outside: Uuid = sqlx::query_scalar(
+            "INSERT INTO auth.users (email, password_hash, role, is_external)
+             VALUES ('rust-test-outside@example.test', NULL, 'user', TRUE) RETURNING id",
+        )
+        .fetch_one(pool.as_ref())
+        .await
+        .expect("seed outside account");
+        sqlx::query(
+            "INSERT INTO storage.role_grants
+                    (subject_type, subject_id, resource_type, resource_id, role, granted_by)
+             VALUES ('user', $1, 'folder', $2, 'viewer', $3)",
+        )
+        .bind(outside)
+        .bind(folder_id)
+        .bind(member)
+        .execute(pool.as_ref())
+        .await
+        .expect("grant");
+
+        let blobs = tempfile::tempdir().unwrap();
+        let files = Arc::new(FileBlobReadRepository::new(
+            pool.clone(),
+            Arc::new(BlobHandler::new(
+                Arc::new(LocalBlobBackend::new(blobs.path())),
+                pool.clone(),
+                pool.clone(),
+            )),
+            folders.clone(),
+        ));
+        let engine = Arc::new(PgAclEngine::new(
+            pool.clone(),
+            folders.clone(),
+            files.clone(),
+            Arc::new(SubjectGroupPgRepository::new(pool.clone())),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        ));
+        engine.set_egress_guard(Arc::new(KeepsInside(kept)));
+        let mut service = FileRetrievalService::new(files);
+        service.authz = Some(engine);
+
+        // Page by page the way the WebDAV listing does it: go on from the
+        // last name, stop at a page that is not full. The first page would
+        // have come back with one file, and ended the listing there, had
+        // it only been filtered.
+        let folder = folder_id.to_string();
+        let walk = async |caller: Uuid| {
+            let mut pages: Vec<Vec<String>> = Vec::new();
+            loop {
+                let after = pages.last().and_then(|p| p.last()).cloned();
+                let page = service
+                    .list_files_batch_with_perms(Some(&folder), caller, after.as_deref(), 2)
+                    .await
+                    .unwrap();
+                let full = page.len() == 2;
+                pages.push(page.into_iter().map(|f| f.name).collect());
+                if !full {
+                    return pages;
+                }
+            }
+        };
+        assert_eq!(walk(outside).await, [vec!["a.txt", "e.txt"], vec!["f.txt"]]);
+        assert_eq!(
+            walk(member).await.concat(),
+            ["a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt"],
+            "a member sees what is there"
+        );
+
+        // The whole folder in one answer (`GET /api/files?folder_id=`).
+        let mut names: Vec<String> = service
+            .list_files_with_perms(Some(&folder), outside)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|f| f.name)
+            .collect();
+        names.sort();
+        assert_eq!(names, ["a.txt", "e.txt", "f.txt"]);
+
+        sqlx::query("DELETE FROM storage.role_grants WHERE subject_id = $1")
+            .bind(outside)
+            .execute(pool.as_ref())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM auth.users WHERE id = $1")
+            .bind(outside)
+            .execute(pool.as_ref())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM storage.files WHERE folder_id = $1")
+            .bind(folder_id)
+            .execute(pool.as_ref())
+            .await
+            .unwrap();
+        sqlx::query("DELETE FROM storage.folders WHERE id = $1")
+            .bind(folder_id)
+            .execute(pool.as_ref())
+            .await
+            .unwrap();
     }
 }

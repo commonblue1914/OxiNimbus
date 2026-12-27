@@ -26,6 +26,7 @@ pub mod ocr_setting_dto;
 pub mod org_unit_dto;
 pub mod owner_departure_dto;
 pub mod pagination;
+pub mod partner_dto;
 pub mod people_dto;
 pub mod photos_dto;
 pub mod playlist_dto;

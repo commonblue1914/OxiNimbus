@@ -33,8 +33,8 @@ use crate::common::di::AppState;
 use crate::common::errors::DomainError;
 use crate::domain::repositories::drive_repository::DriveRepository;
 use crate::domain::services::authorization::{
-    GrantCursor, IncomingGrantSummary, OutgoingResourceSummary, Permission, Resource, ResourceKind,
-    Role, Subject,
+    Grant, GrantCursor, IncomingGrantSummary, OutgoingResourceSummary, Permission, Resource,
+    ResourceKind, Role, Subject,
 };
 use crate::interfaces::errors::AppError;
 use crate::interfaces::middleware::auth::AuthUser;
@@ -74,8 +74,12 @@ type AppStateRef = Arc<AppState>;
     responses(
         (status = 201, description = "Grant(s) created", body = CreateGrantResponseDto),
         (status = 400, description = "Invalid input (both/neither of permissions+role provided)", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The organization's data protection keeps the item inside. A person at a partner organization: not one of the caller's contacts, a role other than viewer or editor, not a file or folder, the partner or the person is switched off, or the partner's server refused", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Resource not found OR caller lacks Share permission", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Drive resource: personal drives have immutable membership", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 409, description = "A person at a partner organization: the item is being shared with them at this moment, or the partner's server did not accept the share", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 429, description = "Too many email invitations by this caller within an hour"),
+        (status = 503, description = "A person at a partner organization: the partner's server could not be reached, and nothing was shared. An email address: this server sends no mail", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "grants"
 )]
@@ -104,24 +108,11 @@ pub async fn create_grant(
     // subjects below + late refusal for resolved external users further
     // down). `forbid_sharing` (the next D5 policy) will read the same
     // fetched bag — see `docs/plan/drive.md` §8.
-    let drive_policies = match resource {
-        Resource::File(id) => state.drive_repo.get_policies_for_file(id).await,
-        Resource::Folder(id) => state.drive_repo.get_policies_for_folder(id).await,
-        Resource::Drive(id) => state
-            .drive_repo
-            .get_by_id(id)
-            .await
-            .map(|d| d.drive.typed_policies()),
-        // Calendars, address books and playlists live outside the
-        // drive hierarchy (top-level per user), so no drive-level
-        // policy gates apply. If per-resource policies ever ship for
-        // these kinds, they'll live on the resource itself, not on a
-        // drive; the default-empty bag is the right no-op here.
-        Resource::Calendar(_) | Resource::AddressBook(_) | Resource::Playlist(_) => {
-            Ok(crate::domain::entities::drive::DrivePolicies::default())
-        }
-    };
-    let drive_policies = match drive_policies {
+    //
+    // Calendars, address books and playlists live outside the drive
+    // hierarchy, so the shared loader hands back the default-empty bag
+    // for them (`DriveRepository::policies_for_resource`).
+    let drive_policies = match state.drive_repo.policies_for_resource(resource).await {
         Ok(p) => p,
         Err(e) => {
             return AppError::internal_error(format!("drive policy lookup: {e:?}")).into_response();
@@ -253,6 +244,11 @@ pub async fn create_grant(
     // `invite_recipient` carries the User entity when we just came from
     // the email path — read its `is_external` flag instead of a
     // redundant lookup; otherwise probe via `get_user_flags`.
+    //
+    // The decision itself is `DrivePolicies::refuse_item_grant`, the
+    // function `PartnerShareService::send` applies to a share with a
+    // partner organization's person: one rule for "this subject, one
+    // item of this drive", whichever door the grant comes through.
     if drive_policies.forbid_external_sharing
         && !matches!(resource, Resource::Drive(_))
         && let Subject::User(uid) = subject
@@ -270,17 +266,16 @@ pub async fn create_grant(
         } else {
             false
         };
-        if let Err(e) = drive_policies.refuse_external_sharing(
-            subject,
-            is_external,
-            crate::domain::entities::drive::ExternalSharingGateContext {
+        if let Err(e) =
+            drive_policies.refuse_item_grant(crate::domain::entities::drive::ItemGrantGateContext {
                 caller_id,
+                subject,
+                subject_is_external: is_external,
                 stage: "late_user",
-                drive_id: None,
-                resource_type: Some(resource.type_str()),
-                resource_id: Some(resource.id()),
-            },
-        ) {
+                resource_type: resource.type_str(),
+                resource_id: resource.id(),
+            })
+        {
             return AppError::from(e).into_response();
         }
     }
@@ -303,6 +298,10 @@ pub async fn create_grant(
     // personal-drive guard and shared-drive last-owner protection apply
     // — the same guards that gate `/api/drives/{id}/members`. Defense in
     // depth: a caller can't bypass them by hitting `/api/grants` directly.
+    // A share with a partner organization's person tells their own
+    // server, which tells them: no bell and no mail from here (the
+    // account behind the grant is a stand-in nobody signs in to).
+    let mut partner_share = false;
     let grant = if let Resource::Drive(drive_id) = resource {
         match state
             .drive_management_service
@@ -313,13 +312,19 @@ pub async fn create_grant(
             Err(err) => return AppError::from(err).into_response(),
         }
     } else {
-        match authz
-            .set_role(caller_id, subject, role, resource, expires_at)
-            .await
-        {
-            Ok(g) => g,
+        match write_role(&state, caller_id, subject, role, resource, expires_at).await {
+            Ok((g, to_partner)) => {
+                partner_share = to_partner;
+                g
+            }
             Err(err) => {
-                error!("set_role write failed: {err}");
+                if !matches!(
+                    err.kind,
+                    crate::common::errors::ErrorKind::AccessDenied
+                        | crate::common::errors::ErrorKind::Conflict
+                ) {
+                    error!("set_role write failed: {err}");
+                }
                 return AppError::from(err).into_response();
             }
         }
@@ -359,7 +364,11 @@ pub async fn create_grant(
     // warn and continues to the email path. The grant row is already
     // durable in `role_grants`; the recipient can still discover the
     // share via the resources-shared-with-me listing.
-    if let Some(notif_svc) = state.notification_service.as_ref() {
+    if let Some(notif_svc) = state
+        .notification_service
+        .as_ref()
+        .filter(|_| !partner_share)
+    {
         let recipient_ids: Vec<uuid::Uuid> = match subject {
             Subject::User(id) => vec![id],
             Subject::Group(group_id) => match state.subject_group_service.as_ref() {
@@ -454,6 +463,7 @@ pub async fn create_grant(
         state.recipient_notification_service.as_ref(),
         state.auth_service.as_ref(),
     ) {
+        _ if partner_share => NotifyOutcomeSetDto::empty(),
         (Some(svc), Some(auth_svc)) => {
             match auth_svc
                 .auth_application_service
@@ -837,8 +847,11 @@ pub async fn notify_grant_recipient(
     responses(
         (status = 200, description = "Role applied; returns the new full grant set", body = Vec<GrantDto>),
         (status = 400, description = "Drive resource: shared-drive last-owner demotion refused", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The organization's data protection keeps the item inside. A person at a partner organization: not one of the caller's contacts, a role other than viewer or editor, not a file or folder, the partner or the person is switched off, or the partner's server refused", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Resource not found or caller lacks Share", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Drive resource: personal drives have immutable membership", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Drive resource: personal drives have immutable membership. A person at a partner organization: the item's drive forbids sharing single items, or sharing outside the organization", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 409, description = "A person at a partner organization: the item is being shared with them at this moment, or the partner's server did not accept the share", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "A person at a partner organization: the partner's server could not be reached, and nothing was shared", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "grants"
 )]
@@ -885,11 +898,10 @@ pub async fn set_role(
             Err(e) => return AppError::from(e).into_response(),
         }
     } else {
-        match authz
-            .set_role(caller_id, subject, role, resource, expires_at)
-            .await
-        {
-            Ok(g) => g,
+        // The same write as `create_grant`: this upsert can create a
+        // grant too, so a partner's person goes through the same door.
+        match write_role(&state, caller_id, subject, role, resource, expires_at).await {
+            Ok((g, _)) => g,
             Err(e) => return AppError::from(e).into_response(),
         }
     };
@@ -1339,6 +1351,7 @@ pub async fn list_my_shares(
                 expires_at: g.expires_at,
                 has_password: g.has_password,
                 is_external: g.is_external,
+                is_partner: g.is_partner,
             })
             .collect();
 
@@ -1425,6 +1438,69 @@ pub async fn list_my_shares(
 #[allow(dead_code)]
 fn _ensure_subject_dto_compiles(_: SubjectDto) {}
 
+/// Write the role row of a grant on anything but a drive, and say
+/// whether it was a share with a partner organization's person.
+///
+/// Both grant doors (`POST /api/grants`, `PUT /api/grants/role`) write
+/// through here, because for one kind of subject the row is not the whole
+/// act: a person at a partner organization is a stand-in account, and
+/// access for them means a share record, the grant, and telling their
+/// server, which `PartnerShareService::send` does as one step and takes
+/// back as one step when the partner cannot be told.
+///
+/// Nothing a caller did before this point is relied on for such a share:
+/// `send` checks the caller's Share permission and the drive's sharing
+/// policies itself, so the answer is the same whichever door was used.
+/// (Data protection, `require_egress`, is run by both doors.)
+///
+/// With partner sharing off the plain write runs, and the database
+/// refuses it for a stand-in (`role_grants_partner_share`), so a stale
+/// contact can never be granted anything behind this service's back.
+async fn write_role(
+    state: &AppStateRef,
+    caller_id: Uuid,
+    subject: Subject,
+    role: Role,
+    resource: Resource,
+    expires_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<(Grant, bool), DomainError> {
+    if let (Subject::User(user_id), Some(partner_shares)) =
+        (subject, state.partner_share_service.as_ref())
+        && let Some(contact) = partner_shares.contact_account(user_id).await?
+    {
+        // The name the partner's person will see. Read here, with the
+        // lookup the bell uses, so both doors tell the same name.
+        let (name, _, _) = resolve_resource_display(state, resource).await;
+        let name = name.ok_or_else(|| {
+            DomainError::not_found(resource.type_str(), resource.id().to_string())
+        })?;
+        let grant = partner_shares
+            .send(
+                crate::application::services::partner_share_service::ShareToSend {
+                    caller: caller_id,
+                    contact: &contact,
+                    role,
+                    resource,
+                    expires_at,
+                    name: &name,
+                },
+            )
+            .await?;
+        return Ok((grant, true));
+    }
+    let grant = state
+        .authorization
+        .set_role(caller_id, subject, role, resource, expires_at)
+        .await?;
+    Ok((grant, false))
+}
+
+/// Enrichment tuple: `(display_name, storage_path,
+/// navigate_folder_id)`. All three fields are optional; each is
+/// populated per resource kind (see match arms below). Fed into the
+/// `SharegrantedPayload` at grant time.
+type ResourceDisplay = (Option<String>, Option<String>, Option<Uuid>);
+
 /// Look up a resource's display name (`name`) and, for kinds
 /// addressable via `/files/[...path]`, its storage path. Fed into
 /// [`SharegrantedPayload`] at grant time so the FE bell renders
@@ -1439,12 +1515,6 @@ fn _ensure_subject_dto_compiles(_: SubjectDto) {}
 /// `resource_path`. Drives, calendars, address books and playlists
 /// have a display name but no `/files/*` route — link renders as
 /// bold text via the FE's null-path fallback.
-/// Enrichment tuple: `(display_name, storage_path,
-/// navigate_folder_id)`. All three fields are optional; each is
-/// populated per resource kind (see match arms below). Fed into the
-/// `SharegrantedPayload` at grant time.
-type ResourceDisplay = (Option<String>, Option<String>, Option<Uuid>);
-
 async fn resolve_resource_display(state: &AppStateRef, resource: Resource) -> ResourceDisplay {
     match resource {
         Resource::Folder(id) => {

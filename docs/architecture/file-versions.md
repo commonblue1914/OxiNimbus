@@ -79,7 +79,9 @@ content.
   while a cap is exceeded. The swap calls it after a version is kept; a
   version delete calls it with a negative delta.
 - **The write gates count current content** (M2 phase B follow-up). The
-  user-envelope and drive-cap gates that every write door calls
+  user-envelope (the uploader's, and
+  [the drive owner's](storage-quotas.md#whose-limit-an-upload-must-fit))
+  and drive-cap gates that every write door calls
   (`StorageUsageService::eval_caps`) compare counters that include
   history. When one would refuse, it asks
   `storage.file_versions_room(drive, user, bytes)` whether the write fits

@@ -56,6 +56,11 @@ pub mod kind {
     /// A reviewer accepted or rejected the recipient's suggested edit.
     /// Payload: [`super::FileDiscussionPayload`] with `outcome`.
     pub const SUGGESTION_DECIDED: &str = "suggestion_decided";
+
+    /// A contact at a partner organization shared a file or folder with
+    /// the recipient, and it waits for their answer. Payload:
+    /// [`super::PartnerSharePayload`].
+    pub const PARTNER_SHARE_RECEIVED: &str = "partner_share_received";
 }
 
 /// One notification row.
@@ -181,4 +186,23 @@ pub struct FileDiscussionPayload {
     /// For `suggestion_decided`: `accepted` or `rejected`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub outcome: Option<String>,
+}
+
+/// Payload for `kind = partner_share_received`.
+///
+/// Names are snapshots from when the share arrived. The link opens the
+/// member's list of shares from partners, which reads the share again
+/// (it may have been withdrawn since).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize, utoipa::ToSchema)]
+pub struct PartnerSharePayload {
+    /// The received share, as `/api/partner-shares/{id}` names it.
+    pub share_id: Uuid,
+    /// The shared item's name, as the partner gave it.
+    pub name: String,
+    /// `file` or `folder`.
+    pub resource_type: String,
+    /// The contact who shared it.
+    pub sender_name: String,
+    /// Their organization, as this organization's administrator named it.
+    pub partner_name: String,
 }

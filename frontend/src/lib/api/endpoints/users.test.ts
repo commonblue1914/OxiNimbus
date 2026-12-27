@@ -124,3 +124,53 @@ describe('seedUser priming', () => {
 		expect(result?.name).toBe('user-u-inflight'); // from the HTTP response, not the stale seed
 	});
 });
+
+// Pin: a person at a partner organization. Their account here has no username
+// and a made-up address, so the rule for everyone else ("username, else
+// address") showed "ocm-0123…@partner.invalid" wherever such a person was
+// named: the list of changes, an owner's column, a share whose contact was
+// removed. They are named as the server names them, and the made-up address
+// is shown nowhere.
+describe('a person at a partner organization', () => {
+	const standIn = (id: string) => ({
+		id,
+		username: null,
+		given_name: 'Ada Lindqvist',
+		family_name: '(cloud.aurora.example)',
+		email: 'ocm-0123456789abcdef0123456789abcdef@partner.invalid',
+		image: null,
+		is_external: true,
+		is_online: false
+	});
+	const shown = {
+		name: 'Ada Lindqvist (cloud.aurora.example)',
+		email: '',
+		isExternal: true,
+		partner: { name: 'Ada Lindqvist', host: 'cloud.aurora.example' }
+	};
+
+	it('is resolved by name and organization, never by the made-up address', async () => {
+		f.mockResolvedValue({ ok: true, status: 200, json: async () => standIn('u-ada') });
+		expect(await users.resolveUser('u-ada')).toMatchObject(shown);
+	});
+
+	it('is seeded the same way', async () => {
+		users.seedUser(standIn('u-ada-seeded'));
+		expect(await users.resolveUser('u-ada-seeded')).toMatchObject(shown);
+		expect(f).not.toHaveBeenCalled();
+	});
+
+	it('leaves a guest with a real address as they were', async () => {
+		f.mockResolvedValue({
+			ok: true,
+			status: 200,
+			json: async () => ({
+				...standIn('u-guest'),
+				email: 'guest@example.com'
+			})
+		});
+		const guest = await users.resolveUser('u-guest');
+		expect(guest).toMatchObject({ name: 'guest@example.com', email: 'guest@example.com' });
+		expect(guest?.partner).toBeUndefined();
+	});
+});

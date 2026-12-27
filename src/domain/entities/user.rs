@@ -1088,9 +1088,23 @@ impl User {
         self.updated_at = Utc::now();
     }
 
-    /// Returns true if this is an OIDC-only user (no password)
+    /// Returns true if this user's identity comes from an OIDC provider.
+    ///
+    /// A person at a partner organization also carries an issuer (their
+    /// organization's host) and is NOT one of these: nothing an identity
+    /// provider vouches for applies to them, and every "the IdP owns this
+    /// account" rule keyed on this method would otherwise treat a
+    /// partner's server as that IdP. See [`Self::is_ocm_user`].
     pub fn is_oidc_user(&self) -> bool {
-        self.federation_issuer.is_some()
+        self.federation_issuer.is_some() && !self.is_ocm_user()
+    }
+
+    /// Returns true for the stand-in account of a person at a partner
+    /// organization (Open Cloud Mesh). Nobody signs in to it: it exists
+    /// so that a share with that person is an ordinary grant. It gets no
+    /// mail, no sign-in link and no session.
+    pub fn is_ocm_user(&self) -> bool {
+        self.federation_kind == Some(FederationKind::Ocm)
     }
 
     /// Returns true iff this user has any non-magic-link authentication

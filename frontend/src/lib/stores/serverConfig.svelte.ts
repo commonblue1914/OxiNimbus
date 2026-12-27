@@ -64,7 +64,11 @@ const DEFAULT_FEATURES: ServerFeatures = {
 	// boot snapshot. Note the flag gates the READ surface only — content
 	// touches are recorded whether or not it is on
 	// (`docs/plan/recently-modified.md` §5).
-	recent_changes: true
+	recent_changes: true,
+	// Sharing with partner organizations is off unless the operator turned
+	// it on (and a server older than the flag has none of it), so the
+	// fallback must not show its screens: every one of them would 404.
+	partner_sharing: false
 };
 
 /** Pre-load default for the auth tunables. `8` matches the server's

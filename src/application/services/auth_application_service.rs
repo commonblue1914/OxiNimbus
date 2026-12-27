@@ -495,8 +495,28 @@ mod classify_email_verification_tests {
 /// config and no database — the lowest layer that would fail.
 #[cfg(test)]
 mod account_admission_tests {
-    use super::{check_account_admission, check_email_verified, check_user_is_active};
-    use crate::domain::entities::user::{User, UserRole};
+    use super::{
+        PasswordlessRecovery, check_account_admission, check_email_verified, check_user_is_active,
+        passwordless_recovery,
+    };
+    use crate::domain::entities::user::{FederationKind, User, UserRole};
+
+    /// The stand-in account of a person at a partner organization, as
+    /// `PartnerService::create_account` makes it.
+    fn standin() -> User {
+        User::new(
+            "ocm-0123456789abcdef0123456789abcdef@partner.invalid".to_string(),
+            None,
+            None,
+            Some(FederationKind::Ocm),
+            Some("cloud.example".to_string()),
+            Some("4c510ada@https://idp.example".to_string()),
+            UserRole::User,
+            0,
+            true,
+        )
+        .expect("fixture stand-in")
+    }
 
     fn user(role: UserRole) -> User {
         User::new(
@@ -601,6 +621,74 @@ mod account_admission_tests {
         let mut u = user(UserRole::User);
         u.mark_email_verified();
         assert!(check_account_admission(&u, true, "test").is_ok());
+    }
+
+    /// Nobody signs in to a partner organization's person, by any door:
+    /// they all ask this one function. Pinned with the account at its
+    /// healthiest (active, address verified, policy off and on), because
+    /// before this rule existed nothing here refused it — each door kept
+    /// it out only by the accident of what it lacks.
+    #[test]
+    fn a_partner_organizations_person_is_never_admitted() {
+        let mut u = standin();
+        u.mark_email_verified();
+        assert!(u.is_active());
+        for require_verified_email in [false, true] {
+            let err = check_account_admission(&u, require_verified_email, "test")
+                .expect_err("a stand-in account must be refused");
+            assert_eq!(err.kind, crate::common::errors::ErrorKind::AccessDenied);
+        }
+        // Asked first: a switched-off stand-in is still "not an account
+        // anyone signs in to", not a deactivated colleague.
+        u.deactivate();
+        let err = check_account_admission(&u, false, "test").expect_err("must refuse");
+        assert_eq!(err.kind, crate::common::errors::ErrorKind::AccessDenied);
+    }
+
+    /// A password attempt on a stand-in account's address minted a real
+    /// sign-in link and mailed it: the account has no password and is no
+    /// OIDC account either, so it took the "passwordless member" arm.
+    /// It gets nothing; the other two kinds keep what they had.
+    #[test]
+    fn a_password_attempt_on_a_partner_organizations_person_mails_nothing() {
+        assert_eq!(
+            passwordless_recovery(&standin()),
+            (PasswordlessRecovery::Nothing, "ocm_user")
+        );
+
+        let oidc = User::new(
+            "sso@example.com".to_string(),
+            None,
+            None,
+            Some(FederationKind::Oidc),
+            Some("https://idp.example".to_string()),
+            Some("sub-1".to_string()),
+            UserRole::User,
+            0,
+            false,
+        )
+        .expect("fixture oidc user");
+        assert_eq!(
+            passwordless_recovery(&oidc),
+            (PasswordlessRecovery::SsoCoaching, "oidc_user")
+        );
+
+        let guest = User::new(
+            "guest@example.com".to_string(),
+            None,
+            None,
+            None,
+            None,
+            None,
+            UserRole::User,
+            0,
+            true,
+        )
+        .expect("fixture guest");
+        assert_eq!(
+            passwordless_recovery(&guest),
+            (PasswordlessRecovery::LoginLink, "no_password")
+        );
     }
 }
 
@@ -1027,14 +1115,78 @@ pub fn check_email_verified(
 /// Order is part of the contract: `active` is asked first, so a caller
 /// who is both deactivated and unverified is audited as
 /// `account_deactivated` — the more fundamental reason — rather than
-/// sending an operator to look at the mail flow.
+/// sending an operator to look at the mail flow. Before either comes the
+/// kind of account: a partner organization's person is refused whatever
+/// its flags say ([`check_not_a_standin`]).
 pub fn check_account_admission(
     user: &User,
     require_verified_email: bool,
     origin: &'static str,
 ) -> Result<(), DomainError> {
+    check_not_a_standin(user, origin)?;
     check_user_is_active(user, origin)?;
     check_email_verified(user, require_verified_email, origin)
+}
+
+/// Nobody signs in to the stand-in account of a person at a partner
+/// organization (Open Cloud Mesh): it exists so that a share with that
+/// person is an ordinary grant, and the person signs in at their own
+/// organization.
+///
+/// The doors each kept such an account out by accident of its shape (no
+/// password, no username, an address under `.invalid`), and one of them
+/// did not: a password attempt on the address minted a real sign-in
+/// link. The rule is stated here, once, so no door depends on the shape.
+pub fn check_not_a_standin(user: &User, origin: &'static str) -> Result<(), DomainError> {
+    if !user.is_ocm_user() {
+        return Ok(());
+    }
+    tracing::info!(
+        target: "audit",
+        event = "auth.login_rejected",
+        reason = "ocm_user",
+        origin = origin,
+        user_id = %user.id(),
+        username = %user.display_for_audit(),
+        "🔐 login rejected: '{}' is a partner organization's person, nobody signs in to it (via {})",
+        user.display_for_audit(),
+        origin,
+    );
+    Err(DomainError::new(
+        ErrorKind::AccessDenied,
+        "Auth",
+        "This account cannot sign in",
+    ))
+}
+
+/// What the password door does for the owner of an account that has no
+/// password, besides answering the uniform "invalid credentials".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum PasswordlessRecovery {
+    /// Nothing is minted and nothing is mailed.
+    Nothing,
+    /// A note that this account signs in through the identity provider.
+    SsoCoaching,
+    /// A one-click sign-in link to the account's mailbox.
+    LoginLink,
+}
+
+/// Which recovery an account without a password gets, and the
+/// `coaching_reason` its audit line carries.
+///
+/// A partner organization's person comes first and gets nothing. It has
+/// neither a password nor (as `User::is_oidc_user` sees it) an identity
+/// provider, so it used to fall through to the last arm: a real sign-in
+/// token for an account nobody signs in to, mailed to an address that
+/// does not exist.
+pub(crate) fn passwordless_recovery(user: &User) -> (PasswordlessRecovery, &'static str) {
+    if user.is_ocm_user() {
+        (PasswordlessRecovery::Nothing, "ocm_user")
+    } else if user.is_oidc_user() {
+        (PasswordlessRecovery::SsoCoaching, "oidc_user")
+    } else {
+        (PasswordlessRecovery::LoginLink, "no_password")
+    }
 }
 
 /// [`check_account_admission`] plus the proof that it passed.
@@ -1939,8 +2091,7 @@ impl AuthApplicationService {
         //     wondering why their password "stopped working" and goes
         //     straight through.
         let Some(hash) = user.password_hash() else {
-            let is_oidc = user.is_oidc_user();
-            let coaching_reason: &'static str = if is_oidc { "oidc_user" } else { "no_password" };
+            let (recovery, coaching_reason) = passwordless_recovery(&user);
             tracing::info!(
                 target: "audit",
                 event = "auth.login_rejected",
@@ -1952,8 +2103,10 @@ impl AuthApplicationService {
                 user.display_for_audit(),
                 coaching_reason,
             );
-            if let Some(dispatcher) = self.login_coaching_dispatcher.get() {
-                if is_oidc {
+            if let Some(dispatcher) = self.login_coaching_dispatcher.get()
+                && recovery != PasswordlessRecovery::Nothing
+            {
+                if recovery == PasswordlessRecovery::SsoCoaching {
                     dispatcher.send_login_sso_coaching_email(&user).await;
                 } else {
                     // Share the magic-link-send budgets so this login-
@@ -3525,6 +3678,27 @@ impl AuthApplicationService {
                 ErrorKind::Conflict,
                 "User",
                 "Account is already internal",
+            ));
+        }
+
+        // A partner organization's person is nobody's to make a member:
+        // they belong to their own organization and never sign in here.
+        // (`is_oidc_user` used to catch this by accident of the issuer
+        // column; since it stopped, the promotion ran into the
+        // `users_ocm_shape` constraint and answered 500.)
+        if user.is_ocm_user() {
+            tracing::info!(
+                target: "audit",
+                event = "user.promote_rejected",
+                reason = "ocm_user",
+                by = %admin_id,
+                target_id = %target_id,
+                "👮🏻‍♂️ admin-promote refused: a partner organization's person cannot become a member",
+            );
+            return Err(DomainError::new(
+                ErrorKind::AccessDenied,
+                "User",
+                "A person at a partner organization cannot be made a member of this one",
             ));
         }
 
@@ -5383,8 +5557,27 @@ impl AuthApplicationService {
     ) -> Result<(), DomainError> {
         self.require_can_modify(caller_id, user_id).await?;
 
-        // Block password reset for OIDC-provisioned users
         let user = self.user_storage.get_user_by_id(user_id).await?;
+        // A partner organization's person has no password here and never
+        // gets one: the account is a stand-in nobody signs in to, and the
+        // database refuses the write (`users_ocm_shape`), which used to
+        // surface as a 500.
+        if user.is_ocm_user() {
+            tracing::info!(
+                target: "audit",
+                event = "user.admin_mutation_rejected",
+                reason = "ocm_user",
+                caller_id = %caller_id,
+                target_id = %user_id,
+                "👮🏻‍♂️ password reset refused: a partner organization's person has no password here",
+            );
+            return Err(DomainError::new(
+                ErrorKind::InvalidInput,
+                "Auth",
+                "Cannot set a password for a person at a partner organization. They sign in at their own organization.",
+            ));
+        }
+        // Block password reset for OIDC-provisioned users
         if user.is_oidc_user() {
             return Err(DomainError::new(
                 ErrorKind::InvalidInput,

@@ -478,6 +478,51 @@ Authorization: Bearer {{alice_token}}
 
 HTTP 204
 
+# 11n-ter — sharing with partner organizations (M4) starts with two
+#        top-level creates: an invitation (`PartnerService::create_invite`)
+#        and, by accepting one, a contact. Neither has a parent to check
+#        a grant on, so the gate is the nests' `MinRole::Internal`: a
+#        guest has no partners, invites nobody and is sent no partner
+#        shares, and a partner's own stand-in account is a guest too.
+#        The refusal is the role gate's (403), not "feature off" — which
+#        is what an internal user hears on this server (404, see
+#        partners_off.hurl). The allowed caller succeeding is pinned
+#        where the feature is on: tests/multitenant/83_partner_sharing.hurl
+#        (members invite, accept and share).
+GET {{base_url}}/api/partners
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
+POST {{base_url}}/api/partners/invites
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "partner_id": "00000000-0000-4000-8000-00000000abcd" }
+
+HTTP 403
+
+POST {{base_url}}/api/partners/invites/accept
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "invite_code": "bm90LWEtcmVhbC1jb2RlQGNsb3VkLmV4YW1wbGU" }
+
+HTTP 403
+
+GET {{base_url}}/api/partner-shares
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
+GET {{base_url}}/api/admin/tenant/partners
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
+GET {{base_url}}/api/partners
+Authorization: Bearer {{alice_token}}
+
+HTTP 404
+
 # 11o — the SYSTEM address book ("OxiNimbus Users", id `system`) is the
 #        internal-user directory, not a real book: it's synthesised in
 #        the listing from `auth_service.list_users`. An external must
