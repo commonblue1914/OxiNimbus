@@ -187,8 +187,9 @@ pub trait OwnerDeparturePort: Send + Sync {
         successor_id: Uuid,
     ) -> Result<Option<SuccessorState>, DomainError>;
 
-    /// Shared drives `user_id` owns that have no OTHER active owner — no
-    /// active user holding the owner role, directly or through a group.
+    /// Shared drives `user_id` owns, directly or through a group, that have
+    /// no OTHER active owner — no active user holding the owner role in
+    /// either way. The drives the user owns stay locked until `tx` ends.
     async fn sole_owned_shared_drives(
         &self,
         tx: &mut PgTx<'_>,
@@ -211,7 +212,8 @@ pub trait OwnerDeparturePort: Send + Sync {
 
     /// Take back the custody grants recorded against `departed` (all, or
     /// only the personal drives' root folders') and forget them. A grant someone
-    /// removed or changed in the meantime is left as they left it.
+    /// removed or changed in the meantime is left as they left it, and so is
+    /// one without which a shared drive would have no active owner.
     /// Returns the resources whose grants were taken back.
     async fn release_custody(
         &self,

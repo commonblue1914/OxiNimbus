@@ -17439,6 +17439,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The group is the last active owner of a shared drive",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -17885,6 +17895,16 @@
                 }
               }
             }
+          },
+          "409": {
+            "description": "The last active owner of a shared drive would be removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -17957,6 +17977,16 @@
           },
           "404": {
             "description": "Group or member not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The last active owner of a shared drive would be removed",
             "content": {
               "application/json": {
                 "schema": {

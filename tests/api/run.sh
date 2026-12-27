@@ -769,6 +769,9 @@ HURL_FILES=( \
   # departed user's drives to a successor (the admin by default), so the
   # fixtures' files end up in the admin's drive list, not deleted.
   "$API_DIR/owner_departure.hurl" \
+  # Every door that can take the last active owner off a shared drive. Own
+  # users, groups and drives, deleted at the end.
+  "$API_DIR/drives_active_owner.hurl" \
   "$API_DIR/admin_role_hierarchy.hurl" \
   "$API_DIR/gate_matrix.hurl" \
   "$API_DIR/dto_shape_regression_guards.hurl" \

@@ -12,7 +12,9 @@
 //! - **Last-owner protection** (shared drives): removing or demoting the
 //!   final `Role::Owner` would leave the drive unmanageable. Refused at the
 //!   service edge — the caller has to promote someone else to Owner first,
-//!   or delete the drive.
+//!   or delete the drive. Only an owner somebody active can use counts:
+//!   `drive_owners` holds that rule for this service, for groups and for
+//!   deactivated and deleted accounts.
 //!
 //! - **Authorization**: caller must hold `Permission::Manage` on the drive
 //!   to mutate; `Permission::Read` to list. `AuthorizationEngine::require`
@@ -31,6 +33,7 @@ use crate::domain::services::authorization::{Grant, Permission, Resource, Role, 
 use crate::infrastructure::repositories::pg::DrivePgRepository;
 use crate::infrastructure::repositories::pg::SubjectGroupPgRepository;
 use crate::infrastructure::repositories::pg::UserPgRepository;
+use crate::infrastructure::repositories::pg::drive_owners;
 use crate::infrastructure::services::pg_acl_engine::PgAclEngine;
 
 pub struct DriveManagementService {
@@ -153,6 +156,29 @@ impl DriveManagementService {
             }
         }
 
+        // Nor may the owner be a deactivated account, an id that names
+        // nobody, or a group whose members are all deactivated.
+        let mut conn = self.authz.begin().await?;
+        let reachable = drive_owners::reaches_an_active_user(&mut conn, owner_subject)
+            .await
+            .map_err(|e| DomainError::internal_error("Drive", format!("owner lookup: {e}")))?;
+        drop(conn);
+        if !reachable {
+            tracing::info!(
+                target: "audit",
+                event = "drive_create.rejected",
+                reason = "owner_not_active",
+                caller_id = %caller_id,
+                owner_type = owner_subject.type_str(),
+                owner_id = %owner_subject.id(),
+                "👮🏻‍♂️ refused shared-drive create: nobody active would own it",
+            );
+            return Err(DomainError::validation_error(
+                "The owner must be an active user, or a group with an active \
+                 user in it.",
+            ));
+        }
+
         let trimmed = name.trim();
         if trimmed.is_empty() {
             return Err(DomainError::validation_error("Drive name is required."));
@@ -267,15 +293,17 @@ impl DriveManagementService {
         // orphaning a shared drive is the same category error regardless
         // of who fires the request.
         let has_ended = expires_at.is_some_and(|ends| ends <= chrono::Utc::now());
-        if !matches!(role, Role::Owner) || has_ended {
-            self.refuse_if_last_owner_change(drive_id, subject, caller_id)
-                .await?;
-        }
-
+        let mut tx = self.authz.begin().await?;
+        let gives_up_ownership = (!matches!(role, Role::Owner) || has_ended)
+            && Self::lock_and_check_owner(&mut tx, drive_id, subject).await?;
         let grant = self
             .authz
-            .set_role(caller_id, subject, role, resource, expires_at)
+            .set_drive_role_in(&mut tx, caller_id, subject, role, drive_id, expires_at)
             .await?;
+        if gives_up_ownership {
+            Self::refuse_if_no_active_owner_left(&mut tx, drive_id, subject, caller_id).await?;
+        }
+        Self::commit(tx).await?;
 
         // Drop the entire drive-role cache for this drive so the new
         // grant is visible on the very next `check` — without this, a
@@ -355,10 +383,15 @@ impl DriveManagementService {
         )
         .await?;
 
-        self.refuse_if_last_owner_change(drive_id, subject, caller_id)
+        let mut tx = self.authz.begin().await?;
+        let was_owner = Self::lock_and_check_owner(&mut tx, drive_id, subject).await?;
+        self.authz
+            .clear_drive_role_in(&mut tx, subject, drive_id)
             .await?;
-
-        self.authz.clear_role(subject, resource).await?;
+        if was_owner {
+            Self::refuse_if_no_active_owner_left(&mut tx, drive_id, subject, caller_id).await?;
+        }
+        Self::commit(tx).await?;
 
         // Mirror of `set_member_role`'s cache invalidation: after
         // clearing a role we MUST drop the `drive_role_cache` entries
@@ -814,48 +847,69 @@ impl DriveManagementService {
         )
     }
 
-    /// Refuse the change if `subject` is currently the sole `Owner` on the
-    /// drive and the operation would remove, demote or end them. A shared drive
-    /// must always have at least one Owner — otherwise it becomes orphaned
-    /// (no one can ever grant permissions again). An Owner whose grant has
-    /// ended manages nothing and does not count; the row stays for a while
-    /// after its end date.
-    async fn refuse_if_last_owner_change(
-        &self,
+    /// Lock the drive for a change to `subject`'s membership, and say
+    /// whether they hold the owner role on it now. The lock keeps two
+    /// owners from leaving at the same moment, each counting on the other.
+    async fn lock_and_check_owner(
+        tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
+        drive_id: Uuid,
+        subject: Subject,
+    ) -> Result<bool, DomainError> {
+        drive_owners::lock(tx, &[drive_id])
+            .await
+            .map_err(|e| DomainError::internal_error("Drive", format!("lock drive: {e}")))?;
+        sqlx::query_scalar(
+            "SELECT EXISTS (
+                 SELECT 1 FROM storage.role_grants
+                  WHERE resource_type = 'drive' AND resource_id = $1
+                    AND subject_type = $2 AND subject_id = $3 AND role = 'owner')",
+        )
+        .bind(drive_id)
+        .bind(subject.type_str())
+        .bind(subject.id())
+        .fetch_one(&mut **tx)
+        .await
+        .map_err(|e| DomainError::internal_error("Drive", format!("current role: {e}")))
+    }
+
+    /// Asked once `subject`, an owner, has been removed, demoted or ended
+    /// in `tx`: refuse, and so roll back, if that leaves the shared drive
+    /// with no active owner. It would be orphaned: no one could manage it
+    /// or grant permissions again. An owner whose grant has ended or whose
+    /// account is deactivated, or a group with nobody active in it, does not
+    /// count, though its row is still there (`drive_owners`).
+    async fn refuse_if_no_active_owner_left(
+        tx: &mut sqlx::Transaction<'static, sqlx::Postgres>,
         drive_id: Uuid,
         subject: Subject,
         caller_id: Uuid,
     ) -> Result<(), DomainError> {
-        let resource = Resource::Drive(drive_id);
-        let grants = self.authz.list_grants_on_resource(resource).await?;
-
-        // `subject` must currently BE an owner — otherwise no demotion risk.
-        let subject_is_owner = grants
-            .iter()
-            .any(|g| g.subject == subject && matches!(g.role, Role::Owner));
-        if !subject_is_owner {
+        let orphaned = drive_owners::without_active_owner(tx, &[drive_id], None)
+            .await
+            .map_err(|e| DomainError::internal_error("Drive", format!("remaining owners: {e}")))?;
+        if orphaned.is_empty() {
             return Ok(());
         }
+        tracing::info!(
+            target: "audit",
+            event = "drive_membership.rejected",
+            reason = "last_owner",
+            drive_id = %drive_id,
+            caller_id = %caller_id,
+            subject_type = subject.type_str(),
+            subject_id = %subject.id(),
+            "👮🏻‍♂️ refused last-owner removal on drive {drive_id}",
+        );
+        Err(DomainError::validation_error(
+            "A shared drive must keep at least one Owner with an active \
+             account — promote another member to Owner first, or delete the \
+             drive.",
+        ))
+    }
 
-        let another_owner_remains = grants
-            .iter()
-            .any(|g| g.subject != subject && matches!(g.role, Role::Owner) && !g.is_expired());
-        if !another_owner_remains {
-            tracing::info!(
-                target: "audit",
-                event = "drive_membership.rejected",
-                reason = "last_owner",
-                drive_id = %drive_id,
-                caller_id = %caller_id,
-                subject_type = subject.type_str(),
-                subject_id = %subject.id(),
-                "👮🏻‍♂️ refused last-owner removal on drive {drive_id}",
-            );
-            return Err(DomainError::validation_error(
-                "A shared drive must keep at least one Owner — promote another \
-                 member to Owner first, or delete the drive.",
-            ));
-        }
-        Ok(())
+    async fn commit(tx: sqlx::Transaction<'static, sqlx::Postgres>) -> Result<(), DomainError> {
+        tx.commit()
+            .await
+            .map_err(|e| DomainError::internal_error("Drive", format!("commit: {e}")))
     }
 }

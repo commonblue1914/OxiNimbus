@@ -24,7 +24,9 @@ use crate::domain::repositories::subject_group_repository::{
     SubjectGroupRepository, SubjectGroupRepositoryError,
 };
 use crate::domain::repositories::user_repository::{UserRepository, UserRepositoryError};
-use crate::infrastructure::repositories::pg::{SubjectGroupPgRepository, UserPgRepository};
+use crate::infrastructure::repositories::pg::{
+    SubjectGroupPgRepository, UserPgRepository, drive_owners,
+};
 
 pub struct SubjectGroupService {
     repo: Arc<SubjectGroupPgRepository>,
@@ -240,78 +242,20 @@ impl SubjectGroupService {
             ));
         }
 
-        // Refuse if this group is the **sole Owner** of any drive — the
-        // cascade-delete below would otherwise wipe the only `owner`
-        // grant on that drive and leave it orphaned (no one can ever
-        // manage it again). The check is "for every drive where this
-        // group holds Owner, does another Owner exist?". A single drive
-        // failing the check is enough to refuse.
-        //
-        // Matching D3a's last-owner-protection rule on `set_member_role`
-        // / `remove_member` — they catch the case where the drive's
-        // last Owner is *directly* a user or group being demoted /
-        // removed via the membership API. This guard catches the same
-        // invariant from the group-lifecycle side.
-        let orphaning: Option<(Uuid,)> = sqlx::query_as(
-            r#"
-            WITH group_owned AS (
-                SELECT resource_id
-                  FROM storage.role_grants
-                 WHERE subject_type = 'group'
-                   AND subject_id   = $1
-                   AND resource_type = 'drive'
-                   AND role         = 'owner'
-                   AND (expires_at IS NULL OR expires_at > NOW())
-            )
-            SELECT resource_id
-              FROM storage.role_grants
-             WHERE resource_type = 'drive'
-               AND role         = 'owner'
-               AND (expires_at IS NULL OR expires_at > NOW())
-               AND resource_id IN (SELECT resource_id FROM group_owned)
-             GROUP BY resource_id
-            HAVING COUNT(*) = 1
-             LIMIT 1
-            "#,
-        )
-        .bind(id)
-        .fetch_optional(self.pool.as_ref())
-        .await
-        .map_err(|e| {
-            DomainError::new(
-                ErrorKind::InternalError,
-                "SubjectGroup",
-                format!("sole-owner check: {e}"),
-            )
-        })?;
-        if let Some((drive_id,)) = orphaning {
-            tracing::info!(
-                target: "audit",
-                event = "group_delete.rejected",
-                reason = "sole_drive_owner",
-                group_id = %id,
-                drive_id = %drive_id,
-                by = %caller_id,
-                "👮🏻‍♂️ refused group delete — sole Owner of drive {drive_id}",
-            );
-            return Err(DomainError::new(
-                ErrorKind::Conflict,
-                "SubjectGroup",
-                "Group is the sole Owner of at least one shared drive — \
-                 promote another Owner first or delete the drive."
-                    .to_string(),
-            ));
-        }
-
         // Atomically delete grants pointing at this group, then the group
-        // itself. If either fails, both roll back.
-        let mut tx = self.pool.begin().await.map_err(|e| {
-            DomainError::new(
-                ErrorKind::InternalError,
-                "SubjectGroup",
-                format!("begin tx: {}", e),
-            )
-        })?;
+        // itself. If either fails, or a drive would be left without an
+        // active owner, all of it rolls back.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_drive_owner_err("begin tx", e))?;
+        let owned = drive_owners::owned_through_group(&mut tx, id)
+            .await
+            .map_err(|e| map_drive_owner_err("owned drives", e))?;
+        drive_owners::lock(&mut tx, &owned)
+            .await
+            .map_err(|e| map_drive_owner_err("lock drives", e))?;
 
         let grants_deleted = sqlx::query(
             "DELETE FROM storage.role_grants
@@ -350,13 +294,34 @@ impl SubjectGroupService {
             ));
         }
 
-        tx.commit().await.map_err(|e| {
-            DomainError::new(
-                ErrorKind::InternalError,
+        // Refuse if a drive this group owns, itself or through a group it is
+        // nested in, has no active owner left. The same rule as on drive
+        // membership (`DriveManagementService`), from the group side.
+        let orphaned = drive_owners::without_active_owner(&mut tx, &owned, None)
+            .await
+            .map_err(|e| map_drive_owner_err("remaining owners", e))?;
+        if let Some(drive_id) = orphaned.first() {
+            tracing::info!(
+                target: "audit",
+                event = "group_delete.rejected",
+                reason = "sole_drive_owner",
+                group_id = %id,
+                drive_id = %drive_id,
+                by = %caller_id,
+                "👮🏻‍♂️ refused group delete — no other active Owner on drive {drive_id}",
+            );
+            return Err(DomainError::new(
+                ErrorKind::Conflict,
                 "SubjectGroup",
-                format!("commit: {}", e),
-            )
-        })?;
+                "At least one shared drive has no other active Owner than \
+                 this group — promote another Owner first or delete the drive."
+                    .to_string(),
+            ));
+        }
+
+        tx.commit()
+            .await
+            .map_err(|e| map_drive_owner_err("commit", e))?;
 
         tracing::info!(
             target: "audit",
@@ -560,10 +525,57 @@ impl SubjectGroupService {
             }
         }
 
-        self.repo
-            .remove_member(group_id, member)
+        // Whoever stays may all be deactivated: a group that is not empty
+        // can still leave a drive it owns with no active owner. Only a drive
+        // this change takes the last one from counts; one that had none
+        // before must not keep a group from being cleaned up.
+        let mut tx = self
+            .pool
+            .begin()
+            .await
+            .map_err(|e| map_drive_owner_err("begin tx", e))?;
+        let mut owned = drive_owners::owned_through_group(&mut tx, group_id)
+            .await
+            .map_err(|e| map_drive_owner_err("owned drives", e))?;
+        drive_owners::lock(&mut tx, &owned)
+            .await
+            .map_err(|e| map_drive_owner_err("lock drives", e))?;
+        let already = drive_owners::without_active_owner(&mut tx, &owned, None)
+            .await
+            .map_err(|e| map_drive_owner_err("current owners", e))?;
+        owned.retain(|drive_id| !already.contains(drive_id));
+
+        SubjectGroupPgRepository::remove_member_in(&mut tx, group_id, member)
             .await
             .map_err(map_repo_err)?;
+
+        let orphaned = drive_owners::without_active_owner(&mut tx, &owned, None)
+            .await
+            .map_err(|e| map_drive_owner_err("remaining owners", e))?;
+        if let Some(drive_id) = orphaned.first() {
+            tracing::info!(
+                target: "audit",
+                event = "group.member_removed_rejected",
+                reason = "last_active_drive_owner",
+                group_id = %group_id,
+                member = ?member,
+                drive_id = %drive_id,
+                by = %caller_id,
+                "👮🏻‍♂️ refused removal from group {group_id} — no active Owner \
+                 would remain on drive {drive_id}",
+            );
+            return Err(DomainError::new(
+                ErrorKind::Conflict,
+                "SubjectGroup",
+                "This would leave a shared drive without an active Owner. \
+                 Add an active user to the group, or another Owner to the \
+                 drive, first."
+                    .to_string(),
+            ));
+        }
+        tx.commit()
+            .await
+            .map_err(|e| map_drive_owner_err("commit", e))?;
 
         // Symmetric to add_member: drop the cache for users whose
         // expanded subject set just lost the parent group as an
@@ -651,6 +663,14 @@ fn map_repo_err(e: SubjectGroupRepositoryError) -> DomainError {
         SubjectGroupRepositoryError::StorageError(m) => (ErrorKind::InternalError, m),
     };
     DomainError::new(kind, "SubjectGroup", msg)
+}
+
+fn map_drive_owner_err(what: &str, e: sqlx::Error) -> DomainError {
+    DomainError::new(
+        ErrorKind::InternalError,
+        "SubjectGroup",
+        format!("{what}: {e}"),
+    )
 }
 
 // ────────────────────────────────────────────────────────────────────────────

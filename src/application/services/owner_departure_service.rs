@@ -292,6 +292,8 @@ impl OwnerDepartureService {
             changes.touch_user(successor);
             granted = Some((successor, resources.len() + passed));
         } else if active && !user.is_active() {
+            // First, so that they count as an owner again where custody ends.
+            self.port.set_active(&mut tx, departed, true).await?;
             for resource in self
                 .port
                 .release_custody(&mut tx, departed, ReleaseScope::All)
