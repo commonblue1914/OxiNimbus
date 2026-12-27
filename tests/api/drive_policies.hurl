@@ -24,6 +24,11 @@
 #      again (proves merge semantics; the typed write doesn't
 #      clobber unrelated keys).
 #
+#   The later steps pin the other sharing policies: on a file or
+#   folder at `POST /api/grants` and `PUT /api/grants/role` (Steps 9
+#   to 10b-3), on a drive's membership at `POST
+#   /api/drives/{id}/members` and `PUT /api/grants/role` (Step 11).
+#
 # Self-contained: provisions `dp_owner` so it can run alongside
 # the rest of the suite. The user's default Personal drive is
 # the test surface — the policy applies equally to personal and
@@ -233,7 +238,9 @@ HTTP 405
 # Token subjects through `DrivePolicies::refuse_public_links`,
 # so the policy gates both surfaces. The token UUID is invented
 # (no validation up to this point) — the refusal must fire from
-# the policy check, not from a missing-token lookup.
+# the policy check, not from a missing-token lookup. The message is
+# asserted because a token is refused here with the policy off too
+# (Step 10b-3), with other words.
 POST {{base_url}}/api/grants
 Authorization: Bearer {{owner_token}}
 Content-Type: application/json
@@ -244,6 +251,8 @@ Content-Type: application/json
 }
 
 HTTP 405
+[Asserts]
+jsonpath "$.message" contains "public links"
 
 
 # Confirm no share row was created — the listing on this file
@@ -472,6 +481,302 @@ HTTP 201
 
 
 # ─────────────────────────────────────────────────────────────
+# Step 10b-2 — the same policies on `PUT /api/grants/role`.
+#
+# Regression pin. That endpoint is an upsert: for someone who has
+# no grant yet it creates one, exactly like `POST /api/grants`.
+# It never read the drive's policies, so each of the three sharing
+# policies held at one door and not at the other. Every refusal
+# below was accepted before the fix.
+#
+# Pinned: every refusal; that nothing was written (`forbid_sharing`);
+# that an internal user is still allowed (`forbid_external_sharing`).
+# That drive membership through this door still works under
+# `forbid_sharing` is in Step 11.
+# ─────────────────────────────────────────────────────────────
+
+# Control: with every policy off, the upsert creates a grant for a
+# person who had none, and removing it works.
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{intruder_user_id}}" },
+  "resource": { "type": "file", "id": "{{file_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 200
+[Captures]
+role_door_grant_id: jsonpath "$[0].id"
+[Asserts]
+jsonpath "$[0].role" == "viewer"
+
+DELETE {{base_url}}/api/grants/{{role_door_grant_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 204
+
+
+# `forbid_sharing`: no new grant on a file for an internal user…
+PATCH {{base_url}}/api/drives/{{personal_drive_id}}/policies
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "forbid_sharing": true }
+
+HTTP 200
+
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{intruder_user_id}}" },
+  "resource": { "type": "file", "id": "{{file_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+[Asserts]
+jsonpath "$.message" contains "per-resource sharing"
+
+# …and none was written.
+GET {{base_url}}/api/grants?resource_type=file&resource_id={{file_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[*].subject.id" not contains "{{intruder_user_id}}"
+
+GET {{base_url}}/api/files/{{file_id}}
+Authorization: Bearer {{intruder_token}}
+
+HTTP 404
+
+
+# Bob has held Viewer on this folder since before the policy. The
+# grant stands, but changing it is refused, like repeating the POST
+# is: under this policy a share can only be removed.
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{bob_user_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "editor"
+}
+
+HTTP 405
+
+GET {{base_url}}/api/grants?resource_type=folder&resource_id={{ext_folder_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 200
+[Captures]
+bob_folder_grant_id: jsonpath "$[?(@.subject.id=='{{bob_user_id}}')].id"
+[Asserts]
+jsonpath "$[?(@.subject.id=='{{bob_user_id}}')].role" == "viewer"
+
+DELETE {{base_url}}/api/grants/{{bob_folder_grant_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 204
+
+
+# `forbid_external_sharing`: refused for the external user by id…
+PATCH {{base_url}}/api/drives/{{personal_drive_id}}/policies
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "forbid_sharing": false, "forbid_external_sharing": true }
+
+HTTP 200
+
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{bob_user_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+[Asserts]
+jsonpath "$.message" contains "external sharing"
+
+# …nor under the type `group`. Regression pin: a group can't hold
+# external users, so the policy asks nothing about one, and no door
+# checked that the id names a group. The grant was written and
+# worked for the person whose id it was. The engine refuses it now,
+# whatever the drive's policies (`PgAclEngine::set_role`).
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "group", "id": "{{bob_user_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 404
+
+POST {{base_url}}/api/grants
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "group", "id": "{{bob_user_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 404
+
+# …and still allowed for an internal one: a gate that refused
+# everybody would pass the line above.
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{intruder_user_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 200
+[Captures]
+role_door_internal_grant_id: jsonpath "$[0].id"
+
+DELETE {{base_url}}/api/grants/{{role_door_internal_grant_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 204
+
+
+# `forbid_public_links`: a token subject is an anonymous link here
+# as much as it is on the POST (see Step 7).
+PATCH {{base_url}}/api/drives/{{personal_drive_id}}/policies
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "forbid_external_sharing": false, "forbid_public_links": true }
+
+HTTP 200
+
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "token", "id": "00000000-0000-0000-0000-000000000bad" },
+  "resource": { "type": "file", "id": "{{file_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+[Asserts]
+jsonpath "$.message" contains "public links"
+
+
+# All off again. Bob gets back the grant he had when this step began,
+# through this door: the refusals were the policies' doing.
+PATCH {{base_url}}/api/drives/{{personal_drive_id}}/policies
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "forbid_public_links": false }
+
+HTTP 200
+
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{bob_user_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 200
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 10b-3 — a public link is no grant subject, policy or not.
+#
+# Regression pin. A link's password rule and latest end date are
+# applied at `/api/shares` only. The grant doors took the link's
+# token as a subject and wrote whatever they were given, so a link
+# could lose its end date under `max_public_link_days`, or open a
+# second item it was never made for. Drive membership took one too
+# (pinned in Step 11).
+# ─────────────────────────────────────────────────────────────
+PATCH {{base_url}}/api/drives/{{personal_drive_id}}/policies
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "max_public_link_days": 7 }
+
+HTTP 200
+[Asserts]
+jsonpath "$.max_public_link_days" == 7
+
+POST {{base_url}}/api/shares
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "item_id":    "{{file_id}}",
+  "item_type":  "file",
+  "expires_at": 1000000000
+}
+
+HTTP 201
+[Captures]
+role_door_link_id: jsonpath "$.id"
+role_door_link_expiry: jsonpath "$.expires_at"
+
+# No `expires_at` in the body means "never" to the upsert.
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "token", "id": "{{role_door_link_id}}" },
+  "resource": { "type": "file", "id": "{{file_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+[Asserts]
+jsonpath "$.message" contains "Public links"
+
+POST {{base_url}}/api/grants
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "token", "id": "{{role_door_link_id}}" },
+  "resource": { "type": "folder", "id": "{{ext_folder_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+
+# The link is what it was: one item, same end date.
+GET {{base_url}}/api/grants?resource_type=folder&resource_id={{ext_folder_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[*].subject.type" not contains "token"
+
+GET {{base_url}}/api/grants?resource_type=file&resource_id={{file_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[?(@.subject.type=='token')].expires_at" == {{role_door_link_expiry}}
+
+PATCH {{base_url}}/api/drives/{{personal_drive_id}}/policies
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "max_public_link_days": null }
+
+HTTP 200
+
+
+# ─────────────────────────────────────────────────────────────
 # Step 10c — partial-merge regression guard.
 #
 # The `PATCH /api/drives/{id}/policies` handler documents that
@@ -591,6 +896,29 @@ Content-Type: application/json
 
 HTTP 405
 
+# The grants door writes the same membership and asks the same.
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{bob_user_id}}" },
+  "resource": { "type": "drive", "id": "{{shared_drive_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+
+# Nor under the type `group` (see Step 10b-2).
+POST {{base_url}}/api/drives/{{shared_drive_id}}/members
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject": { "type": "group", "id": "{{bob_user_id}}" },
+  "role":    "viewer"
+}
+
+HTTP 404
+
 
 # Flip the policy off — same call succeeds, proving the refusal
 # was policy-driven (not a permanent block) and that the gate at
@@ -683,6 +1011,60 @@ Content-Type: application/json
 }
 
 HTTP 201
+
+# The carve-out holds on the grants door too: a role on the DRIVE is
+# membership, so `PUT /api/grants/role` keeps working here while Step
+# 10b-2 has it refused for a file or folder.
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "user", "id": "{{intruder_user_id}}" },
+  "resource": { "type": "drive", "id": "{{shared_drive_id}}" },
+  "role":     "editor"
+}
+
+HTTP 200
+
+
+# A public link is never a member: it would open the whole drive to
+# anyone holding the link, whatever the drive says about links. Both
+# doors to a membership answer the same; each accepted the link from
+# Step 10b-3 before the fix.
+POST {{base_url}}/api/drives/{{shared_drive_id}}/members
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject": { "type": "token", "id": "{{role_door_link_id}}" },
+  "role":    "viewer"
+}
+
+HTTP 405
+[Asserts]
+jsonpath "$.message" contains "Public links"
+
+PUT {{base_url}}/api/grants/role
+Authorization: Bearer {{owner_token}}
+Content-Type: application/json
+{
+  "subject":  { "type": "token", "id": "{{role_door_link_id}}" },
+  "resource": { "type": "drive", "id": "{{shared_drive_id}}" },
+  "role":     "viewer"
+}
+
+HTTP 405
+
+GET {{base_url}}/api/drives/{{shared_drive_id}}/members
+Authorization: Bearer {{owner_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[*].subject.type" not contains "token"
+
+DELETE {{base_url}}/api/shares/{{role_door_link_id}}
+Authorization: Bearer {{owner_token}}
+
+HTTP 204
 
 
 # ─────────────────────────────────────────────────────────────

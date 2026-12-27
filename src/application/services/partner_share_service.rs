@@ -216,9 +216,11 @@ impl PartnerShareService {
     /// Who may, is decided here and nowhere else: the caller holds Share
     /// on the item, and the item's drive allows sharing one item with
     /// someone outside the organization. Both doors to a grant end up in
-    /// this function, and only one of them (`create_grant`) reads the
-    /// drive's policies on its own; `PUT /api/grants/role` used to reach
-    /// the partner's server without them.
+    /// this function, and `grant_handler`'s `write_role` leaves the
+    /// drive's policies to it (`create_grant` only refuses
+    /// `forbid_sharing` earlier, before it resolves the subject);
+    /// `PUT /api/grants/role` used to reach the partner's server without
+    /// them.
     pub async fn send(&self, share: ShareToSend<'_>) -> Result<Grant, DomainError> {
         let ShareToSend {
             caller,

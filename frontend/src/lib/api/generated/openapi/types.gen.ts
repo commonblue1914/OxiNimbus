@@ -2767,8 +2767,9 @@ export type DrivePolicies = {
     forbid_cross_drive_move?: boolean;
     /**
      * Blocks grants whose subject has `users.is_external = true`. Enforced
-     * at `magic_link_invite_service::resolve_or_create_recipient` and
-     * `grant_handler::create_grant`.
+     * in `grant_handler` (before an emailed recipient is provisioned, and
+     * where either grant door writes) and at
+     * `DriveManagementService::set_member_role`.
      */
     forbid_external_sharing?: boolean;
     /**
@@ -2793,8 +2794,8 @@ export type DrivePolicies = {
      * membership (Owner/Editor/Viewer) still works.
      *
      * The BROADER rule: it covers public links too, so it is enforced at
-     * `grant_handler::create_grant` (via [`DrivePolicies::refuse_sharing`])
-     * **and** on the public-link path (via
+     * both grant doors, `POST /api/grants` and `PUT /api/grants/role` (via
+     * [`DrivePolicies::refuse_sharing`]), **and** on the public-link path (via
      * [`DrivePolicies::refuse_public_links`]). Enforcing only the first left
      * a drive that forbade sharing outright still minting anonymous links,
      * while the admin editor greyed `forbid_public_links` out as "already
@@ -10318,7 +10319,11 @@ export type AddDriveMemberAdminErrors = {
      */
     403: ApiErrorBody;
     /**
-     * Personal drive — membership is immutable
+     * The subject is a user or a group that does not exist
+     */
+    404: ApiErrorBody;
+    /**
+     * Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member
      */
     405: ApiErrorBody;
 };
@@ -10418,7 +10423,11 @@ export type UpdateDriveMemberAdminErrors = {
      */
     403: ApiErrorBody;
     /**
-     * Personal drive — membership is immutable
+     * The subject is a user or a group that does not exist
+     */
+    404: ApiErrorBody;
+    /**
+     * Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member
      */
     405: ApiErrorBody;
 };
@@ -15394,11 +15403,11 @@ export type AddDriveMemberErrors = {
      */
     400: ApiErrorBody;
     /**
-     * Drive not found or caller lacks Manage
+     * Drive not found, caller lacks Manage, or the subject is a group that does not exist
      */
     404: ApiErrorBody;
     /**
-     * Personal drive — membership is immutable
+     * Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member
      */
     405: ApiErrorBody;
 };
@@ -15486,11 +15495,11 @@ export type UpdateDriveMemberErrors = {
      */
     400: ApiErrorBody;
     /**
-     * Drive not found or caller lacks Manage
+     * Drive not found, caller lacks Manage, or the subject is a group that does not exist
      */
     404: ApiErrorBody;
     /**
-     * Personal drive — membership is immutable
+     * Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member
      */
     405: ApiErrorBody;
 };
@@ -17623,11 +17632,11 @@ export type CreateGrantErrors = {
      */
     403: ApiErrorBody;
     /**
-     * Resource not found OR caller lacks Share permission
+     * Resource not found OR caller lacks Share permission OR the subject is a group that does not exist
      */
     404: ApiErrorBody;
     /**
-     * Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization
+     * Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization. Token subject: public links are created and changed at /api/shares
      */
     405: ApiErrorBody;
     /**
@@ -17786,11 +17795,11 @@ export type SetRoleErrors = {
      */
     403: ApiErrorBody;
     /**
-     * Resource not found or caller lacks Share
+     * Resource not found, caller lacks Share, or the subject is a group that does not exist
      */
     404: ApiErrorBody;
     /**
-     * Drive resource: personal drives have immutable membership. A person at a partner organization: the item's drive forbids sharing single items, or sharing outside the organization
+     * Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization; this holds for a change to an existing grant too. Token subject: public links are created and changed at /api/shares
      */
     405: ApiErrorBody;
     /**

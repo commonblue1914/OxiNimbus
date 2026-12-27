@@ -31,6 +31,9 @@ use crate::application::services::recipient_notification_service::NotifyTrigger;
 use crate::common::di::AppState;
 #[allow(unused_imports)]
 use crate::common::errors::DomainError;
+use crate::domain::entities::drive::{
+    DrivePolicies, ItemGrantGateContext, PublicLinkGateContext, refuse_link_token_grant,
+};
 use crate::domain::repositories::drive_repository::DriveRepository;
 use crate::domain::services::authorization::{
     Grant, GrantCursor, IncomingGrantSummary, OutgoingResourceSummary, Permission, Resource,
@@ -50,8 +53,9 @@ type AppStateRef = Arc<AppState>;
 ///
 /// **Use this when:** the recipient may not exist yet, hasn't been told,
 /// or this is the initial grant. The handler:
-/// - resolves `subject` (User / Group / Token / Email — email lazily creates
-///   an external user via `MagicLinkInviteService::resolve_or_create_recipient`),
+/// - resolves `subject` (User / Group / Email — email lazily creates
+///   an external user via `MagicLinkInviteService::resolve_or_create_recipient`;
+///   Token is refused, a public link is made at `POST /api/shares`),
 /// - writes one role-grant row via `authz.set_role` (`ON CONFLICT UPDATE`),
 /// - sends a share-notification email (magic-link arm for externals, plain
 ///   notification for internal users — both honour `notify_on_share` opt-out
@@ -75,8 +79,8 @@ type AppStateRef = Arc<AppState>;
         (status = 201, description = "Grant(s) created", body = CreateGrantResponseDto),
         (status = 400, description = "Invalid input (both/neither of permissions+role provided)", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "The organization's data protection keeps the item inside. A person at a partner organization: not one of the caller's contacts, a role other than viewer or editor, not a file or folder, the partner or the person is switched off, or the partner's server refused", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 404, description = "Resource not found OR caller lacks Share permission", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Resource not found OR caller lacks Share permission OR the subject is a group that does not exist", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization. Token subject: public links are created and changed at /api/shares", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "A person at a partner organization: the item is being shared with them at this moment, or the partner's server did not accept the share", body = crate::interfaces::errors::ApiErrorBody),
         (status = 429, description = "Too many email invitations by this caller within an hour"),
         (status = 503, description = "A person at a partner organization: the partner's server could not be reached, and nothing was shared. An email address: this server sends no mail", body = crate::interfaces::errors::ApiErrorBody),
@@ -103,11 +107,12 @@ pub async fn create_grant(
         return AppError::from(e).into_response();
     }
 
-    // D5: load the resource's owning drive policies in one round-trip
-    // and gate `forbid_external_sharing` (early refusal for email
-    // subjects below + late refusal for resolved external users further
-    // down). `forbid_sharing` (the next D5 policy) will read the same
-    // fetched bag — see `docs/plan/drive.md` §8.
+    // D5: load the resource's owning drive policies in one round-trip.
+    // The two checks here run before the subject is resolved, so that a
+    // refused share by email provisions nobody. The full set runs where
+    // the grant is written, on this same bag (`write_role`), and for a
+    // drive in `DriveManagementService::set_member_role`.
+    // See `docs/plan/drive.md` §8.
     //
     // Calendars, address books and playlists live outside the drive
     // hierarchy, so the shared loader hands back the default-empty bag
@@ -134,28 +139,11 @@ pub async fn create_grant(
         return AppError::from(e).into_response();
     }
 
-    // D5 — `forbid_public_links`: Token subjects on `POST /api/grants`
-    // create exactly the anonymous-link grant that this policy is meant
-    // to block — the canonical surface is `share_service::create_shared_link`
-    // but the same kind of grant can be minted here by passing
-    // `subject.type=token`. Use the same shared gate so the refusal
-    // shape stays in lockstep with the share-handler path.
-    if matches!(&dto.subject, SubjectInputDto::Token { .. })
-        && let Err(e) = drive_policies.refuse_public_links(
-            crate::domain::entities::drive::PublicLinkGateContext {
-                caller_id,
-                item_type: resource.type_str(),
-                item_id: resource.id(),
-            },
-        )
-    {
-        return AppError::from(e).into_response();
-    }
-
     // D5 — `forbid_external_sharing` (early): when the caller is sharing
     // by email, refuse BEFORE `resolve_or_create_recipient` runs so the
-    // policy never side-effects a fresh external-user row. Existing
-    // external users are caught by the late check below.
+    // policy never side-effects a fresh external-user row. An external
+    // user named by id is refused where the grant is written
+    // (`refuse_by_drive_policy`).
     if drive_policies.forbid_external_sharing
         && matches!(&dto.subject, SubjectInputDto::Email { .. })
     {
@@ -229,63 +217,14 @@ pub async fn create_grant(
         }
     };
 
-    // D5 — `forbid_external_sharing` (late) for File/Folder ONLY:
-    // catches the case where the subject resolved to a pre-existing
-    // external user. The early check above only fires for email-input;
-    // this one closes the user-by-id loophole.
-    //
-    // Drive resources are deliberately skipped here — they route through
-    // `set_member_role` below, which runs the SAME gate
-    // (`DrivePolicies::refuse_external_sharing`) at the service layer.
-    // That one service-layer check also covers `POST /api/drives/{id}/members`
-    // and its PATCH sibling, where no grant_handler runs. Checking
-    // again here for Drive would duplicate the user-flags lookup.
-    //
-    // `invite_recipient` carries the User entity when we just came from
-    // the email path — read its `is_external` flag instead of a
-    // redundant lookup; otherwise probe via `get_user_flags`.
-    //
-    // The decision itself is `DrivePolicies::refuse_item_grant`, the
-    // function `PartnerShareService::send` applies to a share with a
-    // partner organization's person: one rule for "this subject, one
-    // item of this drive", whichever door the grant comes through.
-    if drive_policies.forbid_external_sharing
-        && !matches!(resource, Resource::Drive(_))
-        && let Subject::User(uid) = subject
-    {
-        let is_external = if let Some(user) = invite_recipient.as_ref() {
-            user.is_external()
-        } else if let Some(auth_svc) = state.auth_service.as_ref() {
-            match auth_svc.auth_application_service.get_user_flags(uid).await {
-                Ok(flags) => flags.is_external,
-                Err(e) => {
-                    return AppError::internal_error(format!("user flags lookup: {e:?}"))
-                        .into_response();
-                }
-            }
-        } else {
-            false
-        };
-        if let Err(e) =
-            drive_policies.refuse_item_grant(crate::domain::entities::drive::ItemGrantGateContext {
-                caller_id,
-                subject,
-                subject_is_external: is_external,
-                stage: "late_user",
-                resource_type: resource.type_str(),
-                resource_id: resource.id(),
-            })
-        {
-            return AppError::from(e).into_response();
-        }
-    }
-
     // Data protection (M3 phase D): a grant to someone outside the
     // organization (an external user, or a public-link token) must not
     // hand out a file — or, on a folder, any file under it — that the
     // organization's policy keeps inside. The engine decides; reads are
     // checked again on every visit. Drive membership is checked at read
-    // time only (a drive can hold any number of files).
+    // time only (a drive can hold any number of files). Where the drive's
+    // policies refuse the grant too, this is the answer the caller gets:
+    // most of them run where the grant is written (`write_role`).
     if let Err(e) = authz.require_egress(subject, resource).await {
         return AppError::from(e).into_response();
     }
@@ -312,7 +251,17 @@ pub async fn create_grant(
             Err(err) => return AppError::from(err).into_response(),
         }
     } else {
-        match write_role(&state, caller_id, subject, role, resource, expires_at).await {
+        match write_role(
+            &state,
+            &drive_policies,
+            caller_id,
+            subject,
+            role,
+            resource,
+            expires_at,
+        )
+        .await
+        {
             Ok((g, to_partner)) => {
                 partner_share = to_partner;
                 g
@@ -322,6 +271,8 @@ pub async fn create_grant(
                     err.kind,
                     crate::common::errors::ErrorKind::AccessDenied
                         | crate::common::errors::ErrorKind::Conflict
+                        | crate::common::errors::ErrorKind::NotFound
+                        | crate::common::errors::ErrorKind::UnsupportedOperation
                 ) {
                     error!("set_role write failed: {err}");
                 }
@@ -820,7 +771,7 @@ pub async fn notify_grant_recipient(
 /// Change an existing member's role on a resource — **silent**, no
 /// invitation, no notification.
 ///
-/// **Use this when:** the subject is already known (user/group/token has
+/// **Use this when:** the subject is already known (user/group has
 /// an existing grant or you've already informed them out-of-band) and you
 /// just want to bump their role. Typical use is the management UI's
 /// "Viewer → Editor" dropdown — you don't want a fresh share email
@@ -836,6 +787,9 @@ pub async fn notify_grant_recipient(
 /// (`authz.set_role`, unique on `(subject, resource)`), so they are
 /// indistinguishable in their effect on the role-grants table — the
 /// difference is purely the social side-effects attached to `POST`.
+/// Both therefore refuse what the item's drive forbids, for a new grant
+/// and for a change to an existing one; its sharing rules never stop a
+/// grant from being removed.
 ///
 /// **Drive resources** (`resource.type == "drive"`) are routed through
 /// `DriveManagementService.set_member_role` internally — the
@@ -848,8 +802,8 @@ pub async fn notify_grant_recipient(
         (status = 200, description = "Role applied; returns the new full grant set", body = Vec<GrantDto>),
         (status = 400, description = "Drive resource: shared-drive last-owner demotion refused", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "The organization's data protection keeps the item inside. A person at a partner organization: not one of the caller's contacts, a role other than viewer or editor, not a file or folder, the partner or the person is switched off, or the partner's server refused", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 404, description = "Resource not found or caller lacks Share", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Drive resource: personal drives have immutable membership. A person at a partner organization: the item's drive forbids sharing single items, or sharing outside the organization", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Resource not found, caller lacks Share, or the subject is a group that does not exist", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization; this holds for a change to an existing grant too. Token subject: public links are created and changed at /api/shares", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "A person at a partner organization: the item is being shared with them at this moment, or the partner's server did not accept the share", body = crate::interfaces::errors::ApiErrorBody),
         (status = 503, description = "A person at a partner organization: the partner's server could not be reached, and nothing was shared", body = crate::interfaces::errors::ApiErrorBody),
     ),
@@ -899,8 +853,26 @@ pub async fn set_role(
         }
     } else {
         // The same write as `create_grant`: this upsert can create a
-        // grant too, so a partner's person goes through the same door.
-        match write_role(&state, caller_id, subject, role, resource, expires_at).await {
+        // grant too, so the drive's policies and a partner's person go
+        // through the same door.
+        let drive_policies = match state.drive_repo.policies_for_resource(resource).await {
+            Ok(p) => p,
+            Err(e) => {
+                return AppError::internal_error(format!("drive policy lookup: {e:?}"))
+                    .into_response();
+            }
+        };
+        match write_role(
+            &state,
+            &drive_policies,
+            caller_id,
+            subject,
+            role,
+            resource,
+            expires_at,
+        )
+        .await
+        {
             Ok((g, _)) => g,
             Err(e) => return AppError::from(e).into_response(),
         }
@@ -1453,11 +1425,17 @@ fn _ensure_subject_dto_compiles(_: SubjectDto) {}
 /// policies itself, so the answer is the same whichever door was used.
 /// (Data protection, `require_egress`, is run by both doors.)
 ///
+/// For every other subject the drive's policies are applied here, right
+/// before the write. `policies` is a parameter so that a door cannot
+/// write a grant without having loaded them: `PUT /api/grants/role` is an
+/// upsert, and it used to create grants that `POST /api/grants` refused.
+///
 /// With partner sharing off the plain write runs, and the database
 /// refuses it for a stand-in (`role_grants_partner_share`), so a stale
 /// contact can never be granted anything behind this service's back.
 async fn write_role(
     state: &AppStateRef,
+    policies: &DrivePolicies,
     caller_id: Uuid,
     subject: Subject,
     role: Role,
@@ -1488,11 +1466,63 @@ async fn write_role(
             .await?;
         return Ok((grant, true));
     }
+    refuse_by_drive_policy(state, policies, caller_id, subject, resource).await?;
     let grant = state
         .authorization
         .set_role(caller_id, subject, role, resource, expires_at)
         .await?;
     Ok((grant, false))
+}
+
+/// Whether the drive's policies, or the kind of subject, rule out giving
+/// `subject` a role on this one item.
+///
+/// It asks the same of a new grant and of a change to an existing one. A
+/// share made before a policy was switched on keeps working and can be
+/// removed, but not changed, which is what repeating the `POST` always
+/// answered and what a partner's person gets from
+/// `PartnerShareService::send`.
+///
+/// Calendars, address books and playlists sit in no drive, so their
+/// policies are the permissive default.
+async fn refuse_by_drive_policy(
+    state: &AppStateRef,
+    policies: &DrivePolicies,
+    caller_id: Uuid,
+    subject: Subject,
+    resource: Resource,
+) -> Result<(), DomainError> {
+    // Read only under the policy that asks for it. A group can't hold
+    // external users (`SubjectGroupService::add_member`), and an id that
+    // names no group is refused by the write itself
+    // (`PgAclEngine::set_role`).
+    let subject_is_external = match (subject, state.auth_service.as_ref()) {
+        (Subject::User(uid), Some(auth)) if policies.forbid_external_sharing => {
+            auth.auth_application_service
+                .get_user_flags(uid)
+                .await?
+                .is_external
+        }
+        _ => false,
+    };
+    policies.refuse_item_grant(ItemGrantGateContext {
+        caller_id,
+        subject,
+        subject_is_external,
+        stage: "late_user",
+        resource_type: resource.type_str(),
+        resource_id: resource.id(),
+    })?;
+    if matches!(subject, Subject::Token(_)) {
+        // The policy first: its message is the one that tells an owner
+        // what to ask the administrator for.
+        policies.refuse_public_links(PublicLinkGateContext {
+            caller_id,
+            item_type: resource.type_str(),
+            item_id: resource.id(),
+        })?;
+    }
+    refuse_link_token_grant(caller_id, subject, resource)
 }
 
 /// Enrichment tuple: `(display_name, storage_path,

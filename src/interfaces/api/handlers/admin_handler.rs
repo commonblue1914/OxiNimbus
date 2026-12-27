@@ -3252,7 +3252,8 @@ fn admin_parse_subject(kind: SubjectTypeDto, id: Uuid) -> Subject {
         (status = 400, description = "Validation error (e.g. last-owner constraint)", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Personal drive — membership is immutable", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "The subject is a user or a group that does not exist", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "admin"
 )]
@@ -3296,7 +3297,8 @@ pub async fn add_drive_member_admin(
         (status = 400, description = "Validation error (e.g. last-owner demotion)", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "Admin required", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Personal drive — membership is immutable", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "The subject is a user or a group that does not exist", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "admin"
 )]

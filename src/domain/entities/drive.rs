@@ -44,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::common::errors::DomainError;
-use crate::domain::services::authorization::Subject;
+use crate::domain::services::authorization::{Resource, Subject};
 
 /// Drive kind discriminant. Mirrors the `storage.drives.kind` CHECK
 /// constraint values.
@@ -161,16 +161,17 @@ pub struct DrivePolicies {
     /// membership (Owner/Editor/Viewer) still works.
     ///
     /// The BROADER rule: it covers public links too, so it is enforced at
-    /// `grant_handler::create_grant` (via [`DrivePolicies::refuse_sharing`])
-    /// **and** on the public-link path (via
+    /// both grant doors, `POST /api/grants` and `PUT /api/grants/role` (via
+    /// [`DrivePolicies::refuse_sharing`]), **and** on the public-link path (via
     /// [`DrivePolicies::refuse_public_links`]). Enforcing only the first left
     /// a drive that forbade sharing outright still minting anonymous links,
     /// while the admin editor greyed `forbid_public_links` out as "already
     /// enforced by" this one.
     pub forbid_sharing: bool,
     /// Blocks grants whose subject has `users.is_external = true`. Enforced
-    /// at `magic_link_invite_service::resolve_or_create_recipient` and
-    /// `grant_handler::create_grant`.
+    /// in `grant_handler` (before an emailed recipient is provisioned, and
+    /// where either grant door writes) and at
+    /// `DriveManagementService::set_member_role`.
     pub forbid_external_sharing: bool,
     /// Blocks anonymous-link (token-share) creation on resources in this
     /// drive. Enforced at `share_service::create_shared_link`.
@@ -537,8 +538,9 @@ impl DrivePolicies {
     /// sharing of individual files; access happens through drive
     /// membership only."
     ///
-    /// Enforced at `grant_handler::create_grant` for File / Folder
-    /// resources. The Drive-resource branch of `/api/grants` and the
+    /// Enforced in `grant_handler` for File / Folder resources: early in
+    /// `create_grant`, and in `write_role`, where every grant on one item
+    /// is written. The Drive-resource branch of `/api/grants` and the
     /// `/api/drives/{id}/members` routes deliberately don't call this
     /// gate.
     ///
@@ -647,11 +649,10 @@ impl DrivePolicies {
 
     /// D5 `forbid_external_sharing` gate, shared by every entry point
     /// that creates a grant on a resource in this drive
-    /// (`grant_handler::create_grant`,
+    /// (`grant_handler`'s `write_role`,
     /// `DriveManagementService::set_member_role`). Each caller
-    /// resolves `is_external` from whichever source naturally fits
-    /// (the just-created `User` entity in the email path, a
-    /// `get_user_flags` probe in the user-by-id path); the gate
+    /// resolves `is_external` with a `get_user_flags` probe (a partner's
+    /// person always is, see `PartnerShareService::send`); the gate
     /// itself owns the decision + audit + canonical error so the
     /// shape stays in lockstep across surfaces. See `docs/plan/drive.md` §8.
     ///
@@ -698,12 +699,12 @@ impl DrivePolicies {
     /// different act and does not come here.
     ///
     /// One function because there are two callers, and they must not
-    /// drift: `grant_handler::create_grant` once its subject is
-    /// resolved, and `PartnerShareService::send` for a share with a
-    /// partner organization's person — which is reached by every door
-    /// that can write such a grant (`POST /api/grants` and
-    /// `PUT /api/grants/role`). The second door used to reach the
-    /// partner's server with no policy read at all.
+    /// drift: `grant_handler`'s `write_role`, and
+    /// `PartnerShareService::send` for a share with a partner
+    /// organization's person. `POST /api/grants` and
+    /// `PUT /api/grants/role` both write through `write_role`, which
+    /// hands a partner's person to `send`. The second door used to write
+    /// with no policy read at all.
     pub fn refuse_item_grant(&self, ctx: ItemGrantGateContext) -> Result<(), DomainError> {
         self.refuse_sharing(SharingGateContext {
             caller_id: ctx.caller_id,
@@ -724,6 +725,43 @@ impl DrivePolicies {
     }
 }
 
+/// Refuses a public link's token as the subject of a grant written by
+/// hand, whatever the drive's policies say.
+///
+/// A link is made and changed at `/api/shares`, where its password rule,
+/// its latest end date and the organization's link policy are applied
+/// (`ShareService::link_rules`). The grant doors know none of those. A
+/// token accepted there could lose its end date, or open a second item or
+/// a whole drive that the link was never made for.
+///
+/// Called by both ways to write a grant: `grant_handler`'s `write_role`
+/// and `DriveManagementService::set_member_role`. `ShareService` writes
+/// its own token grant and does not come here. Removing one stays
+/// possible everywhere.
+pub fn refuse_link_token_grant(
+    caller_id: Uuid,
+    subject: Subject,
+    resource: Resource,
+) -> Result<(), DomainError> {
+    let Subject::Token(token_id) = subject else {
+        return Ok(());
+    };
+    tracing::info!(
+        target: "audit",
+        event = "grant.rejected",
+        reason = "link_token_subject",
+        caller_id = %caller_id,
+        subject_id = %token_id,
+        resource_type = resource.type_str(),
+        resource_id = %resource.id(),
+        "👮🏻‍♂️ grant refused: a public link is not a grant subject",
+    );
+    Err(DomainError::operation_not_supported(
+        "Grant",
+        "Public links are created and changed on the link itself, not as a grant.",
+    ))
+}
+
 /// Audit / identity context for [`DrivePolicies::refuse_item_grant`].
 #[derive(Debug, Clone, Copy)]
 pub struct ItemGrantGateContext {
@@ -733,7 +771,7 @@ pub struct ItemGrantGateContext {
     /// partner's person always is (`users_ocm_shape`).
     pub subject_is_external: bool,
     /// The `stage` of the `forbid_external_sharing` audit line:
-    /// `"late_user"` (create_grant) or `"partner_share"`.
+    /// `"late_user"` (either grant door) or `"partner_share"`.
     pub stage: &'static str,
     /// `"file"` or `"folder"`.
     pub resource_type: &'static str,
@@ -787,9 +825,9 @@ pub struct SharingGateContext {
 
 /// Audit / identity context for [`DrivePolicies::refuse_public_links`].
 ///
-/// Single callsite today (`share_service::create_shared_link`), but the
-/// struct is the explicit contract so future surfaces (NextCloud OCS
-/// share, WebDAV public-link sigil, …) land with the same shape.
+/// Filled in where a link is made (`ShareService`) and where a grant is
+/// written (`grant_handler`'s `write_role`); a future surface lands with
+/// the same shape.
 #[derive(Debug, Clone, Copy)]
 pub struct PublicLinkGateContext {
     pub caller_id: Uuid,
@@ -863,6 +901,35 @@ mod item_grant_gate_tests {
         assert!(no_external.refuse_item_grant(ctx(true)).is_err());
         // A colleague is still fine on such a drive.
         assert!(no_external.refuse_item_grant(ctx(false)).is_ok());
+    }
+}
+
+#[cfg(test)]
+mod link_token_grant_tests {
+    use super::*;
+
+    // A public link's token was accepted as the subject of a grant and as
+    // a drive member. A link could so lose its end date, or open an item
+    // or a drive it was not made for, on a drive that forbids links. Both
+    // writers call this one function; it must refuse a token whatever
+    // the resource, and nobody else.
+    #[test]
+    fn a_link_token_is_never_a_grant_subject() {
+        let id = Uuid::from_u128(7);
+        for resource in [
+            Resource::File(id),
+            Resource::Folder(id),
+            Resource::Drive(id),
+        ] {
+            let err = refuse_link_token_grant(Uuid::nil(), Subject::Token(id), resource)
+                .expect_err("a token must be refused");
+            assert_eq!(
+                err.kind,
+                crate::common::errors::ErrorKind::UnsupportedOperation
+            );
+            assert!(refuse_link_token_grant(Uuid::nil(), Subject::User(id), resource).is_ok());
+            assert!(refuse_link_token_grant(Uuid::nil(), Subject::Group(id), resource).is_ok());
+        }
     }
 }
 

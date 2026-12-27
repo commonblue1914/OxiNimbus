@@ -1404,6 +1404,39 @@ it('reports a refused change on a colleague’s row through the general toast', 
 	expect(ui.notify).not.toHaveBeenCalled();
 });
 
+// Pin: what a refused end date leaves behind. The drive's rules now refuse a
+// change of it too, and the date input kept the refused date, so the list showed an end
+// date nobody had stored.
+it('puts the end date back to the stored one when a change is refused', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([
+		{
+			id: 'g-dated',
+			subject: { type: 'user', id: 'u-colleague' },
+			role: 'viewer',
+			expires_at: '2098-05-01T12:00:00Z'
+		}
+	]);
+	const refusal = new ApiError(
+		405,
+		'Method Not Allowed',
+		'/api/grants/role',
+		'UnsupportedOperation',
+		'This drive does not allow per-resource sharing.'
+	);
+	m(updateGrantRole).mockRejectedValueOnce(refusal);
+	await openWithContacts();
+	const row = (await screen.findByTestId('share-dialog-member-role-user-u-colleague'))
+		.parentElement as HTMLElement;
+	const date = row.querySelector('input[type="date"]') as HTMLInputElement;
+	const stored = date.value;
+	expect(stored).toMatch(/^2098-0[45]-\d\d$/);
+
+	await fireEvent.change(date, { target: { value: '2099-12-31' } });
+
+	await waitFor(() => expect(errorToast).toHaveBeenCalledWith(refusal));
+	await waitFor(() => expect(date.value).toBe(stored));
+});
+
 // Should the directory ever return the account behind a contact, the person
 // must not be listed twice, once as a colleague and once as a partner: the
 // plain row would let them be picked with nothing saying who they are.

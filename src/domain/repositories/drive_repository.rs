@@ -260,7 +260,7 @@ pub trait DriveRepository: Send + Sync + 'static {
     ///
     /// Every place that gates a grant by drive policy loads the bag
     /// here, so "which drive answers for this resource" is one rule
-    /// (`grant_handler::create_grant`, `PartnerShareService::send`).
+    /// (`grant_handler`'s two grant doors, `PartnerShareService::send`).
     async fn policies_for_resource(
         &self,
         resource: crate::domain::services::authorization::Resource,

@@ -3332,8 +3332,9 @@ export const listOnResource = <ThrowOnError extends boolean = false>(options: Op
  *
  * **Use this when:** the recipient may not exist yet, hasn't been told,
  * or this is the initial grant. The handler:
- * - resolves `subject` (User / Group / Token / Email — email lazily creates
- * an external user via `MagicLinkInviteService::resolve_or_create_recipient`),
+ * - resolves `subject` (User / Group / Email — email lazily creates
+ * an external user via `MagicLinkInviteService::resolve_or_create_recipient`;
+ * Token is refused, a public link is made at `POST /api/shares`),
  * - writes one role-grant row via `authz.set_role` (`ON CONFLICT UPDATE`),
  * - sends a share-notification email (magic-link arm for externals, plain
  * notification for internal users — both honour `notify_on_share` opt-out
@@ -3393,7 +3394,7 @@ export const listMyShares = <ThrowOnError extends boolean = false>(options?: Opt
  * Change an existing member's role on a resource — **silent**, no
  * invitation, no notification.
  *
- * **Use this when:** the subject is already known (user/group/token has
+ * **Use this when:** the subject is already known (user/group has
  * an existing grant or you've already informed them out-of-band) and you
  * just want to bump their role. Typical use is the management UI's
  * "Viewer → Editor" dropdown — you don't want a fresh share email
@@ -3409,6 +3410,9 @@ export const listMyShares = <ThrowOnError extends boolean = false>(options?: Opt
  * (`authz.set_role`, unique on `(subject, resource)`), so they are
  * indistinguishable in their effect on the role-grants table — the
  * difference is purely the social side-effects attached to `POST`.
+ * Both therefore refuse what the item's drive forbids, for a new grant
+ * and for a change to an existing one; its sharing rules never stop a
+ * grant from being removed.
  *
  * **Drive resources** (`resource.type == "drive"`) are routed through
  * `DriveManagementService.set_member_role` internally — the

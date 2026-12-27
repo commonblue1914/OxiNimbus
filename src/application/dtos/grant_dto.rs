@@ -221,6 +221,8 @@ pub enum SubjectInputDto {
     Group {
         id: Uuid,
     },
+    /// Always refused (`405`): a public link is made at `POST /api/shares`
+    /// and changed there.
     Token {
         id: Uuid,
     },

@@ -418,7 +418,12 @@
 		}
 	}
 
-	async function changeExpiry(g: OutgoingResourceGrant, item: OutgoingGrantItem, date: string) {
+	/** `false` when the change was refused: the end date is what it was. */
+	async function changeExpiry(
+		g: OutgoingResourceGrant,
+		item: OutgoingGrantItem,
+		date: string
+	): Promise<boolean> {
 		try {
 			const iso = expiryToIso(date || null);
 			await updateGrantRole(
@@ -429,8 +434,10 @@
 			);
 			g.expires_at = iso;
 			raw = [...raw];
+			return true;
 		} catch (e) {
 			shareChangeRefused(e, g.is_partner);
+			return false;
 		}
 	}
 
@@ -464,13 +471,16 @@
 		}
 	}
 
-	async function changeLinkExpiry(g: OutgoingResourceGrant, date: string) {
+	/** `false` when the change was refused: the end date is what it was. */
+	async function changeLinkExpiry(g: OutgoingResourceGrant, date: string): Promise<boolean> {
 		try {
 			await updateShare(g.subject_id, { expiresAt: date || null });
 			g.expires_at = expiryToIso(date || null);
 			raw = [...raw];
+			return true;
 		} catch (e) {
 			errorToast(e);
+			return false;
 		}
 	}
 
@@ -872,8 +882,13 @@
 													class="ms-menu__date"
 													data-testid={`shared-expiry-${grant.grant_id}-input`}
 													value={isoToDate(grant.expires_at)}
-													onchange={(e) =>
-														changeExpiry(grant, item, (e.currentTarget as HTMLInputElement).value)}
+													onchange={async (e) => {
+														const input = e.currentTarget;
+														// The input keeps the date that was picked, so
+														// after a refusal it is put back to the stored one.
+														if (!(await changeExpiry(grant, item, input.value)))
+															input.value = isoToDate(grant.expires_at);
+													}}
 												/>
 											</div>
 											<div class="ms-menu__sep"></div>
@@ -904,8 +919,12 @@
 													class="ms-menu__date"
 													data-testid={`shared-link-expiry-${grant.grant_id}-input`}
 													value={isoToDate(grant.expires_at)}
-													onchange={(e) =>
-														changeLinkExpiry(grant, (e.currentTarget as HTMLInputElement).value)}
+													onchange={async (e) => {
+														const input = e.currentTarget;
+														// As for a person above.
+														if (!(await changeLinkExpiry(grant, input.value)))
+															input.value = isoToDate(grant.expires_at);
+													}}
 												/>
 											</div>
 											<button
