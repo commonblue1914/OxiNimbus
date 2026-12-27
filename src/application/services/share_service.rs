@@ -23,11 +23,12 @@ use crate::{
         dtos::{
             pagination::PaginatedResponseDto,
             share_dto::{CreateShareDto, ShareDto, UpdateShareDto},
+            timestamp_helpers::epoch_to_datetime,
         },
         ports::{
             auth_ports::PasswordHasherPort,
             authorization_ports::AuthorizationEngine,
-            share_ports::{ShareStoragePort, ShareUseCase},
+            share_ports::{LinkChange, ShareStoragePort, ShareUseCase},
             storage_ports::FileReadPort,
         },
     },
@@ -123,6 +124,25 @@ pub struct ShareService {
 struct LinkRules {
     require_password: bool,
     max_days: Option<u32>,
+}
+
+/// The item a link is on and who is asking, as every link gate and its
+/// audit line need them.
+struct LinkItem {
+    caller_id: Uuid,
+    resource: Resource,
+}
+
+impl LinkItem {
+    fn new(caller_id: Uuid, item_type: &ShareItemType, item_id: Uuid) -> Self {
+        Self {
+            caller_id,
+            resource: match item_type {
+                ShareItemType::File => Resource::File(item_id),
+                ShareItemType::Folder => Resource::Folder(item_id),
+            },
+        }
+    }
 }
 
 /// Which anonymous door a token came through, for the audit line.
@@ -337,22 +357,88 @@ impl ShareService {
         )
     }
 
+    /// May this caller have a public link of this kind on this item at all?
+    ///
+    /// The one gate for making a link **and** for opening an existing one
+    /// wider ([`UpdateShareDto::widens`]). It used to run at creation only,
+    /// so a link that had ended could be given a new end date by a caller,
+    /// or on a drive, that could no longer have made it.
+    ///
+    /// Answers the rules the link's password and end date must meet; the
+    /// caller checks those, because they are read from the request.
+    async fn require_link_allowed(
+        &self,
+        item: &LinkItem,
+        permission: SharePermission,
+    ) -> Result<LinkRules, DomainError> {
+        let caller = Subject::User(item.caller_id);
+        let is_drop = permission == SharePermission::UploadOnly;
+
+        // AuthZ: only callers with `Share` on the resource may mint a
+        // public link. Without this gate, an ex-Viewer who kept a
+        // guessed UUID could launder a temporary read into a
+        // permanent anonymous URL that survives their own grant
+        // revocation. `Permission::Share` is bundled with the
+        // `owner` role only. `require` answers `not_found` to a caller who
+        // can't see the item (anti-enum, matches the shape used by every
+        // other share route) and `access_denied` to one who can. See
+        // `docs/plan/authz_audit/`.
+        self.authorization
+            .require(caller, Permission::Share, item.resource)
+            .await?;
+        // A drop writes into the folder on its creator's authority
+        // (`ShareDropService`), so the creator must hold that authority.
+        if is_drop {
+            self.authorization
+                .require(caller, Permission::Create, item.resource)
+                .await?;
+        }
+
+        // The tenant's policy first (may this organisation have links at
+        // all?), then the drive's. Checked after AuthZ so a caller with no
+        // right to the item learns nothing about either.
+        let policy = self.link_policy.effective().await?;
+        Self::refuse_if_tenant_forbids(&policy, permission, item)?;
+
+        // D5: `forbid_public_links` policy gate. The drive owner can
+        // disable anonymous-link creation on every resource in their
+        // drive without per-resource intervention. Lookup is one JOIN
+        // (`policies_for_resource` — single round-trip); the decision +
+        // audit + canonical error live on
+        // `DrivePolicies::refuse_public_links` so every public-link entry
+        // point (future NC OCS share, etc.) refuses with the same shape.
+        let (policies, rules) = self.link_rules(&policy, item).await?;
+        policies.refuse_public_links(crate::domain::entities::drive::PublicLinkGateContext {
+            caller_id: item.caller_id,
+            item_type: item.resource.type_str(),
+            item_id: item.resource.id(),
+        })?;
+
+        // Data protection (M3 phase D): a link that shows content must not
+        // hand out a file (or, for a folder, any file under it) that the
+        // organization's policy keeps inside. Checked here for a clear
+        // refusal; every visit is checked again by the engine, which
+        // also covers files added or relabelled later. An upload-only link
+        // shows nothing, so nothing leaves through it.
+        if !is_drop {
+            self.authorization
+                .require_egress_to(EgressAudience::PublicLink, caller, item.resource)
+                .await?;
+        }
+        Ok(rules)
+    }
+
     /// The tenant's and the drive's rules for a link on this item.
     async fn link_rules(
         &self,
         policy: &LinkPolicy,
-        item_type: &ShareItemType,
-        item_uuid: Uuid,
+        item: &LinkItem,
     ) -> Result<(crate::domain::entities::drive::DrivePolicies, LinkRules), DomainError> {
-        let policies = match item_type {
-            ShareItemType::File => self.drive_repository.get_policies_for_file(item_uuid).await,
-            ShareItemType::Folder => {
-                self.drive_repository
-                    .get_policies_for_folder(item_uuid)
-                    .await
-            }
-        }
-        .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
+        let policies = self
+            .drive_repository
+            .policies_for_resource(item.resource)
+            .await
+            .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
         let max_days = match (policy.max_expiry_days, policies.max_public_link_days) {
             (Some(t), Some(d)) => Some(t.min(d)),
             (t, d) => t.or(d),
@@ -368,9 +454,7 @@ impl ShareService {
     fn check_expiry_cap(
         rules: &LinkRules,
         requested: Option<chrono::DateTime<chrono::Utc>>,
-        caller_id: Uuid,
-        item_type: &'static str,
-        item_id: Uuid,
+        item: &LinkItem,
     ) -> Result<(), DomainError> {
         let Some(cap_days) = rules.max_days else {
             return Ok(());
@@ -391,9 +475,9 @@ impl ShareService {
             target: "audit",
             event = "drive.public_link_refused",
             reason = "expiry_over_cap",
-            caller_id = %caller_id,
-            item_type = item_type,
-            item_id = %item_id,
+            caller_id = %item.caller_id,
+            item_type = item.resource.type_str(),
+            item_id = %item.resource.id(),
             cap_days = cap_days,
             requested_expires_at = ?requested_secs,
             "👮🏻‍♂️ public link refused: expiry exceeds the cap",
@@ -404,14 +488,14 @@ impl ShareService {
         ))
     }
 
-    fn refuse_passwordless(caller_id: Uuid, item_type: &'static str, item_id: Uuid) -> DomainError {
+    fn refuse_passwordless(item: &LinkItem) -> DomainError {
         tracing::info!(
             target: "audit",
             event = "drive.public_link_refused",
             reason = "password_required",
-            caller_id = %caller_id,
-            item_type = item_type,
-            item_id = %item_id,
+            caller_id = %item.caller_id,
+            item_type = item.resource.type_str(),
+            item_id = %item.resource.id(),
             "👮🏻‍♂️ public link refused: a password is required here",
         );
         // Same error shape as `refuse_public_links` — a client that
@@ -423,8 +507,7 @@ impl ShareService {
     fn refuse_if_tenant_forbids(
         policy: &LinkPolicy,
         permission: SharePermission,
-        caller_id: Uuid,
-        item_id: &str,
+        item: &LinkItem,
     ) -> Result<(), DomainError> {
         let (reason, message) = if !policy.links_enabled {
             (
@@ -443,10 +526,10 @@ impl ShareService {
             target: "audit",
             event = "share.rejected",
             reason = reason,
-            caller_id = %caller_id,
-            item_id = %item_id,
+            caller_id = %item.caller_id,
+            item_id = %item.resource.id(),
             tenant_id = %LinkPolicyService::tenant_for_audit(),
-            "👮🏻‍♂️ public-link creation refused by the tenant's link policy",
+            "👮🏻‍♂️ public link refused by the tenant's link policy",
         );
         Err(DomainError::operation_not_supported("Share", message))
     }
@@ -789,66 +872,10 @@ impl ShareUseCase for ShareService {
 
         self.verify_item_exists(&dto.item_id, &item_type).await?;
 
-        // AuthZ: only callers with `Share` on the resource may mint a
-        // public link. Without this gate, an ex-Viewer who kept a
-        // guessed UUID could launder a temporary read into a
-        // permanent anonymous URL that survives their own grant
-        // revocation. `Permission::Share` is bundled with the
-        // `owner` and `editor` role_grants only. `require` returns
-        // `not_found` on denial (anti-enum, matches the shape used
-        // by every other share route). See `docs/plan/authz_audit/`.
         let item_uuid = Uuid::parse_str(&dto.item_id)
             .map_err(|_| ShareServiceError::Validation("Invalid item UUID".to_string()))?;
-        let resource = match item_type {
-            ShareItemType::File => Resource::File(item_uuid),
-            ShareItemType::Folder => Resource::Folder(item_uuid),
-        };
-        self.authorization
-            .require(Subject::User(user_id), Permission::Share, resource)
-            .await?;
-        // A drop writes into the folder on its creator's authority
-        // (`ShareDropService`), so the creator must hold that authority.
-        if is_drop {
-            self.authorization
-                .require(Subject::User(user_id), Permission::Create, resource)
-                .await?;
-        }
-
-        // The tenant's policy first (may this organisation have links at
-        // all?), then the drive's. Checked after AuthZ so a caller with no
-        // right to the item learns nothing about either.
-        let policy = self.link_policy.effective().await?;
-        Self::refuse_if_tenant_forbids(&policy, permission, user_id, &dto.item_id)?;
-
-        // D5: `forbid_public_links` policy gate. The drive owner can
-        // disable anonymous-link creation on every resource in their
-        // drive without per-resource intervention. Lookup is one JOIN
-        // (`get_policies_for_file` / `_for_folder` — single round-trip);
-        // the decision + audit + canonical error live on
-        // `DrivePolicies::refuse_public_links` so every public-link entry
-        // point (future NC OCS share, etc.) refuses with the same shape.
-        let (policies, rules) = self.link_rules(&policy, &item_type, item_uuid).await?;
-        let item_type_str: &'static str = match item_type {
-            ShareItemType::File => "file",
-            ShareItemType::Folder => "folder",
-        };
-        policies.refuse_public_links(crate::domain::entities::drive::PublicLinkGateContext {
-            caller_id: user_id,
-            item_type: item_type_str,
-            item_id: item_uuid,
-        })?;
-
-        // Data protection (M3 phase D): a link that shows content must not
-        // hand out a file (or, for a folder, any file under it) that the
-        // organization's policy keeps inside. Checked at creation for a
-        // clear refusal; every visit is checked again by the engine, which
-        // also covers files added or relabelled later. An upload-only link
-        // shows nothing, so nothing leaves through it.
-        if !is_drop {
-            self.authorization
-                .require_egress_to(EgressAudience::PublicLink, Subject::User(user_id), resource)
-                .await?;
-        }
+        let item = LinkItem::new(user_id, &item_type, item_uuid);
+        let rules = self.require_link_allowed(&item, permission).await?;
 
         // A link may exist (checked above) — now: may it be handed out
         // without a secret, and may it outlive the cap? Each rule is the
@@ -865,9 +892,9 @@ impl ShareUseCase for ShareService {
         // (The tenant's `links_enabled` is the exception: it closes
         // existing links too, see `resolve_token`.)
         if rules.require_password && dto.password.as_deref().unwrap_or("").is_empty() {
-            return Err(Self::refuse_passwordless(user_id, item_type_str, item_uuid));
+            return Err(Self::refuse_passwordless(&item));
         }
-        Self::check_expiry_cap(&rules, dto.expires_at, user_id, item_type_str, item_uuid)?;
+        Self::check_expiry_cap(&rules, dto.expires_at, &item)?;
 
         let password_hash = match dto.password.filter(|p| !p.is_empty()) {
             Some(p) => Some(self.hash_password_async(&p).await?),
@@ -993,7 +1020,7 @@ impl ShareUseCase for ShareService {
         dto: UpdateShareDto,
     ) -> Result<ShareDto, DomainError> {
         // SECURITY: ownership-verified lookup — prevents IDOR
-        let mut share = self.fetch_owned_share(id, requester_id).await?;
+        let share = self.fetch_owned_share(id, requester_id).await?;
         let is_drop = share.is_drop();
 
         if is_drop && dto.max_downloads.is_some() {
@@ -1017,104 +1044,90 @@ impl ShareUseCase for ShareService {
         // The rules a NEW link here would have to meet also bind a change
         // to an existing one: without this, "password required" was a rule
         // one `PUT {"password": ""}` away from not applying.
+        //
+        // A change that opens the link wider needs everything a new link
+        // needs: the caller may still share the item, and links are still
+        // allowed on it. The result is then held to the rules as a whole,
+        // so an old link without a password can't be extended where one is
+        // mandatory by not mentioning it. Any other change skips that gate
+        // and meets the rules only in what it sets, so its creator can
+        // narrow a link that could no longer be made: refusing that would
+        // keep the wider link.
         let item_uuid = Uuid::parse_str(share.item_id())
             .map_err(|_| ShareServiceError::Validation("Invalid item UUID".to_string()))?;
-        let item_type_str: &'static str = match share.item_type() {
-            ShareItemType::File => "file",
-            ShareItemType::Folder => "folder",
+        let item = LinkItem::new(requester_id, share.item_type(), item_uuid);
+        let widens = dto.widens(&share);
+        let rules = if widens {
+            self.require_link_allowed(&item, share.permission()).await?
+        } else {
+            let policy = self.link_policy.effective().await?;
+            self.link_rules(&policy, &item).await?.1
         };
-        let policy = self.link_policy.effective().await?;
-        let (_, rules) = self
-            .link_rules(&policy, share.item_type(), item_uuid)
-            .await?;
-        if rules.require_password && dto.password.as_deref() == Some("") {
-            return Err(Self::refuse_passwordless(
-                requester_id,
-                item_type_str,
-                item_uuid,
-            ));
+        let keeps_password = match dto.password.as_deref() {
+            Some(password) => !password.is_empty(),
+            None => share.has_password(),
+        };
+        if rules.require_password && !keeps_password && (widens || dto.password.is_some()) {
+            return Err(Self::refuse_passwordless(&item));
         }
-        if dto.expires_at.is_some() {
-            Self::check_expiry_cap(
-                &rules,
-                dto.expires_at,
-                requester_id,
-                item_type_str,
-                item_uuid,
-            )?;
+        if widens || dto.expires_at.is_some() {
+            let ends = dto.expires_at.or(share.expires_at().map(epoch_to_datetime));
+            Self::check_expiry_cap(&rules, ends, &item)?;
+        }
+
+        if dto.max_downloads == Some(Some(0)) {
+            return Err(ShareServiceError::Validation(
+                "max_downloads must be at least 1".to_string(),
+            )
+            .into());
+        }
+        if dto.max_file_bytes == Some(0)
+            || dto.max_total_bytes == Some(Some(0))
+            || dto.max_files == Some(Some(0))
+        {
+            return Err(ShareServiceError::Validation(
+                "max_file_bytes, max_total_bytes and max_files must be at least 1".to_string(),
+            )
+            .into());
         }
 
         // Update password if provided (async, semaphore-bounded). The
         // unlock cookies already handed out stop working with it: they are
         // bound to the hash they were issued against.
-        if let Some(password) = dto.password {
-            let password_hash = if password.is_empty() {
-                None
-            } else {
-                Some(self.hash_password_async(&password).await?)
-            };
-            share = share.with_password(password_hash);
-        }
+        let password_hash = match dto.password {
+            None => None,
+            Some(password) if password.is_empty() => Some(None),
+            Some(password) => Some(Some(self.hash_password_async(&password).await?)),
+        };
 
-        if let Some(limit) = dto.max_downloads {
-            if limit == Some(0) {
-                return Err(ShareServiceError::Validation(
-                    "max_downloads must be at least 1".to_string(),
-                )
-                .into());
-            }
-            share = share.with_max_downloads(limit);
-        }
-
-        let new_expires_at = dto.expires_at;
-        if is_drop {
-            if dto.max_file_bytes == Some(0)
-                || dto.max_total_bytes == Some(Some(0))
-                || dto.max_files == Some(Some(0))
-            {
-                return Err(ShareServiceError::Validation(
-                    "max_file_bytes, max_total_bytes and max_files must be at least 1".to_string(),
-                )
-                .into());
-            }
-            // A drop has no grant; its expiry is stored with its limits.
-            self.share_repository
-                .update_drop(
-                    share.id(),
-                    new_expires_at,
-                    dto.max_file_bytes,
-                    dto.max_total_bytes,
-                    dto.max_files,
-                )
-                .await?;
-        } else if dto.expires_at.is_some() {
-            // Expiry is managed at the grant level; update all grants for
-            // this token. `dto.expires_at` already arrives as `DateTime<Utc>`.
-            self.authorization
-                .set_expiry_for_subject(Subject::Token(share.id()), new_expires_at)
-                .await
-                .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
-        }
-
+        // A date before 1970 means "ended" as 1970 does, and the database
+        // can't hold every one of them.
+        let expires_at = dto
+            .expires_at
+            .map(|ends| ends.max(chrono::DateTime::UNIX_EPOCH));
         let updated_share = self
             .share_repository
-            .update_share(&share)
-            .await
-            .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
-
-        if is_drop {
-            // Re-read: the limits live beside the share row.
-            let fresh = self.fetch_owned_share(id, requester_id).await?;
-            return Ok(ShareDto::from_entity(&fresh, &self.base_url));
+            .change_link(
+                share.id(),
+                LinkChange {
+                    password_hash,
+                    max_downloads: dto.max_downloads,
+                    expires_at,
+                    max_file_bytes: dto.max_file_bytes,
+                    max_total_bytes: dto.max_total_bytes,
+                    max_files: dto.max_files,
+                },
+            )
+            .await?;
+        if expires_at.is_some() {
+            // The end date is on the token's grant, and the engine caches
+            // its answers per grant: ending a link must close it now, not
+            // when the cached answer runs out.
+            self.authorization
+                .invalidate_cascade_grant_cache_all()
+                .await;
         }
-
-        // Use the requested expires_at for the response (subquery in update_share
-        // runs before set_expiry_for_subject committed, so entity may lag).
-        let mut response = ShareDto::from_entity(&updated_share, &self.base_url);
-        if dto.expires_at.is_some() {
-            response.expires_at = dto.expires_at;
-        }
-        Ok(response)
+        Ok(ShareDto::from_entity(&updated_share, &self.base_url))
     }
 
     async fn delete_shared_link(&self, id: Uuid, requester_id: Uuid) -> Result<(), DomainError> {
@@ -1210,7 +1223,7 @@ impl ShareUseCase for ShareService {
 mod tests {
     use super::*;
     use crate::application::ports::auth_ports::PasswordHasherPort;
-    use crate::application::ports::share_ports::ShareStoragePort;
+    use crate::application::ports::share_ports::{LinkChange, ShareStoragePort};
     use crate::application::ports::storage_ports::FileReadPort;
     use crate::common::config::AppConfig;
     use crate::domain::repositories::folder_repository::FolderRepository;
@@ -1382,24 +1395,27 @@ mod tests {
             requester_id: Uuid,
             dto: UpdateShareDto,
         ) -> Result<ShareDto, DomainError> {
-            let mut share = self
-                .share_repository
+            self.share_repository
                 .find_share_by_id_for_user(id, requester_id)
                 .await
                 .map_err(|e| {
                     ShareServiceError::NotFound(format!("Share {} not found: {}", id, e))
                 })?;
-            if let Some(password) = dto.password {
-                let hash = if password.is_empty() {
-                    None
-                } else {
-                    Some(self.hash_password_async(&password).await?)
-                };
-                share = share.with_password(hash);
-            }
+            let password_hash = match dto.password {
+                None => None,
+                Some(password) if password.is_empty() => Some(None),
+                Some(password) => Some(Some(self.hash_password_async(&password).await?)),
+            };
             let updated = self
                 .share_repository
-                .update_share(&share)
+                .change_link(
+                    id,
+                    LinkChange {
+                        password_hash,
+                        max_downloads: dto.max_downloads,
+                        ..Default::default()
+                    },
+                )
                 .await
                 .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
             Ok(ShareDto::from_entity(&updated, &self.base_url))
@@ -1478,9 +1494,8 @@ mod tests {
             if share.is_expired() {
                 return Err(ShareServiceError::Expired.into());
             }
-            let updated = share.increment_access_count();
             self.share_repository
-                .update_share(&updated)
+                .increment_access_count(token)
                 .await
                 .map_err(|e| ShareServiceError::Repository(e.to_string()))?;
             Ok(())
@@ -1859,17 +1874,33 @@ mod tests {
             Ok(true)
         }
 
-        async fn update_share(&self, share: &Share) -> Result<Share, DomainError> {
+        async fn change_link(&self, id: Uuid, change: LinkChange) -> Result<Share, DomainError> {
             let mut shares = self.shares.lock().unwrap();
-
-            let id_str = share.id().to_string();
-            if !shares.contains_key(&id_str) {
-                return Err(DomainError::not_found("Share", &id_str));
+            let id_str = id.to_string();
+            let share = shares
+                .get_mut(&id_str)
+                .ok_or_else(|| DomainError::not_found("Share", &id_str))?;
+            if let Some(hash) = change.password_hash {
+                *share = share.clone().with_password(hash);
             }
-
-            shares.insert(id_str, share.clone());
-
+            if let Some(limit) = change.max_downloads {
+                *share = share.clone().with_max_downloads(limit);
+            }
             Ok(share.clone())
+        }
+
+        async fn increment_access_count(&self, token: &str) -> Result<u64, DomainError> {
+            let mut shares = self.shares.lock().unwrap();
+            match shares
+                .values_mut()
+                .find(|s| s.token() == token && !s.is_expired())
+            {
+                Some(share) => {
+                    *share = share.clone().increment_access_count();
+                    Ok(1)
+                }
+                None => Ok(0),
+            }
         }
 
         async fn find_shares_by_user(

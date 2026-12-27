@@ -175,7 +175,7 @@ it (one streamed `ltree` walk that stops at the first file kept in):
 
 | Door | Outcome when something inside must stay in |
 |---|---|
-| `POST /api/shares` (public link, file or folder) | `403 DataProtectionBlocked` |
+| `POST /api/shares` (public link, file or folder), and `PUT /api/shares/{id}` when it opens the link wider | `403 DataProtectionBlocked` |
 | `POST /api/grants`, `PUT /api/grants/role` to an external user | `403 DataProtectionBlocked` |
 | a file link's landing `GET /api/s/{token}` and its password check | `403 DataProtectionBlocked` |
 | `GET /api/folders/{id}/download` (ZIP) for an outside caller | `403 DataProtectionBlocked` |

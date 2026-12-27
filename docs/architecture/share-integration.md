@@ -29,7 +29,7 @@ What used to live on the share row but is now resolved through ReBAC:
 | `POST` | `/api/shares/` | Create a new share |
 | `GET` | `/api/shares/` | List current user's shares |
 | `GET` | `/api/shares/{id}` | Fetch one share |
-| `PUT` | `/api/shares/{id}` | Update permissions, password, or expiration |
+| `PUT` | `/api/shares/{id}` | Update password, expiration or limits. Opening the link wider needs what a new link needs: [Changing a link](public-links-and-drops.md#changing-a-link) |
 | `DELETE` | `/api/shares/{id}` | Delete a share |
 
 ### Public access routes

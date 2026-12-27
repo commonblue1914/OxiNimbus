@@ -3148,38 +3148,6 @@ impl AuthorizationEngine for PgAclEngine {
         rows.into_iter().map(Self::row_to_grant).collect()
     }
 
-    async fn set_expiry_for_subject(
-        &self,
-        subject: Subject,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<(), DomainError> {
-        sqlx::query(
-            "UPDATE storage.role_grants SET expires_at = $3 \
-             WHERE subject_type = $1 AND subject_id = $2",
-        )
-        .bind(subject.type_str())
-        .bind(subject.id())
-        .bind(expires_at)
-        .execute(self.pool.as_ref())
-        .await
-        .map_err(|e| {
-            DomainError::internal_error("PgAcl", format!("set_expiry_for_subject: {e}"))
-        })?;
-
-        // Same immediacy contract as `set_role` / `clear_role`: this is a
-        // DIRECT grant mutation, so it must take effect on the next check
-        // rather than riding the 30 s TTL reserved for indirect changes.
-        //
-        // It matters most in the direction that tightens: shortening a public
-        // share's expiry to a past instant IS a revocation, and the owner
-        // doing it has every reason to expect the link to stop working now.
-        // The subject is not necessarily a File/Folder grant holder, so flush
-        // unconditionally — the query above is subject-wide and we do not
-        // know which resources it touched.
-        self.invalidate_cascade_grant_cache_all().await;
-        Ok(())
-    }
-
     async fn purge_expired_grants(&self, grace_days: u32) -> Result<u64, DomainError> {
         // Uses the partial index `idx_role_grants_expires_at` (migration
         // 20260730000000), which covers `WHERE expires_at IS NOT NULL`

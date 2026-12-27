@@ -174,7 +174,8 @@ pub struct DrivePolicies {
     /// `DriveManagementService::set_member_role`.
     pub forbid_external_sharing: bool,
     /// Blocks anonymous-link (token-share) creation on resources in this
-    /// drive. Enforced at `share_service::create_shared_link`.
+    /// drive, and opening an existing one wider. Enforced at
+    /// `share_service::require_link_allowed`.
     pub forbid_public_links: bool,
     /// Blocks MOVE when `src.drive_id != dst.drive_id`. Enforced at the
     /// move endpoints. Lands paired with D6's cross-drive move work.
@@ -231,7 +232,8 @@ pub struct DrivePolicies {
     pub read_only: bool,
     /// Cap, in days, on how long an anonymous link in this drive may live.
     /// `None` = no cap, which is the LAXEST value — a link that never
-    /// expires is permitted. Enforced at `share_service::create_shared_link`.
+    /// expires is permitted. Enforced in `share_service` for a new link and
+    /// for a change to one (`check_expiry_cap`).
     ///
     /// The first non-boolean knob. Note the expiry it constrains lives on
     /// `storage.role_grants.expires_at` for the token grant, NOT on
@@ -239,8 +241,8 @@ pub struct DrivePolicies {
     /// `20260601000000_rebac_expiry_and_perms_cleanup.sql`.
     pub max_public_link_days: Option<u32>,
     /// Requires every anonymous link in this drive to carry a password.
-    /// Enforced at `share_service::create_shared_link`; the corresponding
-    /// state is `storage.shares.password_hash IS NOT NULL`.
+    /// Enforced in `share_service` for a new link and for a change to one;
+    /// the corresponding state is `storage.shares.password_hash IS NOT NULL`.
     pub require_public_link_password: bool,
 }
 
@@ -479,8 +481,9 @@ impl DrivePolicies {
     }
 
     /// D5 `forbid_public_links` gate, used by every entry point that
-    /// mints an anonymous token-share on a resource in this drive
-    /// (`share_service::create_shared_link` today; future protocol
+    /// mints an anonymous token-share on a resource in this drive, or
+    /// opens an existing one wider
+    /// (`share_service::require_link_allowed` today; future protocol
     /// surfaces — e.g. NextCloud OCS share — must call this too). The
     /// gate owns the decision + audit + canonical error so the
     /// rejection shape stays in lockstep across surfaces. See
@@ -525,7 +528,7 @@ impl DrivePolicies {
             caller_id = %ctx.caller_id,
             item_type = ctx.item_type,
             item_id = %ctx.item_id,
-            "👮🏻‍♂️ public-link creation refused",
+            "👮🏻‍♂️ public link refused by drive policy",
         );
         Err(DomainError::operation_not_supported("Share", message))
     }

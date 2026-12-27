@@ -321,6 +321,23 @@ HTTP 403
 [Asserts]
 jsonpath "$.error_type" == "DataProtectionBlocked"
 
+# ...and the old link on the card file may be narrowed but not opened
+# wider. A change to a link used to skip this check, so its owner could go
+# on adding downloads to a link that could no longer be made.
+PUT {{base_url}}/api/shares/{{card_link_id}}
+Authorization: Bearer {{mia_token}}
+Content-Type: application/json
+{ "max_downloads": 5 }
+HTTP 200
+
+PUT {{base_url}}/api/shares/{{card_link_id}}
+Authorization: Bearer {{mia_token}}
+Content-Type: application/json
+{ "max_downloads": 6 }
+HTTP 403
+[Asserts]
+jsonpath "$.error_type" == "DataProtectionBlocked"
+
 # ...but the clean file goes out.
 POST {{base_url}}/api/shares
 Authorization: Bearer {{mia_token}}
