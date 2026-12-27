@@ -471,7 +471,10 @@ pub async fn create_grant(
     params(("id" = String, Path, description = "Grant UUID")),
     responses(
         (status = 204, description = "Grant revoked (or did not exist)"),
-        (status = 404, description = "Caller lacks Share permission on the underlying resource", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 400, description = "Drive member: the drive would be left without an owner", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller can see the resource but not share it (for a drive: not manage its members)", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "The caller has no access to the resource", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Drive member: a personal drive, or a policy that locks the drive's owners", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "grants"
 )]
@@ -503,12 +506,11 @@ pub async fn revoke_grant(
     // drive grants — drive membership mutations always require current
     // Manage on the drive, even if you granted the row originally and
     // were later demoted.
+    //
+    // `remove_member` deletes the row itself, after its checks. Nothing may
+    // be deleted here first: a delete ahead of the call stands even when
+    // the call refuses.
     if let Resource::Drive(drive_id) = resource {
-        // Also revoke the legacy access_grants row for the dual-write
-        // window — `remove_member` handles the role_grants side.
-        if let Err(e) = authz.revoke(grant_id).await {
-            return AppError::from(e).into_response();
-        }
         if let Err(e) = state
             .drive_management_service
             .remove_member(caller_id, false, drive_id, subject)

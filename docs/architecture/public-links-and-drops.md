@@ -27,6 +27,8 @@ page is how they became safe there.
 5. **An anonymous upload is bounded four ways:** a per-file cap (always),
    the link's total and file-count caps (optional), the folder's drive,
    user and tenant quotas, and a rate limit.
+6. **Opening a link wider is like making a new one.** See
+   [Changing a link](#changing-a-link).
 
 ## Tenant isolation
 
@@ -60,8 +62,8 @@ row per tenant; no row means the default for the server's mode.
 |---|---|---|---|
 | `links_enabled` | Links may be created; existing ones open | `false` | `true` |
 | `drops_enabled` | Upload-only links (needs `links_enabled`) | `false` | `true` |
-| `require_password` | Every new or changed link must have a password; one cannot be removed | `false` | `false` |
-| `max_expiry_days` | A new or changed link must expire within this many days | none | none |
+| `require_password` | A new link must have a password, and so must one that a change opens wider; a password cannot be removed | `false` | `false` |
+| `max_expiry_days` | A new link must end within this many days, and so must one that a change opens wider or gives an end date | none | none |
 
 - **Switching links off closes them at once, and keeps them.** Existing
   links answer 404, open visitor sessions stop working (the ring is
@@ -71,7 +73,8 @@ row per tenant; no row means the default for the server's mode.
 - **`require_password` and `max_expiry_days` bind new and changed links.**
   Links that already exist are not revoked retroactively; an
   administrator who wants that switches links off, or the owners delete
-  them.
+  them. What a change to one has to meet is under
+  [Changing a link](#changing-a-link).
 - A change is audited (`tenancy.link_policy_set`) and reaches other
   server processes within 15 s (per-tenant cache in `LinkPolicyService`).
 
@@ -84,6 +87,22 @@ row per tenant; no row means the default for the server's mode.
 | Permission | `shares.permission`: `read` or `upload_only` | fixed at creation; a drop must be on a folder |
 | Download limit | `max_downloads` (read links) | counted per download; link closes at the limit |
 | Revocation | `DELETE /api/shares/{id}` | immediate: the row and its token grant go in one step; the next request with the token or with a session from it fails |
+
+## Changing a link
+
+`PUT /api/shares/{id}` is open to the link's creator. What it asks
+depends on the direction (`UpdateShareDto::widens`):
+
+| The change | What it needs |
+|---|---|
+| **Opens the link wider**: a later end date, no password where there was one, a higher or removed download limit or drop limit | Everything a new link needs, by the same function (`ShareService::require_link_allowed`): the caller may still share the item (404, or 403 if they can see it), the organization has links on (and upload-only links, for a drop), the drive allows them (`forbid_public_links`, `forbid_sharing`), data protection lets a read link's item out. The link as it would then be must also have a password and an end date where those are mandatory, mentioned in the request or not (405). |
+| **Anything else**: an earlier end date, a new password, a lower limit | Only the password and end-date rules, for what the request sets. It works after links are switched off, and after the creator has left the drive: refusing it would keep the wider link. |
+
+Without the first row, a rule against links bound new links only: one
+that had ended, or was full, could be opened again. A request that does
+both is refused as a whole, and an allowed one is stored whole or not at
+all (`ShareStoragePort::change_link`): a higher limit may be allowed only
+together with the new end date. Pinned in `tests/api/link_changes.hurl`.
 
 ## Drops
 
@@ -148,6 +167,7 @@ Pinned in `tests/api/link_controls_and_drops.hurl` § I.
 | What | Where |
 |---|---|
 | Every control, the drop surface, caps, quota, rate limit, policy, owner departure (single tenant) | `tests/api/link_controls_and_drops.hurl` |
+| Changing a link after the drive's or the organization's rules changed, or after its creator left the drive | `tests/api/link_changes.hurl`, `UpdateShareDto::widens` unit tests |
 | Two tenants: token, ring and unlock cookie of one refused on the other; default-off policy; a drop's bytes and rows land in its tenant; audit reasons | `tests/multitenant/50_links_and_drops.hurl` + DB, blob and log checks in `run.sh`; M1 pins in `10_two_tenants.hurl` |
 | Row-level security on the four tables with the runtime role | `tests/multi_tenant_db_isolation.rs` step 10 |
 | Reservation: each cap, release, expiry, 20 concurrent visitors for 3 slots, provenance | `share_drop_pg_repository.rs` (`--features integration_tests`) |

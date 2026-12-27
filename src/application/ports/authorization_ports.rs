@@ -426,17 +426,6 @@ pub trait AuthorizationEngine: Send + Sync + 'static {
         reverse: bool,
     ) -> Result<(Vec<OutgoingResourceSummary>, Option<GrantCursor>), DomainError>;
 
-    /// Update `expires_at` for every role grant belonging to `subject`.
-    /// Used by `share_service` when a token-share's expiry is refreshed —
-    /// the subject (token) maps to a small fixed set of role grants, so a
-    /// single UPDATE covers them. Resource-scoped expiry changes go through
-    /// `set_role` (which carries `expires_at` as part of its UPSERT).
-    async fn set_expiry_for_subject(
-        &self,
-        subject: Subject,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<(), DomainError>;
-
     /// Delete every row from `storage.role_grants` whose `expires_at` is
     /// more than `grace_days` in the past. Returns the count of rows
     /// removed.
@@ -564,13 +553,6 @@ pub(crate) mod test_support {
             _: &str,
             _: bool,
         ) -> Result<(Vec<OutgoingResourceSummary>, Option<GrantCursor>), DomainError> {
-            unimplemented!()
-        }
-        async fn set_expiry_for_subject(
-            &self,
-            _: Subject,
-            _: Option<chrono::DateTime<chrono::Utc>>,
-        ) -> Result<(), DomainError> {
             unimplemented!()
         }
         async fn purge_expired_grants(&self, _: u32) -> Result<u64, DomainError> {

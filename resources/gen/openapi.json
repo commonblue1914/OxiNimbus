@@ -16922,8 +16922,38 @@
           "204": {
             "description": "Grant revoked (or did not exist)"
           },
+          "400": {
+            "description": "Drive member: the drive would be left without an owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The caller can see the resource but not share it (for a drive: not manage its members)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Caller lacks Share permission on the underlying resource",
+            "description": "The caller has no access to the resource",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "Drive member: a personal drive, or a policy that locks the drive's owners",
             "content": {
               "application/json": {
                 "schema": {
@@ -24102,8 +24132,38 @@
               }
             }
           },
+          "400": {
+            "description": "Not a valid id, a limit of 0, or a limit this kind of link does not have",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The change opens the link wider, and the caller can see the item but not share it, or data protection keeps it inside the organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "404": {
-            "description": "Share not found",
+            "description": "Share not found, or the change opens the link wider and the caller has lost access to the item",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "405": {
+            "description": "The organization's or the drive's link rules refuse the change",
             "content": {
               "application/json": {
                 "schema": {
@@ -29887,7 +29947,7 @@
           },
           "forbid_public_links": {
             "type": "boolean",
-            "description": "Blocks anonymous-link (token-share) creation on resources in this\ndrive. Enforced at `share_service::create_shared_link`.",
+            "description": "Blocks anonymous-link (token-share) creation on resources in this\ndrive, and opening an existing one wider. Enforced at\n`share_service::require_link_allowed`.",
             "default": false
           },
           "forbid_sharing": {
@@ -29911,7 +29971,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Cap, in days, on how long an anonymous link in this drive may live.\n`None` = no cap, which is the LAXEST value — a link that never\nexpires is permitted. Enforced at `share_service::create_shared_link`.\n\nThe first non-boolean knob. Note the expiry it constrains lives on\n`storage.role_grants.expires_at` for the token grant, NOT on\n`storage.shares` — that column was dropped in\n`20260601000000_rebac_expiry_and_perms_cleanup.sql`.",
+            "description": "Cap, in days, on how long an anonymous link in this drive may live.\n`None` = no cap, which is the LAXEST value — a link that never\nexpires is permitted. Enforced in `share_service` for a new link and\nfor a change to one (`check_expiry_cap`).\n\nThe first non-boolean knob. Note the expiry it constrains lives on\n`storage.role_grants.expires_at` for the token grant, NOT on\n`storage.shares` — that column was dropped in\n`20260601000000_rebac_expiry_and_perms_cleanup.sql`.",
             "default": null,
             "minimum": 0
           },
@@ -29922,7 +29982,7 @@
           },
           "require_public_link_password": {
             "type": "boolean",
-            "description": "Requires every anonymous link in this drive to carry a password.\nEnforced at `share_service::create_shared_link`; the corresponding\nstate is `storage.shares.password_hash IS NOT NULL`.",
+            "description": "Requires every anonymous link in this drive to carry a password.\nEnforced in `share_service` for a new link and for a change to one;\nthe corresponding state is `storage.shares.password_hash IS NOT NULL`.",
             "default": false
           }
         }

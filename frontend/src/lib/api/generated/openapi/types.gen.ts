@@ -2787,7 +2787,8 @@ export type DrivePolicies = {
     forbid_owner_role_change?: boolean;
     /**
      * Blocks anonymous-link (token-share) creation on resources in this
-     * drive. Enforced at `share_service::create_shared_link`.
+     * drive, and opening an existing one wider. Enforced at
+     * `share_service::require_link_allowed`.
      */
     forbid_public_links?: boolean;
     /**
@@ -2830,7 +2831,8 @@ export type DrivePolicies = {
     /**
      * Cap, in days, on how long an anonymous link in this drive may live.
      * `None` = no cap, which is the LAXEST value — a link that never
-     * expires is permitted. Enforced at `share_service::create_shared_link`.
+     * expires is permitted. Enforced in `share_service` for a new link and
+     * for a change to one (`check_expiry_cap`).
      *
      * The first non-boolean knob. Note the expiry it constrains lives on
      * `storage.role_grants.expires_at` for the token grant, NOT on
@@ -2862,8 +2864,8 @@ export type DrivePolicies = {
     read_only?: boolean;
     /**
      * Requires every anonymous link in this drive to carry a password.
-     * Enforced at `share_service::create_shared_link`; the corresponding
-     * state is `storage.shares.password_hash IS NOT NULL`.
+     * Enforced in `share_service` for a new link and for a change to one;
+     * the corresponding state is `storage.shares.password_hash IS NOT NULL`.
      */
     require_public_link_password?: boolean;
 };
@@ -18064,9 +18066,21 @@ export type RevokeGrantData = {
 
 export type RevokeGrantErrors = {
     /**
-     * Caller lacks Share permission on the underlying resource
+     * Drive member: the drive would be left without an owner
+     */
+    400: ApiErrorBody;
+    /**
+     * The caller can see the resource but not share it (for a drive: not manage its members)
+     */
+    403: ApiErrorBody;
+    /**
+     * The caller has no access to the resource
      */
     404: ApiErrorBody;
+    /**
+     * Drive member: a personal drive, or a policy that locks the drive's owners
+     */
+    405: ApiErrorBody;
 };
 
 export type RevokeGrantError = RevokeGrantErrors[keyof RevokeGrantErrors];
@@ -21758,9 +21772,21 @@ export type UpdateSharedLinkData = {
 
 export type UpdateSharedLinkErrors = {
     /**
-     * Share not found
+     * Not a valid id, a limit of 0, or a limit this kind of link does not have
+     */
+    400: ApiErrorBody;
+    /**
+     * The change opens the link wider, and the caller can see the item but not share it, or data protection keeps it inside the organization
+     */
+    403: ApiErrorBody;
+    /**
+     * Share not found, or the change opens the link wider and the caller has lost access to the item
      */
     404: ApiErrorBody;
+    /**
+     * The organization's or the drive's link rules refuse the change
+     */
+    405: ApiErrorBody;
 };
 
 export type UpdateSharedLinkError = UpdateSharedLinkErrors[keyof UpdateSharedLinkErrors];

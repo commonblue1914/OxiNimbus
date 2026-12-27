@@ -260,13 +260,14 @@ impl DriveManagementService {
         )
         .await?;
 
-        // Demotion of the last owner = last-owner protection trips. A fresh
-        // owner-role write or any non-owner subject is fine; only the case
-        // "this subject is currently the only owner AND the new role is not
-        // owner" is refused. Applies to admin-bypass too: orphaning a
-        // shared drive is the same category error regardless of who fires
-        // the request.
-        if !matches!(role, Role::Owner) {
+        // Demotion of the last owner = last-owner protection trips, and so
+        // does an owner-role write whose end date has passed: that owner
+        // manages nothing from this moment on. Any other owner-role write
+        // and any non-owner subject is fine. Applies to admin-bypass too:
+        // orphaning a shared drive is the same category error regardless
+        // of who fires the request.
+        let has_ended = expires_at.is_some_and(|ends| ends <= chrono::Utc::now());
+        if !matches!(role, Role::Owner) || has_ended {
             self.refuse_if_last_owner_change(drive_id, subject, caller_id)
                 .await?;
         }
@@ -814,9 +815,11 @@ impl DriveManagementService {
     }
 
     /// Refuse the change if `subject` is currently the sole `Owner` on the
-    /// drive and the operation would remove or demote them. A shared drive
+    /// drive and the operation would remove, demote or end them. A shared drive
     /// must always have at least one Owner — otherwise it becomes orphaned
-    /// (no one can ever grant permissions again).
+    /// (no one can ever grant permissions again). An Owner whose grant has
+    /// ended manages nothing and does not count; the row stays for a while
+    /// after its end date.
     async fn refuse_if_last_owner_change(
         &self,
         drive_id: Uuid,
@@ -834,11 +837,10 @@ impl DriveManagementService {
             return Ok(());
         }
 
-        let owner_count = grants
+        let another_owner_remains = grants
             .iter()
-            .filter(|g| matches!(g.role, Role::Owner))
-            .count();
-        if owner_count <= 1 {
+            .any(|g| g.subject != subject && matches!(g.role, Role::Owner) && !g.is_expired());
+        if !another_owner_remains {
             tracing::info!(
                 target: "audit",
                 event = "drive_membership.rejected",

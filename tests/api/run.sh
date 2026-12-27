@@ -725,6 +725,7 @@ HURL_FILES=( \
   # default back; after the other share scenarios so a failure midway
   # cannot close the links they depend on.
   "$API_DIR/link_controls_and_drops.hurl" \
+  "$API_DIR/link_changes.hurl" \
   "$API_DIR/permissions.hurl" \
   "$API_DIR/grants.hurl" \
   "$API_DIR/grant_cleanup.hurl" \
