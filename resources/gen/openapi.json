@@ -5307,6 +5307,105 @@
         }
       }
     },
+    "/api/admin/tenant/office-editing": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_office_settings",
+        "responses": {
+          "200": {
+            "description": "The server's editors and which of them this organization uses",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfficeSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_office_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetOfficeSettingsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored. A document that is open in an editor taken away here can still be saved and closed there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfficeSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An editor this server does not have, no editor at all, or a default that is not allowed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "422": {
+            "description": "Not this shape"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
     "/api/admin/tenant/partners": {
       "get": {
         "tags": [
@@ -12786,6 +12885,16 @@
               }
             }
           },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "507": {
             "description": "Storage quota exceeded",
             "content": {
@@ -12948,6 +13057,16 @@
           },
           "412": {
             "description": "Concurrent modification: expected_hash no longer matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there",
             "content": {
               "application/json": {
                 "schema": {
@@ -13482,6 +13601,16 @@
           },
           "404": {
             "description": "File not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor",
             "content": {
               "application/json": {
                 "schema": {
@@ -14038,6 +14167,16 @@
           },
           "412": {
             "description": "Concurrent modification: expected_hash / If-Match no longer matches",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there",
             "content": {
               "application/json": {
                 "schema": {
@@ -14959,6 +15098,16 @@
               }
             }
           },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "503": {
             "description": "The content could not be scanned for viruses; try again shortly",
             "content": {
@@ -15541,6 +15690,16 @@
               }
             }
           },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "507": {
             "description": "Storage quota exceeded",
             "content": {
@@ -15727,6 +15886,16 @@
           },
           "404": {
             "description": "Folder not found",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "`FileLocked`: a file in the folder is open in an Office editor",
             "content": {
               "application/json": {
                 "schema": {
@@ -18237,6 +18406,41 @@
           "role": null,
           "scope": [
             "account:rw"
+          ]
+        }
+      }
+    },
+    "/api/office-editing": {
+      "get": {
+        "tags": [
+          "wopi"
+        ],
+        "operationId": "get_office_editors",
+        "responses": {
+          "200": {
+            "description": "The Office editors the caller's organization uses and what each opens, its default first; none while Office editing is off",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OfficeEditorsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "files:ro"
           ]
         }
       }
@@ -23373,6 +23577,16 @@
                 }
               }
             }
+          },
+          "503": {
+            "description": "Every page renderer, or the Office editor that makes a PDF of the file, is busy; try again shortly",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -23457,7 +23671,7 @@
             }
           },
           "422": {
-            "description": "`CannotPreview`: not a picture or a PDF, too large, unreadable, password-protected, no such page, or too slow to draw",
+            "description": "`CannotPreview`: no picture, PDF or Office file this server can draw, too large, unreadable, password-protected, no such page, or too slow to draw",
             "content": {
               "application/json": {
                 "schema": {
@@ -23467,7 +23681,7 @@
             }
           },
           "503": {
-            "description": "Every page renderer is busy; try again shortly",
+            "description": "Every page renderer, or the Office editor that makes a PDF of the file, is busy; try again shortly",
             "content": {
               "application/json": {
                 "schema": {
@@ -24137,6 +24351,16 @@
               }
             }
           },
+          "423": {
+            "description": "`FileLocked`: the file is open in an Office editor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
           "501": {
             "description": "Trash feature not enabled",
             "content": {
@@ -24187,6 +24411,16 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "423": {
+            "description": "`FileLocked`: a file in the folder is open in an Office editor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
                 }
               }
             }
@@ -25305,8 +25539,7 @@
         "tags": [
           "wopi"
         ],
-        "summary": "GET /api/wopi/editor-url — Returns the editor iframe URL + WOPI token.",
-        "description": "This endpoint is behind normal auth middleware. The authenticated user\nrequests a WOPI session for a specific file.",
+        "summary": "GET /api/wopi/editor-url — opens a document in an Office editor: which\none, its address, and a token for this person and this file.",
         "operationId": "get_editor_url",
         "parameters": [
           {
@@ -25321,7 +25554,25 @@
           {
             "name": "action",
             "in": "query",
-            "description": "`edit` (default) or `view`. It is a REQUEST, not a grant: the minted token's write capability comes from the caller's real Update permission.",
+            "description": "`edit` (default), `view`, or `convert` (an old format, into a new file that can be edited). It is a REQUEST, not a grant: the minted token's write capability comes from the caller's real Update permission.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "editor",
+            "in": "query",
+            "description": "The editor to use, an `id` from `GET /api/office-editing`. Default: the organization's. While someone edits the document in another one, that one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "lang",
+            "in": "query",
+            "description": "Language for the editor, BCP 47 (`de`, `pt-BR`)",
             "required": false,
             "schema": {
               "type": "string"
@@ -25330,7 +25581,7 @@
         ],
         "responses": {
           "200": {
-            "description": "A host-page URL and a freshly minted WOPI token",
+            "description": "The editor's address and a freshly minted WOPI token",
             "content": {
               "application/json": {
                 "schema": {
@@ -25350,7 +25601,7 @@
             }
           },
           "403": {
-            "description": "No Read permission on the file",
+            "description": "The organization has Office editing off (`OfficeEditingOff`), or `convert` was asked for and the caller may not store a copy (`NoCopyAllowed`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25360,7 +25611,30 @@
             }
           },
           "404": {
-            "description": "No WOPI client is configured for this file's extension",
+            "description": "No such file, or no Read permission on it"
+          },
+          "409": {
+            "description": "It is being edited in an editor the organization no longer allows (`OpenInAnotherEditor`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "No editor opens this file type that way (`NoOfficeEditor`)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The editor does not answer (`OfficeEditorUnreachable`)",
             "content": {
               "application/json": {
                 "schema": {
@@ -25925,7 +26199,7 @@
       },
       "ApiErrorBody": {
         "type": "object",
-        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization), `CannotPreview` (422: a\n    secure view of a file this server cannot draw), `SuggestionConflict`\n    (409: a suggested edit collides with later changes to the file).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
+        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization), `CannotPreview` (422: a\n    secure view of a file this server cannot draw), `SuggestionConflict`\n    (409: a suggested edit collides with later changes to the file),\n    `FileLocked` (423: the file is open in an Office editor).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
         "required": [
           "status",
           "message",
@@ -29678,21 +29952,36 @@
         "required": [
           "editor_url",
           "access_token",
-          "access_token_ttl"
+          "access_token_ttl",
+          "editor",
+          "action",
+          "can_convert"
         ],
         "properties": {
           "access_token": {
             "type": "string",
-            "description": "A WOPI access token scoped to this file and this caller's ACTUAL\nrights — `resolve_mint_target` derives `can_write` from the\ncaller's Update permission, not from the requested action."
+            "description": "A WOPI access token scoped to this file and this caller's ACTUAL\nrights: whether it can write comes from the caller's Update\npermission, not from the requested action."
           },
           "access_token_ttl": {
             "type": "integer",
             "format": "int64",
-            "description": "Seconds until `access_token` expires."
+            "description": "When `access_token` expires, in milliseconds since 1970."
+          },
+          "action": {
+            "type": "string",
+            "description": "What it opens for: `edit`, `view` or `convert`. `view` also when\nediting was asked for and the caller, or the editor, can't."
+          },
+          "can_convert": {
+            "type": "boolean",
+            "description": "Whether the caller may have a copy of the file in a format that can\nbe edited (`action=convert`): they may change the file, and add one\nto its folder."
+          },
+          "editor": {
+            "type": "string",
+            "description": "The editor that opens it: the one asked for, the organization's\ndefault, or the one the document is already being edited in."
           },
           "editor_url": {
             "type": "string",
-            "description": "The host page to load in an iframe, on OUR origin."
+            "description": "The editor's own address for this document. The host page posts\nthe token there. A client does not need it: the host page passes the\neditor's messages on, so they come from this server's own origin."
           }
         }
       },
@@ -32078,6 +32367,14 @@
           }
         }
       },
+      "NewDocumentFormat": {
+        "type": "string",
+        "description": "What \"New document\" makes.",
+        "enum": [
+          "opendocument",
+          "microsoft"
+        ]
+      },
       "NewPartnerInviteDto": {
         "type": "object",
         "description": "A new invitation. The code is shown once: only its fingerprint is kept.",
@@ -32344,6 +32641,124 @@
           "enabled": {
             "type": "boolean",
             "description": "The organization's own switch. Off by default on a multi-tenant\nserver, on by default on a single-tenant one."
+          }
+        }
+      },
+      "OfficeEditorDto": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "extensions"
+        ],
+        "properties": {
+          "extensions": {
+            "type": "object",
+            "description": "File extension (lower case) to what this editor does with it:\n`edit`, `view`, and `convert` for an old format it edits only as a\nconverted copy.",
+            "additionalProperties": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "id": {
+            "type": "string",
+            "description": "Pass it as `editor` to `GET /api/wopi/editor-url`."
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "OfficeEditorsDto": {
+        "type": "object",
+        "description": "`GET /api/office-editing`: the Office editors the caller's organization\nuses.",
+        "required": [
+          "enabled",
+          "new_documents",
+          "editors"
+        ],
+        "properties": {
+          "editors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OfficeEditorDto"
+            },
+            "description": "The default editor first, then the others an administrator allows.\nOne that cannot be reached at the moment is left out."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "False when the server has no editor, or the organization has\nOffice editing off; `editors` is empty then."
+          },
+          "new_documents": {
+            "$ref": "#/components/schemas/NewDocumentFormat",
+            "description": "What \"New document\" should make."
+          }
+        }
+      },
+      "OfficeSettingsDto": {
+        "type": "object",
+        "description": "`GET /api/admin/tenant/office-editing`.",
+        "required": [
+          "available",
+          "enabled",
+          "editors",
+          "new_documents"
+        ],
+        "properties": {
+          "allowed_editors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "The editors this organization uses. `null`: all, also ones the\noperator adds later."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Whether the operator set up any editor. While false the setting is\nkept but nothing can be opened."
+          },
+          "default_editor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The one that opens documents. `null`: the first allowed one."
+          },
+          "editors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ServerEditorDto"
+            },
+            "description": "Every editor of the server, in the operator's order."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "new_documents": {
+            "$ref": "#/components/schemas/NewDocumentFormat"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was last changed; `null` if never set."
+          },
+          "updated_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The administrator who last changed it; `null` if never set."
           }
         }
       },
@@ -35644,7 +36059,7 @@
               "string",
               "null"
             ],
-            "description": "`image` or `pdf`: what can be drawn. `null` for any other kind of\nfile, which a secure viewer sees listed but cannot open."
+            "description": "What can be drawn: `image`, `pdf`, or `office` for a document,\nspreadsheet or presentation, drawn from the PDF an Office editor of\nthe organization makes of it. `null` for any other kind of file,\nwhich a secure viewer sees listed but cannot open."
           },
           "mime_type": {
             "type": "string"
@@ -35664,7 +36079,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "Pages to draw, numbered from 1. `null` when the file cannot be\ndrawn (see `problem`) or is not an image or a PDF.",
+            "description": "Pages to draw, numbered from 1. `null` when the file cannot be\ndrawn (see `problem`) or `kind` is `null`.",
             "minimum": 0
           },
           "problem": {
@@ -35672,7 +36087,7 @@
               "string",
               "null"
             ],
-            "description": "Why an image or PDF cannot be drawn (too large, unreadable,\npassword-protected). `null` when it can."
+            "description": "Why a file with a `kind` cannot be drawn (too large, unreadable,\npassword-protected). `null` when it can."
           },
           "size": {
             "type": "integer",
@@ -35700,7 +36115,7 @@
               "string",
               "null"
             ],
-            "description": "`image` or `pdf` when the file can be opened, else `null`."
+            "description": "`image`, `pdf` or `office` when the file can be opened, else `null`."
           },
           "mime_type": {
             "type": "string"
@@ -35917,6 +36332,40 @@
           "version": {
             "type": "string",
             "description": "Server version — `OXICLOUD_VERSION` derived by `build.rs` from\nthe git tag / `GITHUB_REF_NAME` / `git describe`. Matches what\n`GET /api/version` returns. Cargo.toml stays pinned at `0.0.0`;\nthis string is the canonical build identity."
+          }
+        }
+      },
+      "ServerEditorDto": {
+        "type": "object",
+        "description": "An editor as an administrator sees it.",
+        "required": [
+          "id",
+          "name",
+          "reachable",
+          "extension_count"
+        ],
+        "properties": {
+          "extension_count": {
+            "type": "integer",
+            "description": "How many file types it opens.",
+            "minimum": 0
+          },
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reachable": {
+            "type": "boolean",
+            "description": "Whether it answers."
+          },
+          "signs_requests": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether it signs its requests, so that a copied access token is\nuseless without it. `null` while it cannot be reached."
           }
         }
       },
@@ -36167,6 +36616,39 @@
         "properties": {
           "enabled": {
             "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetOfficeSettingsDto": {
+        "type": "object",
+        "description": "Body of `PUT /api/admin/tenant/office-editing`. Replaces the whole\nsetting.",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "allowed_editors": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "`null` or absent: every editor of the server."
+          },
+          "default_editor": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`null` or absent: the first allowed one."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "new_documents": {
+            "$ref": "#/components/schemas/NewDocumentFormat"
           }
         },
         "additionalProperties": false

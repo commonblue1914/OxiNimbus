@@ -23,10 +23,11 @@ export function secureViewPath(kind: 'file' | 'folder', id: string): string {
 
 /**
  * What to tell the person when a secure-view request fails. The server
- * answers 403 only when the organization has the feature off, and 404 for
- * anything the caller may not see — whether it exists or not.
+ * answers 403 only when the organization has the feature off, 404 for
+ * anything the caller may not see — whether it exists or not — and 503
+ * while the page renderer or the Office editor behind it is busy.
  */
-export function secureViewProblem(e: unknown): { title: string; hint: string } {
+export function secureViewProblem(e: unknown): { title: string; hint: string; retry?: boolean } {
 	if (e instanceof ApiError && e.status === 403) {
 		return {
 			title: t('secure_view.off_title', 'Secure view is turned off'),
@@ -43,6 +44,16 @@ export function secureViewProblem(e: unknown): { title: string; hint: string } {
 				'secure_view.not_found_hint',
 				"This item doesn't exist, or it isn't shared with you any more."
 			)
+		};
+	}
+	if (e instanceof ApiError && e.status === 503) {
+		return {
+			title: t('secure_view.busy_title', 'The server is busy'),
+			hint: t(
+				'secure_view.busy_hint',
+				"It couldn't draw this file just now. Try again in a moment."
+			),
+			retry: true
 		};
 	}
 	return { title: t('secure_view.load_failed', "Couldn't load this item"), hint: errorMessage(e) };

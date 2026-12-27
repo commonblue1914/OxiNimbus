@@ -426,6 +426,7 @@ pub async fn update_suggestion(
         (status = 404, description = "No such file or suggestion, or the caller may not read the file", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "`SuggestionConflict`: the file changed since and the changes touch the same lines, or the starting content is no longer kept (its author can update it); `Conflict`: already settled, or another reviewer is applying it", body = crate::interfaces::errors::ApiErrorBody),
         (status = 412, description = "The file was saved while this was being applied; try again", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there", body = crate::interfaces::errors::ApiErrorBody),
         (status = 503, description = "The content could not be scanned for viruses; try again shortly", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Over the storage quota", body = crate::interfaces::errors::ApiErrorBody),
     ),

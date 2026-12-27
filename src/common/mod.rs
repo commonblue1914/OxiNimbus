@@ -6,6 +6,7 @@ pub mod fmt;
 pub mod locale;
 pub mod migration_progress;
 pub mod mime_detect;
+pub mod office_editors;
 pub mod runtime;
 pub mod spec_tag;
 pub mod tenant_context;
@@ -18,3 +19,4 @@ pub mod text;
 #[cfg(test)]
 pub mod tls_posture;
 pub mod username_migration;
+pub mod utf7;

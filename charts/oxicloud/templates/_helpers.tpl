@@ -30,3 +30,9 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 app.kubernetes.io/name: {{ include "oxicloud.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end }}
+
+{{/* The address people use without its path: browsers match no path here. */}}
+{{- define "oxicloud.origin" -}}
+{{- $url := urlParse .Values.config.server.baseUrl -}}
+{{ $url.scheme }}://{{ $url.host }}
+{{- end }}

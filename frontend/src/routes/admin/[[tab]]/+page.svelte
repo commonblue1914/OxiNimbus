@@ -103,6 +103,7 @@
 	import IPGeoLoc from '$lib/components/IPGeoLoc.svelte';
 	import AdminJobsPanel from '$lib/components/AdminJobsPanel.svelte';
 	import AdminDrivePoliciesPanel from '$lib/components/AdminDrivePoliciesPanel.svelte';
+	import OfficeEditingCard from '$lib/components/admin/OfficeEditingCard.svelte';
 	import SecureViewSettingsCard from '$lib/components/admin/SecureViewSettingsCard.svelte';
 	import CommentSettingsCard from '$lib/components/admin/CommentSettingsCard.svelte';
 	import PartnerOrganizationsCard from '$lib/components/admin/PartnerOrganizationsCard.svelte';
@@ -4724,6 +4725,7 @@
 		     `loaded[tab]` dispatch entry for this tab. -->
 		<SecureViewSettingsCard />
 		<CommentSettingsCard />
+		<OfficeEditingCard />
 		{#if serverConfig.features.partner_sharing}
 			<PartnerOrganizationsCard />
 		{/if}

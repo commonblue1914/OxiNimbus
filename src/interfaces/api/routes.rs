@@ -728,6 +728,10 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
             "/secure-view",
             crate::interfaces::api::handlers::secure_view_handler::routes().policy(FILES),
         )
+        .nest(
+            "/office-editing",
+            crate::interfaces::api::handlers::office_editing_handler::routes().policy(FILES),
+        )
         // Whether the organization has comments on (M4): a GET any member
         // may make, so the web app knows whether to show them.
         .nest(

@@ -31,6 +31,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use crate::common::office_editors;
+
 /// Top-level tables, in the order the example file lists them.
 pub const SECTIONS: &[&str] = &[
     "server",
@@ -303,6 +305,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("integrations", "OXICLOUD_SMTP_USER"),
     ("integrations", "OXICLOUD_WOPI_BASE_URL"),
     ("integrations", "OXICLOUD_WOPI_DISCOVERY_URL"),
+    ("integrations", "OXICLOUD_WOPI_EDITORS"),
     ("integrations", "OXICLOUD_WOPI_ENABLED"),
     ("integrations", "OXICLOUD_WOPI_LOCK_TTL_SECS"),
     ("integrations", "OXICLOUD_WOPI_PUBLIC_BASE_URL"),
@@ -432,6 +435,29 @@ fn walk(
                 let entry = &path[2];
                 out.insert(
                     format!("OXICLOUD_STORAGE_{entry}_{suffix}"),
+                    render(value, &dotted)?,
+                );
+                path.pop();
+                continue;
+            }
+            if path.len() > 3 && path[..3] == ["integrations", "wopi", "editor"] {
+                // `[integrations.wopi.editor.<name>]`, in the same manner:
+                // the third segment is the operator's label.
+                if path.len() != 5 {
+                    return Err(ConfigFileError::Schema(format!(
+                        "`{dotted}`: an Office editor is `[integrations.wopi.editor.<name>]` with \
+                         plain keys"
+                    )));
+                }
+                let key = path[4].to_uppercase();
+                if !office_editors::KEYS.contains(&key.as_str()) {
+                    return Err(ConfigFileError::Schema(format!(
+                        "`{dotted}` is not an Office-editor setting — expected one of {}",
+                        office_editors::KEYS.join(", ").to_lowercase()
+                    )));
+                }
+                out.insert(
+                    office_editors::variable(&path[3], &key),
                     render(value, &dotted)?,
                 );
                 path.pop();
@@ -589,6 +615,33 @@ mod tests {
         );
         assert_eq!(vars["OXICLOUD_STORAGE_s3_cold_S3_BUCKET"], "cold");
         assert!(flatten("[storage.entries.a]\nnope = 1\n").is_err());
+    }
+
+    /// Same for an Office editor's own table, beside the list that names
+    /// the editors in order.
+    #[test]
+    fn office_editors_carry_their_label() {
+        let vars = flatten(
+            r#"
+            [integrations.wopi]
+            enabled = true
+            editors = ["collabora", "only_office"]
+
+            [integrations.wopi.editor.collabora]
+            discovery_url = "http://collabora:9980/hosting/discovery"
+            proof = "required"
+
+            [integrations.wopi.editor.only_office]
+            discovery_url = "http://onlyoffice/hosting/discovery"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(vars["OXICLOUD_WOPI_EDITORS"], "collabora,only_office");
+        assert_eq!(vars["OXICLOUD_WOPI_EDITOR_collabora_PROOF"], "required");
+        let editors = crate::common::office_editors::parse(vars).unwrap();
+        assert_eq!(editors.len(), 2);
+        assert_eq!(editors[1].id, "only_office");
+        assert!(flatten("[integrations.wopi.editor.a]\nnope = 1\n").is_err());
     }
 
     /// The point of a schema: a misspelt setting stops the boot instead of

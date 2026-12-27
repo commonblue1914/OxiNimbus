@@ -11,14 +11,23 @@
 //      `docker.io/library/postgres:18`): Podman refuses an ambiguous short
 //      name when it cannot prompt, as under `podman compose up -d` or systemd;
 //   3. docker-compose.yml and the Quadlet units in deploy/podman/ disagree on
-//      an image, on the host name a container answers to, on the health probe
-//      or on ClamAV's StreamMaxLength. One settings file serves both, so a
-//      drift there breaks whichever was not updated.
+//      an image, on the host name a container answers to, on the health probe,
+//      on ClamAV's StreamMaxLength or on what the Office editors are started
+//      with. One settings file serves both, so a drift there breaks
+//      whichever was not updated.
 //
 //   node scripts/check-container-files.mjs
 import { readFileSync, readdirSync, statSync } from 'node:fs';
 import { join, dirname, relative } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+// Settings of an add-on that OxiNimbus depends on.
+const SHARED_ENV = /^(CLAMD_CONF_|aliasgroup|WOPI_ENABLED$|IP_FILTER_RULES$|ALLOW_PRIVATE_IP_ADDRESS$)/;
+
+// `a "b c" d` -> [a, b c, d], as systemd and a shell read it.
+function words(value) {
+    return [...value.matchAll(/"([^"]*)"|(\S+)/g)].map((m) => m[1] ?? m[2]);
+}
 
 // A reference is fully qualified when its first path component names a
 // registry: it contains a dot or a port, or is `localhost`.
@@ -69,7 +78,8 @@ export function checkDockerfile(text) {
 }
 
 // Minimal Compose reader: the top-level `services:` map, each service's
-// `image:`, healthcheck `test:` line and `environment:` entries. Good enough
+// `image:`, healthcheck `test:` line, `environment:` entries, one-line
+// `entrypoint:` and `command:` list, with `${NAME:-default}` read as the default. Good enough
 // for this repository's own files; it is not a YAML parser.
 export function composeServices(text) {
     const services = {};
@@ -88,7 +98,7 @@ export function composeServices(text) {
         if (!inServices) continue;
         if (indent === 2 && line.endsWith(':')) {
             current = line.slice(0, -1);
-            services[current] = { image: null, healthTest: '', env: {} };
+            services[current] = { image: null, healthTest: '', env: {}, command: [] };
             section = null;
             continue;
         }
@@ -97,9 +107,15 @@ export function composeServices(text) {
             section = line.split(':')[0];
             const m = line.match(/^image:\s*(\S+)/);
             if (m) services[current].image = m[1];
+            const e = line.match(/^entrypoint:\s*\[(.*)\]$/);
+            if (e) services[current].command.push(...words(e[1].replaceAll(',', ' ')));
             continue;
         }
         if (section === 'healthcheck' && line.startsWith('test:')) services[current].healthTest = line;
+        if (section === 'command' && line.startsWith('- ')) {
+            const [word] = words(line.slice(2));
+            services[current].command.push(word.replace(/\$\{\w+:-([^}]*)\}/g, '$1'));
+        }
         if (section === 'environment') {
             const m = line.match(/^-?\s*"?([A-Za-z0-9_]+)"?\s*[:=]\s*"?([^"]*)"?$/);
             if (m) services[current].env[m[1]] = m[2];
@@ -111,7 +127,7 @@ export function composeServices(text) {
 // Quadlet `.container` keys we compare (first value wins, `Environment=`
 // entries are collected).
 export function quadletContainer(text) {
-    const unit = { image: null, aliases: [], healthCmd: '', env: {} };
+    const unit = { image: null, aliases: [], healthCmd: '', env: {}, command: [] };
     for (const raw of text.split(/\r?\n/)) {
         const line = raw.trim();
         if (line.startsWith('#') || !line.includes('=')) continue;
@@ -122,8 +138,12 @@ export function quadletContainer(text) {
             for (const m of value.matchAll(/alias=([^,\s]+)/g)) unit.aliases.push(m[1]);
         }
         if (key === 'HealthCmd') unit.healthCmd = value;
+        // Quadlet has a key for it only from Podman 5.
+        const entry = key === 'PodmanArgs' && value.match(/--entrypoint=(\S+)/);
+        if (entry) unit.command.unshift(entry[1]);
+        if (key === 'Exec') unit.command.push(...words(value));
         if (key === 'Environment') {
-            for (const pair of value.split(/\s+/)) {
+            for (const pair of words(value)) {
                 const i = pair.indexOf('=');
                 if (i > 0) unit.env[pair.slice(0, i)] = pair.slice(i + 1);
             }
@@ -158,9 +178,14 @@ export function checkComposeAgainstQuadlet(compose, quadlets) {
             problems.push(`${file}: health probe differs from docker-compose.yml's ${svcName} service (both should probe /ready, or neither)`);
         }
         for (const [k, v] of Object.entries(unit.env)) {
-            if (k.startsWith('CLAMD_CONF_') && svc.env[k] !== v) {
+            if (SHARED_ENV.test(k) && svc.env[k] !== v) {
                 problems.push(`${file}: ${k}=${v}, but docker-compose.yml's ${svcName} service has ${svc.env[k] ?? 'none'}`);
             }
+        }
+        // An optional setting that is empty leaves a space behind.
+        const [ours, theirs] = [unit.command, svc.command].map((c) => c.join(' ').replace(/ +/g, ' '));
+        if (ours !== theirs) {
+            problems.push(`${file}: started with "${ours}", but docker-compose.yml's ${svcName} service with "${theirs}"`);
         }
     }
     for (const [name, svc] of Object.entries(compose)) {

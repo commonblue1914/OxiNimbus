@@ -7,7 +7,7 @@ use crate::application::ports::file_lifecycle::{FileLifecycleHook, WriteSource};
 use crate::application::ports::file_ports::{FileUploadUseCase, StoredBlob};
 use crate::application::ports::resource_access_hook::ResourceAccessHook;
 use crate::application::ports::resumable_upload_ports::{SaveKind, StalePolicy};
-use crate::application::ports::storage_ports::{FileReadPort, FileWritePort};
+use crate::application::ports::storage_ports::{ContentGuard, FileReadPort, FileWritePort};
 use crate::application::services::external_mount_router::{MountRouter, ResolvedId};
 use crate::application::services::mount_dto::audit_mount_refusal;
 use crate::application::services::storage_usage_service::StorageUsageService;
@@ -439,11 +439,31 @@ impl FileUploadService {
         source_modified_at: Option<i64>,
         expected_hash: Option<&str>,
     ) -> Result<FileDto, DomainError> {
+        self.replace_content_with_perms(
+            caller_id,
+            file_id,
+            blob,
+            source_modified_at,
+            ContentGuard::expecting(expected_hash),
+        )
+        .await
+    }
+
+    /// [`Self::update_file_content_by_id_with_perms`] under any
+    /// [`ContentGuard`]: an Office editor's save names the lock it holds.
+    pub async fn replace_content_with_perms(
+        &self,
+        caller_id: Uuid,
+        file_id: &str,
+        blob: StoredBlob,
+        source_modified_at: Option<i64>,
+        guard: ContentGuard<'_>,
+    ) -> Result<FileDto, DomainError> {
         let Some(authz) = &self.authorization else {
             self.file_write.release_uncommitted_blob(&blob.hash).await;
             return Err(DomainError::internal_error(
                 "FileUpload",
-                "update_file_content_by_id_with_perms called without authorization engine wired",
+                "replace_content_with_perms called without authorization engine wired",
             ));
         };
         let Some(file_read) = &self.file_read else {
@@ -481,6 +501,7 @@ impl FileUploadService {
         let growth = blob.size.saturating_sub(old_size);
         let folder_uuid = file.folder_id().and_then(|s| Uuid::parse_str(s).ok());
         if growth > 0
+            && !guard.past_quota
             && let Some(quota) = self.quota_service()
             && let Err(e) = quota
                 .check_upload_quotas_into(caller_id, folder_uuid, growth)
@@ -499,7 +520,7 @@ impl FileUploadService {
                 // §9 — the client's asserted source mtime.
                 source_modified_at,
                 caller_id,
-                expected_hash,
+                guard,
             )
             .await?;
         // The file maps to a different blob now — stale cached content must
@@ -1354,7 +1375,7 @@ impl FileUploadUseCase for FileUploadService {
                         blob.size,
                         modified_at,
                         caller_id,
-                        expected_hash,
+                        ContentGuard::expecting(expected_hash),
                     )
                     .await?;
                 // Invalidate content cache — file content has changed.

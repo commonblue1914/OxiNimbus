@@ -23,7 +23,7 @@
 #   * `OXICLOUD_WOPI_ENABLED=true` in tests/common/server.env
 #   * `OXICLOUD_WOPI_SECRET` pinned so the tokens the server mints
 #     round-trip verify-able through the suite
-#   * WOPI discovery served by `tests/common/wopi_mock_discovery.py`
+#   * WOPI discovery served by `tests/common/wopi_mock_discovery.js`
 #     started by run.sh — mock URL points at a black-hole editor
 #     so we only assert on OxiCloud's own responses
 # =============================================================
@@ -121,7 +121,9 @@ GET {{base_url}}/wopi/files/{{file_id}}?access_token={{alice_edit_token}}
 
 HTTP 200
 [Asserts]
-jsonpath "$.UserId" == "{{alice_user_id}}"
+# The protocol asks for letters and digits only, so without the hyphens.
+jsonpath "$.UserId" matches "^[0-9a-f]{32}$"
+jsonpath "$.UserFriendlyName" == "{{username}}"
 jsonpath "$.UserCanWrite" == true
 jsonpath "$.SupportsUpdate" == true
 
@@ -138,10 +140,20 @@ body contains "Hello"
 
 
 # ─────────────────────────────────────────────────────────────
-# Step 7 — PutFile with the owner's edit token. Verb re-checks
+# Step 7 — PutFile with the owner's edit token, under the lock an
+#          editor takes when it opens a document. Verb re-checks
 #          Update → 200. The owner overwrites her own file.
+#          (Saves without a lock: office_editors.hurl.)
 # ─────────────────────────────────────────────────────────────
+POST {{base_url}}/wopi/files/{{file_id}}?access_token={{alice_edit_token}}
+X-WOPI-Override: LOCK
+X-WOPI-Lock: wopi-authz
+
+HTTP 200
+
+
 POST {{base_url}}/wopi/files/{{file_id}}/contents?access_token={{alice_edit_token}}
+X-WOPI-Lock: wopi-authz
 Content-Type: application/octet-stream
 ```
 owner overwrite via WOPI PutFile
@@ -232,25 +244,45 @@ Authorization: Bearer {{bob_token}}
 HTTP 200
 [Captures]
 bob_forged_edit_token: jsonpath "$.access_token"
+[Asserts]
+# People who may not write the file get an address of their own, which
+# makes it another document to the editor.
+jsonpath "$.editor_url" matches "WOPISrc=[^&]*-view(&|$)"
+
+
+# SECURITY pin: in Collabora everyone at one address shares one session,
+# and a reader who writes messages to it by hand could close it on the
+# people editing, whose last changes were lost. So a reader's token is
+# worth nothing at the editors' address, nor an editor's at the readers'.
+GET {{base_url}}/wopi/files/{{file_id}}?access_token={{bob_forged_edit_token}}
+
+HTTP 401
+
+
+GET {{base_url}}/wopi/files/{{file_id}}-view?access_token={{alice_edit_token}}
+
+HTTP 401
 
 
 # CheckFileInfo with Bob's "edit" token shows UserCanWrite=false
 # because the token's can_write bit was scrubbed at mint. Prior
 # to the fix this was `true` — a Viewer editing Alice's file.
-GET {{base_url}}/wopi/files/{{file_id}}?access_token={{bob_forged_edit_token}}
+GET {{base_url}}/wopi/files/{{file_id}}-view?access_token={{bob_forged_edit_token}}
 
 HTTP 200
 [Asserts]
-jsonpath "$.UserId" == "{{bob_user_id}}"
+jsonpath "$.UserFriendlyName" == "wopi-bob"
 jsonpath "$.UserCanWrite" == false
 jsonpath "$.SupportsUpdate" == false
+# Left out, never null: an editor shows its "Edit" button when it is there.
+jsonpath "$.HostEditUrl" not exists
 
 
 # Bob attempting PutFile with his "edit" token → 401. The
 # token's own can_write=false is the outer gate; even if the
 # token had somehow been forged with can_write=true, the
 # redemption-time authz.require(Update) would return 404.
-POST {{base_url}}/wopi/files/{{file_id}}/contents?access_token={{bob_forged_edit_token}}
+POST {{base_url}}/wopi/files/{{file_id}}-view/contents?access_token={{bob_forged_edit_token}}
 Content-Type: application/octet-stream
 ```
 Bob trying to write as Viewer
@@ -260,7 +292,7 @@ HTTP 401
 
 
 # Bob CAN read (his Read grant is real).
-GET {{base_url}}/wopi/files/{{file_id}}/contents?access_token={{bob_forged_edit_token}}
+GET {{base_url}}/wopi/files/{{file_id}}-view/contents?access_token={{bob_forged_edit_token}}
 
 HTTP 200
 
@@ -307,6 +339,7 @@ jsonpath "$.SupportsUpdate" == true
 
 
 POST {{base_url}}/wopi/files/{{file_id}}/contents?access_token={{bob_real_edit_token}}
+X-WOPI-Lock: wopi-authz
 Content-Type: application/octet-stream
 ```
 Bob as Editor legitimately writes
@@ -361,6 +394,24 @@ Content-Type: application/octet-stream
 ```
 Bob post-revoke tries to write
 ```
+
+HTTP 404
+
+
+# Closing the document still works for him, or the others would wait for
+# the lock to run out. Alice joined with the same lock: one per document.
+POST {{base_url}}/wopi/files/{{file_id}}?access_token={{bob_real_edit_token}}
+X-WOPI-Override: UNLOCK
+X-WOPI-Lock: wopi-authz
+
+HTTP 200
+
+
+# With nothing left to release the answer would name the current lock, so
+# he is told no more than that he has no such file.
+POST {{base_url}}/wopi/files/{{file_id}}?access_token={{bob_real_edit_token}}
+X-WOPI-Override: UNLOCK
+X-WOPI-Lock: wopi-authz
 
 HTTP 404
 
@@ -510,7 +561,7 @@ ro_wopi_token: jsonpath "$.access_token"
 # Leg 2 — and the token it handed back cannot write, even though
 # `action=edit` was requested and Alice OWNS the file (so the grant
 # axis says yes). The only thing saying no is the credential's scope.
-GET {{base_url}}/wopi/files/{{file_id}}?access_token={{ro_wopi_token}}
+GET {{base_url}}/wopi/files/{{file_id}}-view?access_token={{ro_wopi_token}}
 
 HTTP 200
 [Asserts]
@@ -520,7 +571,7 @@ jsonpath "$.SupportsUpdate" == false
 
 # Leg 3 — writing with it is refused, same as the view-token leg
 # above: the token's can_write bit says no before any authz runs.
-POST {{base_url}}/wopi/files/{{file_id}}/contents?access_token={{ro_wopi_token}}
+POST {{base_url}}/wopi/files/{{file_id}}-view/contents?access_token={{ro_wopi_token}}
 Content-Type: application/octet-stream
 ```
 read-only credential trying to write

@@ -101,9 +101,10 @@ pub enum ErrorKind {
     /// Retrying will not change it; relabelling the file, an
     /// administrator's review or a policy change might.
     DataProtectionBlocked,
-    /// The file cannot be shown as a secure view: not a picture or a PDF,
-    /// over the size limit, or unreadable (M3 phase F). Maps to HTTP 422.
-    /// The person may see the file; this server cannot draw it.
+    /// The file cannot be shown as a secure view: not a picture, a PDF or an
+    /// Office file an editor converts, over the size limit, or unreadable
+    /// (M3 phase F). Maps to HTTP 422. The person may see the file; this
+    /// server cannot draw it.
     CannotPreview,
     /// A suggested edit cannot be applied: the file has changed since it
     /// was written and the two sets of changes touch the same lines, or
@@ -111,6 +112,11 @@ pub enum ErrorKind {
     /// HTTP 409. Its author can update it from the merge the suggestion's
     /// detail offers; retrying the accept as is will not help.
     SuggestionConflict,
+    /// An Office editor holds this file open (`storage.editor_locks`), so
+    /// its content cannot be replaced from anywhere else. Maps to HTTP
+    /// 423. Nothing was written; the same request works once the document
+    /// is closed there, or its lock runs out.
+    FileLocked,
 }
 
 impl ErrorKind {
@@ -148,6 +154,7 @@ impl ErrorKind {
             ErrorKind::DataProtectionBlocked => "DataProtectionBlocked",
             ErrorKind::CannotPreview => "CannotPreview",
             ErrorKind::SuggestionConflict => "SuggestionConflict",
+            ErrorKind::FileLocked => "FileLocked",
         }
     }
 
@@ -181,6 +188,7 @@ impl ErrorKind {
             ErrorKind::DataProtectionBlocked => "Data Protection Blocked",
             ErrorKind::CannotPreview => "Cannot Preview",
             ErrorKind::SuggestionConflict => "Suggestion Conflict",
+            ErrorKind::FileLocked => "File Locked",
         }
     }
 }

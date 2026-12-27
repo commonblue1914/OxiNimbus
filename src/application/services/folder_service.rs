@@ -826,12 +826,17 @@ impl FolderUseCase for FolderService {
                 Some((folder_uuid, parent_uuid))
             });
 
-        self.folder_storage.delete_folder(id).await.map_err(|e| {
-            DomainError::internal_error(
-                "FolderStorage",
-                format!("Failed to delete folder with ID: {}: {}", id, e),
-            )
-        })?;
+        self.folder_storage
+            .delete_folder(id)
+            .await
+            .map_err(|e| match e.kind {
+                // Open in an Office editor: a refusal, not a failure.
+                ErrorKind::FileLocked => e,
+                _ => DomainError::internal_error(
+                    "FolderStorage",
+                    format!("Failed to delete folder with ID: {}: {}", id, e),
+                ),
+            })?;
 
         for file_id in &cascaded_file_ids {
             self.file_lifecycle.on_file_deleted(file_id);

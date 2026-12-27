@@ -275,15 +275,19 @@ export async function tusUpload(
 				// answer this loop may spin on.
 				throw new Error('tus: the upload did not advance');
 			}
-			if (response.status === 423) {
-				inSync = false;
-				await deps.sleep(2000);
-				continue;
-			}
 			if (isTransientStatus(response.status)) {
 				throw new Error(`tus: server answered ${response.status}`);
 			}
 			const error = await uploadErrorFromResponse(response, url);
+			// The other 423, `FileLocked`, is a file that is open in an Office
+			// editor: it lasts as long as people work on it, so it goes to the
+			// page with the refusals below.
+			if (response.status === 423 && error.errorType !== 'FileLocked') {
+				// Another request is storing the file.
+				inSync = false;
+				await deps.sleep(2000);
+				continue;
+			}
 			if (response.status === 409 && error.errorType === 'OffsetMismatch') {
 				// The server holds a different offset than we thought (a
 				// request whose answer was lost did arrive). Ask and go on.

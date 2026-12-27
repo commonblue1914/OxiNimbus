@@ -49,7 +49,7 @@ it('links sub-folders and viewable files into the secure viewer', async () => {
 	expect(screen.getByTestId('secure-view-file-f1').getAttribute('href')).toBe(
 		'/secure-view/file/f1'
 	);
-	// Listed, but not a link: secure view draws only PDFs and pictures.
+	// Listed, but not a link: secure view has no way to draw it.
 	const zip = screen.getByTestId('secure-view-file-f2');
 	expect(zip.tagName).not.toBe('A');
 	expect(screen.getByText("Can't be shown")).toBeTruthy();

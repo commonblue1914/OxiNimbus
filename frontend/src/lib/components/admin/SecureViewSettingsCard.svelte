@@ -61,7 +61,7 @@
 	<p class="muted">
 		{t(
 			'admin.secure_view.hint',
-			'Lets people share a PDF or a picture so the recipient only sees watermarked pages with their own name, email and the time: no download, no sync, no editing. Turning it off stops new view-only shares and hides the pages; existing shares are kept and work again when it is turned back on.'
+			'Lets people share a PDF, a picture or an Office file so the recipient only sees watermarked pages with their own name, email and the time: no download, no sync, no editing. Turning it off stops new view-only shares and hides the pages; existing shares are kept and work again when it is turned back on. Office files need Collabora Online among the editors under Office editing.'
 		)}
 	</p>
 	{#if loadError}

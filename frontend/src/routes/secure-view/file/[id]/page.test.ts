@@ -96,3 +96,28 @@ it('tells a switched-off organization from a missing file', async () => {
 	render(SecureFilePage);
 	expect(await screen.findByText('Not available')).toBeTruthy();
 });
+
+// Pin: an Office file reads like a PDF: pages from the page door, and no
+// editor. Collabora draws a watermark of its own, but the browser it runs in
+// can be told to leave it out, so a secure viewer never gets an editor.
+it('shows an Office file as pages, without an editor', async () => {
+	m(describeSecureFile).mockResolvedValue(pdf(2, { kind: 'office', name: 'plan.docx' }));
+	const { container } = render(SecureFilePage);
+	const second = await screen.findByTestId('secure-view-page-2');
+
+	expect(second.querySelector('img')?.getAttribute('src')).toBe(
+		'/api/secure-view/files/f1/pages/2'
+	);
+	expect(second.classList).toContain('secure-view__page--paper');
+	expect(container.querySelector('iframe')).toBeNull();
+});
+
+it('asks again when the server was too busy to make the pages', async () => {
+	m(describeSecureFile).mockRejectedValueOnce(new ApiError(503, 'Service Unavailable', '/x'));
+	render(SecureFilePage);
+	expect(await screen.findByText('The server is busy')).toBeTruthy();
+
+	m(describeSecureFile).mockResolvedValue(pdf(1, { kind: 'office', name: 'plan.docx' }));
+	await fireEvent.click(screen.getByTestId('secure-view-reload'));
+	expect(await screen.findByTestId('secure-view-page-1')).toBeTruthy();
+});

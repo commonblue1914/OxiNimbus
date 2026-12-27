@@ -2,7 +2,6 @@
 	import { apiFetch } from '$lib/api/client';
 	import { resolve } from '$app/paths';
 	import { fileDownloadUrl, fileInlineUrl } from '$lib/api/endpoints/files';
-	import { canEditWithWopi } from '$lib/api/endpoints/wopi';
 	import type { FileItem } from '$lib/api/types';
 	import Icon from '$lib/icons/Icon.svelte';
 	import WopiEditor from '$lib/components/WopiEditor.svelte';
@@ -10,6 +9,7 @@
 	import PdfPreview from '$lib/components/PdfPreview.svelte';
 	import CommentsPanel from '$lib/components/comments/CommentsPanel.svelte';
 	import { commentsFeature } from '$lib/stores/comments.svelte';
+	import { officeEditors } from '$lib/stores/officeEditors.svelte';
 	import { hasNativePdfViewer } from '$lib/utils/pdf';
 	import { serverConfig } from '$lib/stores/serverConfig.svelte';
 	import { session } from '$lib/stores/session.svelte';
@@ -25,7 +25,7 @@
 		/**
 		 * Hide every affordance that mutates. Set by the public-share page.
 		 *
-		 * Only the WOPI "Edit" button qualifies, and it needs this because
+		 * Only the Office editor qualifies, and it needs this because
 		 * `canEdit` answers "is this file type editable", not "may this caller
 		 * edit it" — a visitor opening a .docx would be offered an editor that
 		 * cannot open, since `/wopi/*` is off the anonymous allowlist.
@@ -312,16 +312,19 @@
 			return;
 		}
 
-		// Office docs (WOPI-editable, non-image) open straight in the editor
-		// rather than showing "No preview available" with an extra Edit click.
-		// Images never route through WOPI even if an editor claims the ext.
-		if (k === 'other' && !isImage(f)) {
-			void canEditWithWopi(f.name).then((v) => {
-				canEdit = v;
-				if (v && file === f && open) wopiOpen = true;
+		// Office docs an editor opens, for editing or only to read, go
+		// straight into it rather than showing "No preview available" with
+		// an extra Edit click. Images never do, even if an editor claims
+		// the ext. A visitor of a public link has no editor: opening one
+		// anyway failed, and closed the viewer with its Download button.
+		if (!readOnly) {
+			void officeEditors.ensure().then(() => {
+				if (file !== f || !open) return;
+				canEdit = officeEditors.able(f.name, 'edit').length > 0;
+				if (k === 'other' && !isImage(f) && officeEditors.opening(f.name).length > 0) {
+					wopiOpen = true;
+				}
 			});
-		} else {
-			void canEditWithWopi(f.name).then((v) => (canEdit = v));
 		}
 
 		if (k === 'text' && !collabForFile) {
@@ -439,7 +442,7 @@
 								</button>
 							</div>
 						{/if}
-						{#if canEdit && !readOnly}
+						{#if canEdit}
 							<button
 								class="btn btn-primary btn-sm"
 								data-testid="file-viewer-edit-btn"
@@ -549,7 +552,7 @@
 										>
 											<Icon name="download" />
 										</a>
-										{#if canEdit && !readOnly}
+										{#if canEdit}
 											<button
 												class="fv__tool"
 												data-testid="file-viewer-collab-office-btn"

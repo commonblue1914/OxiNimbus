@@ -10,6 +10,13 @@
 //! a folder's listing, and pages drawn as PNG with the watermark burnt in
 //! by the helper process (`infrastructure/services/secure_view`).
 //!
+//! **Office files** are drawn the same way, from a PDF that one of the
+//! organization's Office editors makes of them ([`OfficePdfPort`]). The
+//! viewer is never given a session in the editor itself: Collabora has a
+//! watermark of its own, but it is the browser that asks for the marked
+//! pictures, and one changed line there gets the document without
+//! (`docs/architecture/secure-view.md`).
+//!
 //! **Who may call what.** Everything here asks the engine for `View` on
 //! the file or folder first (a stranger gets 404), then whether the
 //! organization has secure view on (off: 403, nothing drawn). Every
@@ -27,6 +34,7 @@
 //!
 //! Design: `docs/architecture/secure-view.md`.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -40,9 +48,10 @@ use crate::application::dtos::secure_view_dto::{
 };
 use crate::application::ports::authorization_ports::{AdminCallerPort, AuthorizationEngine};
 use crate::application::ports::secure_view_ports::{
-    PageRendererPort, SecureViewGatePort, SecureViewSettingsStorePort, SecureViewSourcePort,
-    ViewKind, ViewableFile, Watermark,
+    OFFICE_KIND, OfficePdfPort, PageRendererPort, SecureViewGatePort, SecureViewSettingsStorePort,
+    SecureViewSourcePort, ViewKind, ViewableFile, Watermark,
 };
+use crate::application::services::office_editor_service::extension_of;
 use crate::common::errors::{DomainError, ErrorKind};
 use crate::common::tenant_context;
 use crate::domain::entities::tenant::TenantId;
@@ -50,6 +59,16 @@ use crate::domain::services::authorization::{Permission, Resource, Subject};
 
 /// How stale the switch may be in a process that did not set it.
 pub const CACHE_TTL: Duration = Duration::from_secs(15);
+
+/// How long the PDF of an Office file is kept after it was last drawn
+/// from: long enough to turn the pages of one.
+const PDF_TTL: Duration = Duration::from_secs(10 * 60);
+/// How much memory these PDFs may take together, or one file of the
+/// largest size that is drawn if that is more.
+const PDF_CACHE_BYTES: u64 = 64_000_000;
+
+/// The same content of the same type looks the same, whoever's file it is.
+type Look = (String, String);
 
 /// Who is looking: drawn into every page.
 #[derive(Debug, Clone, Copy)]
@@ -63,11 +82,13 @@ pub struct SecureViewService {
     settings: Arc<dyn SecureViewSettingsStorePort>,
     source: Arc<dyn SecureViewSourcePort>,
     renderer: Arc<dyn PageRendererPort>,
+    office: Arc<dyn OfficePdfPort>,
     max_input_size: u64,
     switch: moka::sync::Cache<TenantId, bool>,
-    /// Page counts by content hash: the same content has the same pages,
-    /// whoever looks, so a file is counted once, not once per view.
-    page_counts: moka::sync::Cache<String, u32>,
+    /// A file is counted once, not once per view.
+    page_counts: moka::sync::Cache<Look, u32>,
+    /// Every page of an Office file is drawn from the same PDF.
+    pdfs: moka::future::Cache<Look, Bytes>,
 }
 
 impl SecureViewService {
@@ -75,12 +96,14 @@ impl SecureViewService {
         settings: Arc<dyn SecureViewSettingsStorePort>,
         source: Arc<dyn SecureViewSourcePort>,
         renderer: Arc<dyn PageRendererPort>,
+        office: Arc<dyn OfficePdfPort>,
         max_input_size: u64,
     ) -> Self {
         Self {
             settings,
             source,
             renderer,
+            office,
             max_input_size,
             switch: moka::sync::Cache::builder()
                 .max_capacity(10_000)
@@ -89,6 +112,11 @@ impl SecureViewService {
             page_counts: moka::sync::Cache::builder()
                 .max_capacity(50_000)
                 .time_to_live(Duration::from_secs(3600))
+                .build(),
+            pdfs: moka::future::Cache::builder()
+                .weigher(|_, pdf: &Bytes| u32::try_from(pdf.len()).unwrap_or(u32::MAX))
+                .max_capacity(max_input_size.max(PDF_CACHE_BYTES))
+                .time_to_idle(PDF_TTL)
                 .build(),
         }
     }
@@ -208,33 +236,51 @@ impl SecureViewService {
             .map_err(|_| DomainError::not_found("Folder", folder_id))
     }
 
-    /// The file's content, for a kind that can be drawn and a size the
-    /// renderer takes.
+    /// What the renderer draws a file from: its content, for a kind that
+    /// can be drawn and a size the renderer takes, or the PDF of it.
     async fn drawable_content(
         &self,
         file: &ViewableFile,
     ) -> Result<(ViewKind, Bytes), DomainError> {
-        let Some(kind) = ViewKind::for_mime(&file.mime_type) else {
+        let kind = ViewKind::for_mime(&file.mime_type);
+        if kind.is_none() && !self.office.extensions().await?.contains(&file_type(file)) {
             return Err(DomainError::cannot_preview(
-                "only pictures and PDF files can be shown in a secure view",
+                "this kind of file cannot be shown in a secure view",
             ));
-        };
+        }
         if file.size > self.max_input_size {
             return Err(DomainError::cannot_preview(format!(
                 "the file is too large to view (the limit is {} MB)",
                 self.max_input_size / 1_000_000
             )));
         }
-        Ok((kind, self.source.content(&file.content_hash).await?))
+        match kind {
+            Some(kind) => Ok((kind, self.source.content(&file.content_hash).await?)),
+            None => Ok((ViewKind::Pdf, self.pdf_of(file).await?)),
+        }
+    }
+
+    /// The PDF of an Office file. Whoever asks while it is being made
+    /// waits for the same one.
+    async fn pdf_of(&self, file: &ViewableFile) -> Result<Bytes, DomainError> {
+        let (hash, ext) = look(file);
+        self.pdfs
+            .try_get_with((hash.clone(), ext.clone()), async {
+                let content = self.source.content(&hash).await?;
+                self.office.to_pdf(&ext, content, self.max_input_size).await
+            })
+            .await
+            // Shared with the others who waited, so it cannot be moved out.
+            .map_err(|e: Arc<DomainError>| DomainError::new(e.kind, e.entity_type, &*e.message))
     }
 
     async fn page_count(&self, file: &ViewableFile) -> Result<u32, DomainError> {
-        if let Some(n) = self.page_counts.get(&file.content_hash) {
+        if let Some(n) = self.page_counts.get(&look(file)) {
             return Ok(n);
         }
         let (kind, content) = self.drawable_content(file).await?;
         let n = self.renderer.page_count(kind, content).await?;
-        self.page_counts.insert(file.content_hash.clone(), n);
+        self.page_counts.insert(look(file), n);
         Ok(n)
     }
 
@@ -248,7 +294,7 @@ impl SecureViewService {
         self.require_view(authorization, viewer, Self::file_resource(file_id)?)
             .await?;
         let file = self.source.file(file_id).await?;
-        let kind = ViewKind::for_mime(&file.mime_type);
+        let kind = kind_of(&file, &self.office.extensions().await?);
         let (page_count, problem) = match kind {
             None => (None, None),
             Some(_) => match self.page_count(&file).await {
@@ -263,7 +309,7 @@ impl SecureViewService {
             mime_type: file.mime_type,
             size: file.size,
             modified_at: file.modified_at,
-            kind: kind.map(|k| k.as_str().to_string()),
+            kind: kind.map(str::to_owned),
             page_count,
             problem,
         })
@@ -308,6 +354,7 @@ impl SecureViewService {
             .await?;
         let folder = self.source.folder(folder_id).await?;
         let (folders, files) = self.source.children(folder_id).await?;
+        let office = self.office.extensions().await?;
         Ok(SecureViewFolderDto {
             id: folder.id,
             name: folder.name,
@@ -321,7 +368,7 @@ impl SecureViewService {
             files: files
                 .into_iter()
                 .map(|f| SecureViewFileEntryDto {
-                    kind: ViewKind::for_mime(&f.mime_type).map(|k| k.as_str().to_string()),
+                    kind: kind_of(&f, &office).map(str::to_owned),
                     id: f.id,
                     name: f.name,
                     mime_type: f.mime_type,
@@ -330,6 +377,24 @@ impl SecureViewService {
                 })
                 .collect(),
         })
+    }
+}
+
+/// Lower case, as [`OfficePdfPort::extensions`]. Empty without one.
+fn file_type(file: &ViewableFile) -> String {
+    extension_of(&file.name)
+}
+
+fn look(file: &ViewableFile) -> Look {
+    (file.content_hash.clone(), file_type(file))
+}
+
+/// How a file is shown, `None` when it is not. A picture or a PDF is drawn
+/// as it is, also where an editor would open it.
+fn kind_of(file: &ViewableFile, office: &BTreeSet<String>) -> Option<&'static str> {
+    match ViewKind::for_mime(&file.mime_type) {
+        Some(kind) => Some(kind.as_str()),
+        None => office.contains(&file_type(file)).then_some(OFFICE_KIND),
     }
 }
 
@@ -357,8 +422,8 @@ mod tests {
     use super::*;
     use crate::application::ports::authorization_ports::test_support::FakeEngine;
     use crate::application::ports::secure_view_ports::{
-        MockPageRendererPort, MockSecureViewSettingsStorePort, MockSecureViewSourcePort,
-        StoredSecureViewSettings,
+        MockOfficePdfPort, MockPageRendererPort, MockSecureViewSettingsStorePort,
+        MockSecureViewSourcePort, StoredSecureViewSettings, ViewableFolder,
     };
 
     const FILE: &str = "6f1c2a1e-0000-4000-8000-000000000001";
@@ -406,12 +471,42 @@ mod tests {
         source: MockSecureViewSourcePort,
         renderer: MockPageRendererPort,
     ) -> SecureViewService {
+        service_with(converter(&[]), enabled, source, renderer)
+    }
+
+    /// An Office editor that makes PDFs of these file types.
+    fn converter(extensions: &'static [&'static str]) -> MockOfficePdfPort {
+        let mut office = MockOfficePdfPort::new();
+        office
+            .expect_extensions()
+            .returning(|| Ok(extensions.iter().map(|e| e.to_string()).collect()));
+        office
+    }
+
+    fn service_with(
+        office: MockOfficePdfPort,
+        enabled: Option<bool>,
+        source: MockSecureViewSourcePort,
+        renderer: MockPageRendererPort,
+    ) -> SecureViewService {
         SecureViewService::new(
             Arc::new(settings(enabled)),
             Arc::new(source),
             Arc::new(renderer),
+            Arc::new(office),
             50_000_000,
         )
+    }
+
+    fn document(name: &'static str) -> ViewableFile {
+        ViewableFile {
+            id: FILE.into(),
+            name: name.into(),
+            mime_type: "application/octet-stream".into(),
+            size: 10,
+            modified_at: 0,
+            content_hash: "h".into(),
+        }
     }
 
     fn in_tenant<F: std::future::Future>(f: F) -> impl std::future::Future<Output = F::Output> {
@@ -473,8 +568,8 @@ mod tests {
         }
     }
 
-    // Only pictures and PDFs are drawn; an office file is listed with
-    // kind null and refused with CannotPreview, its content never read.
+    // Without an editor that converts it, an Office file is listed with kind
+    // null and refused with CannotPreview, its content never read.
     #[tokio::test]
     async fn other_kinds_of_file_are_refused_unread() {
         let mut source = MockSecureViewSourcePort::new();
@@ -501,6 +596,121 @@ mod tests {
             .await
             .unwrap();
         assert_eq!((dto.kind, dto.page_count, dto.problem), (None, None, None));
+    }
+
+    // An Office file is drawn from the PDF an editor makes of it, once for
+    // all its pages and viewers, and the renderer never sees the original.
+    // The converter is told the type, not the name: the PDF is shown for
+    // every file with this content, and Collabora prints names into some.
+    #[tokio::test]
+    async fn an_office_file_is_drawn_from_one_pdf() {
+        let mut source = MockSecureViewSourcePort::new();
+        source
+            .expect_file()
+            .returning(|_| Ok(document("Plan.DOCX")));
+        source
+            .expect_content()
+            .times(1)
+            .returning(|_| Ok(Bytes::from_static(b"PK")));
+        let mut office = converter(&["docx"]);
+        office
+            .expect_to_pdf()
+            .withf(|ext, content, _| ext == "docx" && content.as_ref() == b"PK")
+            .times(1)
+            .returning(|_, _, _| Ok(Bytes::from_static(b"%PDF")));
+        let mut renderer = MockPageRendererPort::new();
+        renderer
+            .expect_page_count()
+            .withf(|kind, content| *kind == ViewKind::Pdf && content.as_ref() == b"%PDF")
+            .times(1)
+            .returning(|_, _| Ok(2));
+        renderer
+            .expect_render_page()
+            .withf(|kind, content, _, mark| {
+                *kind == ViewKind::Pdf
+                    && content.as_ref() == b"%PDF"
+                    && mark.lines[0] == "ada · ada@example.test"
+            })
+            .times(2)
+            .returning(|_, _, _, _| Ok(PNG.to_vec()));
+        let svc = service_with(office, Some(true), source, renderer);
+        let engine = FakeEngine::granting(vec![Subject::User(viewer().id)]);
+        let dto = in_tenant(svc.describe_with_perms(&engine, &viewer(), FILE))
+            .await
+            .unwrap();
+        assert_eq!(
+            (dto.kind.as_deref(), dto.page_count),
+            (Some("office"), Some(2))
+        );
+        for page in 1..=2 {
+            in_tenant(svc.render_page_with_perms(&engine, &viewer(), FILE, page))
+                .await
+                .unwrap();
+        }
+    }
+
+    // A file the editor cannot read (a password) says why, as a broken PDF
+    // does. An editor that is busy is an error to try again after, and is
+    // not remembered.
+    #[tokio::test]
+    async fn an_office_file_that_cannot_be_converted_says_so() {
+        let mut source = MockSecureViewSourcePort::new();
+        source.expect_file().returning(|_| Ok(document("a.docx")));
+        source
+            .expect_content()
+            .returning(|_| Ok(Bytes::from_static(b"PK")));
+        let mut office = converter(&["docx"]);
+        let mut answers = vec![
+            DomainError::cannot_preview("the file has a password"),
+            DomainError::transient_backend("OfficeEditor", "busy"),
+        ];
+        office
+            .expect_to_pdf()
+            .returning(move |_, _, _| Err(answers.pop().expect("asked twice")));
+        let svc = service_with(office, Some(true), source, MockPageRendererPort::new());
+        let engine = FakeEngine::granting(vec![Subject::User(viewer().id)]);
+        let busy = in_tenant(svc.describe_with_perms(&engine, &viewer(), FILE)).await;
+        assert_eq!(busy.unwrap_err().kind, ErrorKind::TransientBackend);
+        let dto = in_tenant(svc.describe_with_perms(&engine, &viewer(), FILE))
+            .await
+            .unwrap();
+        assert_eq!(dto.kind.as_deref(), Some("office"));
+        assert_eq!(dto.problem.as_deref(), Some("the file has a password"));
+    }
+
+    // A folder says which files can be opened. A picture stays with the
+    // page renderer, also where an editor would open it.
+    #[tokio::test]
+    async fn a_folder_offers_the_office_files_an_editor_converts() {
+        let mut source = MockSecureViewSourcePort::new();
+        source.expect_folder().returning(|id| {
+            Ok(ViewableFolder {
+                id: id.into(),
+                name: "f".into(),
+            })
+        });
+        source.expect_children().returning(|_| {
+            let picture = ViewableFile {
+                mime_type: "image/png".into(),
+                ..document("photo.png")
+            };
+            Ok((
+                vec![],
+                vec![document("a.docx"), document("b.pages"), picture],
+            ))
+        });
+        let svc = service_with(
+            converter(&["docx", "png"]),
+            Some(true),
+            source,
+            MockPageRendererPort::new(),
+        );
+        let engine = FakeEngine::granting(vec![Subject::User(viewer().id)]);
+        let folder = in_tenant(svc.list_folder_with_perms(&engine, &viewer(), FILE))
+            .await
+            .unwrap();
+        let kinds: Vec<_> = folder.files.iter().map(|f| f.kind.as_deref()).collect();
+        assert_eq!(kinds, [Some("office"), None, Some("image")]);
     }
 
     // A file over the size limit is refused before its content is read.

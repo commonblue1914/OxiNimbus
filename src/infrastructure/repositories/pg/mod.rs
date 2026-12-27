@@ -29,6 +29,7 @@ mod nextcloud_object_id_repository;
 mod notification_pg_repository;
 pub mod ocm_pg_repository;
 pub mod ocr_setting_pg_repository;
+pub mod office_editor_pg_repository;
 mod opaque_pg_repository;
 pub mod org_unit_pg_repository;
 pub mod owner_departure_pg_repository;

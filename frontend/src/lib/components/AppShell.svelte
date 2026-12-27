@@ -955,6 +955,8 @@
 		if (p === lastPing) return;
 		lastPing = p;
 		if (p === 0) return;
+		// Not over a document someone is typing in: the badge still counts it.
+		if (ui.covered) return;
 		notifOpen = true;
 		menuOpen = false;
 		bellRinging = false;
@@ -1142,7 +1144,13 @@
 		trapSidebarFocus(e);
 		// First Cmd/Ctrl+K loads the palette and mounts it open; once mounted,
 		// the palette's own handler takes over toggling/closing.
-		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k' && !palette.component) {
+		// Never over a document that fills the page, like the palette itself.
+		if (
+			(e.metaKey || e.ctrlKey) &&
+			e.key.toLowerCase() === 'k' &&
+			!palette.component &&
+			!ui.covered
+		) {
 			e.preventDefault();
 			void palette.load();
 			return;

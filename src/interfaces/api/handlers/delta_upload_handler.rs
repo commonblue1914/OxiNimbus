@@ -216,6 +216,7 @@ pub async fn delta_upload_chunks(
         (status = 404, description = "Target folder/file not found or not accessible", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "Chunks not claimable — upload them and retry", body = DeltaStillMissingResponse),
         (status = 412, description = "Concurrent modification: expected_hash no longer matches", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there", body = crate::interfaces::errors::ApiErrorBody),
         (status = 429, description = "Rate limited", body = crate::interfaces::errors::ApiErrorBody),
         (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),

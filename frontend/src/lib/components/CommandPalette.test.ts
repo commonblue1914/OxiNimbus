@@ -12,6 +12,7 @@ vi.mock('$lib/stores/dialogs.svelte', () => ({ confirmDialog: vi.fn() }));
 
 import { searchResources } from '$lib/api/endpoints/search';
 import { session } from '$lib/stores/session.svelte';
+import { ui } from '$lib/stores/ui.svelte';
 import CommandPalette from './CommandPalette.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -30,6 +31,18 @@ it('opens on Ctrl+K and shows the command panel', async () => {
 	await openPalette();
 	await screen.findByTestId('command-palette-panel');
 	expect(screen.getByTestId('command-palette-input')).toBeTruthy();
+});
+
+// Over an Office editor it was a way to another page that asked nothing: the
+// editor went, and with it what ONLYOFFICE had not sent yet.
+it('stays away while a document fills the page', async () => {
+	render(CommandPalette);
+	ui.covered = true;
+	await openPalette();
+	expect(screen.queryByTestId('command-palette-panel')).toBeNull();
+	ui.covered = false;
+	await openPalette();
+	await screen.findByTestId('command-palette-panel');
 });
 
 it('runs a navigation command', async () => {

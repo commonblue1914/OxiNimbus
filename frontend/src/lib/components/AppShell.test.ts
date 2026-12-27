@@ -1,6 +1,6 @@
 import { it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
-import { createRawSnippet } from 'svelte';
+import { createRawSnippet, tick } from 'svelte';
 
 const { goto, pageState } = vi.hoisted(() => ({
 	goto: vi.fn(),
@@ -105,6 +105,7 @@ import { moveFolder } from '$lib/api/endpoints/folders';
 import { copyFiles, copyFolders } from '$lib/api/endpoints/batch';
 import { session } from '$lib/stores/session.svelte';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
+import { ui } from '$lib/stores/ui.svelte';
 import AppShell from './AppShell.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -143,6 +144,7 @@ function resetFeatures() {
 
 beforeEach(() => {
 	vi.clearAllMocks();
+	ui.bellPing = 0;
 	pageState.url = new URL('http://localhost/files');
 	resetFeatures();
 	// Post the three-layer UserDto refactor, `session.user` is a
@@ -415,6 +417,21 @@ it('refuses a drop onto the drive whose root is already on screen', async () => 
 	const rows = await waitFor(() => screen.getAllByTestId('drive-picker-row-drive-b'));
 	dropOn(rows[rows.length - 1], [{ id: 'f1', name: 'a.txt', kind: 'file' }]);
 	await waitFor(() => expect(m(moveFile)).toHaveBeenCalledWith('f1', 'root-b'));
+});
+
+// Someone shares a file while the reader types into a document in its Office
+// editor: the bell's panel used to open on top of the document.
+it('opens the bell by itself, but not over a document that fills the page', async () => {
+	render(AppShell, { props: { children } });
+	const menu = screen.getByTestId('appshell-notif-menu');
+	ui.covered = true;
+	ui.ringBell();
+	await tick();
+	expect(menu.classList.contains('open')).toBe(false);
+	ui.covered = false;
+	ui.ringBell();
+	await tick();
+	expect(menu.classList.contains('open')).toBe(true);
 });
 
 // The bell dropdown gained the same "mark all read" action `/notifications`

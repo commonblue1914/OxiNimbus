@@ -125,7 +125,15 @@ jsonpath "$.UserCanWrite" == true
 #          parent folder → shared drive → write lands in the
 #          correct drive.
 # ─────────────────────────────────────────────────────────────
+POST {{base_url}}/wopi/files/{{wopi_file_id}}?access_token={{wopi_edit_token}}
+X-WOPI-Override: LOCK
+X-WOPI-Lock: shared-drive
+
+HTTP 200
+
+
 POST {{base_url}}/wopi/files/{{wopi_file_id}}/contents?access_token={{wopi_edit_token}}
+X-WOPI-Lock: shared-drive
 Content-Type: application/octet-stream
 ```
 audit-#18 shared-drive WOPI PutFile canary
@@ -144,6 +152,13 @@ GET {{base_url}}/wopi/files/{{wopi_file_id}}/contents?access_token={{wopi_edit_t
 HTTP 200
 [Asserts]
 body contains "audit-#18 shared-drive WOPI PutFile canary"
+
+
+POST {{base_url}}/wopi/files/{{wopi_file_id}}?access_token={{wopi_edit_token}}
+X-WOPI-Override: UNLOCK
+X-WOPI-Lock: shared-drive
+
+HTTP 200
 
 
 # ─────────────────────────────────────────────────────────────

@@ -34,6 +34,7 @@ pub mod notifications_handler;
 pub mod ocm_dav_handler;
 pub mod ocm_handler;
 pub mod ocr_setting_handler;
+pub mod office_editing_handler;
 pub mod opaque_auth_handler;
 pub mod org_unit_handler;
 pub mod owner_departure_handler;
@@ -58,6 +59,7 @@ pub mod tus_handler;
 pub mod users_handler;
 pub mod webdav_handler;
 pub mod wopi_handler;
+mod wopi_session;
 
 /// Tipo de resultado para controladores de API
 pub type ApiResult<T> = Result<T, (axum::http::StatusCode, String)>;

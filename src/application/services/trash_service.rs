@@ -242,6 +242,8 @@ impl TrashUseCase for TrashService {
                     Ok(_) => {
                         debug!("File physically moved to trash successfully: {}", item_id);
                     }
+                    // Open in an Office editor: a refusal, not a failure.
+                    Err(e) if e.kind == ErrorKind::FileLocked => return Err(e),
                     Err(e) => {
                         error!("Error physically moving file to trash: {} - {}", item_id, e);
                         return Err(DomainError::new(
@@ -297,12 +299,13 @@ impl TrashUseCase for TrashService {
                 self.folder_storage_port
                     .move_to_trash(item_id, user_id)
                     .await
-                    .map_err(|e| {
-                        DomainError::new(
+                    .map_err(|e| match e.kind {
+                        ErrorKind::FileLocked => e,
+                        _ => DomainError::new(
                             ErrorKind::InternalError,
                             "Folder",
                             format!("Error moving folder {} to trash: {}", item_id, e),
-                        )
+                        ),
                     })?;
 
                 debug!("Folder moved to trash: {}", item_id);

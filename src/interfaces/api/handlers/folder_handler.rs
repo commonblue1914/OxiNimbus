@@ -296,6 +296,12 @@ impl FolderHandler {
                     tracing::info!("Folder successfully moved to trash: {}", id);
                     return StatusCode::NO_CONTENT.into_response();
                 }
+                // A document in it is open in an Office editor. Not a trash
+                // that does not work: if it is closed the moment after, the
+                // fallback would delete the folder for good.
+                Err(err) if err.kind == crate::common::errors::ErrorKind::FileLocked => {
+                    return AppError::from(err).into_response();
+                }
                 Err(err) => {
                     tracing::warn!(
                         "Could not move folder to trash, falling back to permanent delete: {}",
@@ -597,6 +603,7 @@ pub async fn move_folder(
     responses(
         (status = 204, description = "Folder deleted"),
         (status = 404, description = "Folder not found", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: a file in the folder is open in an Office editor", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "folders"
 )]

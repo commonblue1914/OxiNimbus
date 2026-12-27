@@ -174,3 +174,6 @@ benches/corpus/
 
 # Claude Code scheduled-tasks runtime lock — machine-local, never committed.
 .claude/scheduled_tasks.lock
+
+# Collabora's signing key (docker-compose.yml, docs/config/wopi.md)
+/collabora_proof_key

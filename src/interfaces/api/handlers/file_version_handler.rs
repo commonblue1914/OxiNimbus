@@ -108,6 +108,7 @@ pub(crate) fn version_content_response(content: VersionContent) -> Result<Respon
     responses(
         (status = 200, body = FileDto, description = "The file, whose current content is now the restored version's. The content it replaced became a version."),
         (status = 404, description = "File or version not found, or file not writable", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "files"

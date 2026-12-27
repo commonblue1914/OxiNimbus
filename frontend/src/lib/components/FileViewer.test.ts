@@ -7,22 +7,18 @@ vi.mock('$lib/api/endpoints/files', () => ({
 	fileInlineUrl: () => '/in'
 }));
 vi.mock('$lib/api/endpoints/wopi', () => ({
-	canEditWithWopi: vi.fn(),
+	fetchOfficeEditors: vi.fn(),
 	// WopiEditor's $effect calls these on mount when an editor opens; provide
 	// them so the async handshake resolves instead of throwing an unhandled
 	// error (vitest 4 fails the whole run on unhandled errors).
-	//
-	// `wopiHostPageUrl` must be here too: the editor handshake moved into the
-	// server-rendered `/wopi/edit/{id}` host page, so WopiEditor now builds
-	// that URL instead of POSTing to `editor_url` itself. A mock missing it
-	// surfaces as an errorToast from a component this file isn't even
-	// testing — hence the explicit note.
-	getEditorUrlWithFallback: vi.fn(async () => ({
+	openOfficeSession: vi.fn(async () => ({
 		editor_url: 'about:blank',
 		access_token: 't',
-		access_token_ttl: 0
+		access_token_ttl: 0,
+		action: 'edit',
+		editor: 'cool'
 	})),
-	wopiHostPageUrl: (fileId: string, token: string) => `/wopi/edit/${fileId}?access_token=${token}`
+	wopiHostPageUrl: (fileId: string) => `/wopi/edit/${fileId}`
 }));
 // Collab is off for most of these tests — a text file then takes the plain
 // preview path the older assertions describe. The one collab test flips it.
@@ -48,10 +44,23 @@ vi.mock(
 	async () => await import('./__mocks__/CollabEditor.svelte')
 );
 import { apiFetch } from '$lib/api/client';
-import { canEditWithWopi } from '$lib/api/endpoints/wopi';
+import { fetchOfficeEditors } from '$lib/api/endpoints/wopi';
+import { officeEditors } from '$lib/stores/officeEditors.svelte';
 import FileViewer from './FileViewer.svelte';
 const af = apiFetch as unknown as ReturnType<typeof vi.fn>;
-const cw = canEditWithWopi as unknown as ReturnType<typeof vi.fn>;
+const offered = fetchOfficeEditors as unknown as ReturnType<typeof vi.fn>;
+/** One editor, and what it does with which extension. */
+const withOffice = (extensions: Record<string, string[]>) =>
+	offered.mockResolvedValue({
+		enabled: true,
+		new_documents: 'opendocument',
+		editors: [{ id: 'cool', name: 'Collabora Online', extensions }]
+	});
+const DOCX = {
+	name: 'report.docx',
+	mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+	category: 'Document'
+};
 function file(over: Record<string, unknown> = {}) {
 	return {
 		id: 'i',
@@ -73,7 +82,8 @@ function file(over: Record<string, unknown> = {}) {
 }
 beforeEach(() => {
 	vi.clearAllMocks();
-	cw.mockResolvedValue(false);
+	officeEditors.reset();
+	withOffice({});
 });
 it('renders an image with working zoom controls and closes', async () => {
 	render(FileViewer, { props: { open: true, file: file() } });
@@ -95,20 +105,36 @@ it('renders nothing when closed', () => {
 	render(FileViewer, { props: { open: false, file: file() } });
 	expect(screen.queryByTestId('file-viewer-dialog')).toBeNull();
 });
-it('shows an Edit button for a WOPI-editable document', async () => {
-	cw.mockResolvedValue(true);
-	render(FileViewer, {
-		props: {
-			open: true,
-			file: file({
-				name: 'report.docx',
-				mime_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-				category: 'Document'
-			})
-		}
-	});
-	await screen.findByTestId('file-viewer-dialog');
-	await waitFor(() => expect(screen.getByTestId('file-viewer-edit-btn')).toBeTruthy());
+it('opens an Office document in its editor, and offers Edit behind it', async () => {
+	withOffice({ docx: ['edit', 'view'] });
+	render(FileViewer, { props: { open: true, file: file(DOCX) } });
+	await screen.findByTestId('wopi-editor-dialog');
+	expect(screen.getByTestId('file-viewer-edit-btn')).toBeTruthy();
+});
+it('opens one that an editor only shows, without offering Edit', async () => {
+	withOffice({ docx: ['view'] });
+	render(FileViewer, { props: { open: true, file: file(DOCX) } });
+	await screen.findByTestId('wopi-editor-dialog');
+	expect(screen.queryByTestId('file-viewer-edit-btn')).toBeNull();
+});
+// Both used to open an editor that could not start: the error closed the
+// viewer again, and the visitor of a public link, or anyone on a server
+// without an editor, never got to the Download button.
+it('keeps the plain viewer for a visitor of a public link', async () => {
+	withOffice({ docx: ['edit', 'view'] });
+	render(FileViewer, { props: { open: true, file: file(DOCX), readOnly: true } });
+	await screen.findByTestId('file-viewer-download-link');
+	await new Promise((r) => setTimeout(r, 0));
+	expect(offered).not.toHaveBeenCalled();
+	expect(screen.queryByTestId('wopi-editor-dialog')).toBeNull();
+});
+it('keeps the plain viewer where there is no Office editor', async () => {
+	offered.mockResolvedValue({ enabled: false, new_documents: 'opendocument', editors: [] });
+	render(FileViewer, { props: { open: true, file: file(DOCX) } });
+	await waitFor(() => expect(offered).toHaveBeenCalled());
+	await new Promise((r) => setTimeout(r, 0));
+	expect(screen.queryByTestId('wopi-editor-dialog')).toBeNull();
+	expect(screen.getByTestId('file-viewer-download-link')).toBeTruthy();
 });
 it('exposes download and open-in-new-tab links', async () => {
 	render(FileViewer, { props: { open: true, file: file() } });
@@ -275,7 +301,6 @@ it('steps with the arrow keys, unless a focused player wants them', async () => 
 
 it('shows no stepping for a non-media file, or when the host does not handle it', async () => {
 	const files = folder();
-	cw.mockResolvedValue(false);
 	const doc = render(FileViewer, {
 		props: { open: true, file: files[1], files, onnavigate: vi.fn() }
 	});

@@ -60,8 +60,9 @@ Everything OxiCloud does, plus the following.
 
 - **Optional OCR.** Text in pictures and scanned PDFs becomes searchable through an [Apache Tika](https://tika.apache.org/) server that runs beside OxiNimbus. See [OCR](#ocr).
 - **Optional virus scanning.** Uploads are scanned by ClamAV or any ICAP server while they arrive, before they are stored. An infected upload is refused and held in a quarantine that the organization's administrators release or delete. See [Virus scanning](#virus-scanning).
+- **Office editing with Collabora Online, ONLYOFFICE Docs or both.** The operator approves the editors, each organization picks which it uses and the default. A document open in an editor can't be replaced from elsewhere, and view-only Office files are shown as watermarked pages. See [Office editing](#office-editing).
 
-Both add-ons are off by default: the server operator turns one on, then each organization decides whether to use it.
+These add-ons are off by default: the server operator turns one on, then each organization decides whether to use it.
 
 Plans and results of this work: [M2 file platform](docs/plan/multi-tenant-m2.md) · [M3 content protection](docs/plan/m3-content-protection.md).
 
@@ -116,9 +117,9 @@ Deployment details: [deployment guide](docs/config/deployment.md) · [example.en
 Add-ons run as their own services next to OxiNimbus; nothing of them is linked into the server. Each needs two yeses:
 
 1. **The server operator** starts the service and points OxiNimbus at it in `.env`.
-2. **Each organization's administrators** turn it on for their organization (through the admin API for now). On a single-organization install it is on as soon as the operator enables it; in multi-tenant mode each organization starts with it off.
+2. **Each organization's administrators** turn it on for their organization. On a single-organization install it is on as soon as the operator enables it; in multi-tenant mode each organization starts with it off.
 
-Both services read file contents in plaintext, so the Compose file and the Quadlet units keep them on the internal network with no published port. The commands below use `podman compose`; with Docker, use `docker compose`. With Quadlet, copy the add-on's unit instead of using a profile ([steps](deploy/podman/README.md#add-ons)).
+OCR and virus scanning read file contents in plaintext and are only spoken to by the server, so the Compose file and the Quadlet units keep them on the internal network with no published port. An Office editor is loaded by people's browsers and does publish one. The commands below use `podman compose`; with Docker, use `docker compose`. With Quadlet, copy the add-on's unit instead of using a profile ([steps](deploy/podman/README.md#add-ons)).
 
 ### OCR
 
@@ -152,6 +153,26 @@ podman compose --profile antivirus up -d
 
 The profile starts ClamAV (GPL-2.0, as a separate service) and keeps its signatures up to date; it needs about 1.5 GB of memory and a few minutes to load them on first start. For an existing ICAP server, set `OXICLOUD_ANTIVIRUS_SCANNER=icap` and `OXICLOUD_ANTIVIRUS_ICAP_URL` instead. Details: [virus scanning](docs/architecture/virus-scanning.md).
 
+### Office editing
+
+Documents, spreadsheets and presentations open in the browser and several people edit them at once, in [Collabora Online](https://www.collaboraonline.com/) (MPL-2.0), [ONLYOFFICE Docs](https://www.onlyoffice.com/) (AGPL-3.0), or both. OxiNimbus keeps the files, checks the rights on every request, and locks a document against other changes while it is open.
+
+```bash
+openssl genrsa -traditional -out collabora_proof_key 2048 && chmod 644 collabora_proof_key
+
+# in .env; the first line is the address you open OxiNimbus at
+OXICLOUD_BASE_URL=http://localhost:8086
+OXICLOUD_WOPI_ENABLED=true
+OXICLOUD_WOPI_EDITORS=collabora
+OXICLOUD_WOPI_EDITOR_collabora_DISCOVERY_URL=http://collabora:9980/hosting/discovery
+OXICLOUD_WOPI_EDITOR_collabora_PUBLIC_URL=http://localhost:9980
+OXICLOUD_WOPI_EDITOR_collabora_CALLBACK_URL=http://oxicloud:8086
+
+podman compose --profile collabora up -d
+```
+
+ONLYOFFICE, both together, HTTPS and what to check when it doesn't work: [Office editing](docs/config/wopi.md). What each editor keeps in which format: [office editors](docs/architecture/office-editors.md#what-was-tested).
+
 ## What You Get
 
 | Area             | Included                                                                                                               |
@@ -161,7 +182,7 @@ The profile starts ClamAV (GPL-2.0, as a separate service) and keeps its signatu
 | Organizations    | Separate users, files, shares, quotas, links and search per organization on one server                                 |
 | Sync and clients | WebDAV, CalDAV, CardDAV, Nextcloud desktop client, native OS clients, Thunderbird, DAVx5                               |
 | Security         | JWT auth, Argon2id, OIDC/SSO, shared links, quotas, admin/user roles, audit log, optional virus scanning               |
-| Integrations     | REST API and WOPI for Collabora or OnlyOffice                                                                          |
+| Integrations     | REST API and WOPI for Collabora Online or ONLYOFFICE                                                                   |
 | Operations       | OCI image for Podman (Compose or rootless Quadlet) and Docker Compose, env-driven config, PostgreSQL backend            |
 | Project tooling  | Architecture docs, Helm chart, Nix module                                                                              |
 
@@ -195,14 +216,14 @@ OxiNimbus covers the core self-hosted cloud workflow. Multi-tenant mode is new a
 | Capability              | Status       | Notes                                                                                                                                                                                                                                  |
 | ----------------------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | File storage and web UI | Ready        | Uploads, previews, sharing, versions, trash, and search                                                                                                                                                                                |
-| Multiple organizations  | Experimental | Off by default. Photos, music, calendars, contacts, office editing, ZIP downloads and a few other features stay off in this mode until they are proven isolated ([list](docs/architecture/multi-tenancy.md#requests-hostname--tenant)) |
+| Multiple organizations  | Experimental | Off by default. Photos, music, calendars, contacts, ZIP downloads and a few other features stay off in this mode until they are proven isolated ([list](docs/architecture/multi-tenancy.md#requests-hostname--tenant)) |
 | Search                  | Ready        | Per organization in multi-tenant mode                                                                                                                                                                                                  |
 | OCR                     | New          | Optional add-on through Apache Tika, off by default                                                                                                                                                                                    |
 | Virus scanning          | New          | Optional add-on through ClamAV or ICAP, off by default                                                                                                                                                                                 |
 | WebDAV                  | Ready        | Standard file access for desktop and mobile clients                                                                                                                                                                                    |
 | CalDAV and CardDAV      | Ready        | Single-organization mode only for now                                                                                                                                                                                                  |
 | OIDC / SSO              | Ready        | Documentation and config examples included                                                                                                                                                                                             |
-| WOPI office editing     | Ready        | Works with Collabora or OnlyOffice. Single-organization mode only for now                                                                                                                                                              |
+| WOPI office editing     | Ready        | Collabora Online and ONLYOFFICE Docs, one or both; each organization picks. Documents stay locked against other changes while open ([what was tested](docs/architecture/office-editors.md#what-was-tested))                            |
 | DAVx5 Android support   | Partial      | File sync works well; calendar and contact behavior is still being refined                                                                                                                                                             |
 | End-to-end encryption   | Planned      | Roadmap item                                                                                                                                                                                                                           |
 
@@ -231,7 +252,7 @@ For the per-layer breakdown, see the [guide overview](docs/guide/index.md#testin
 
 ## Architecture and Deployment
 
-OxiNimbus follows OxiCloud's clean, hexagonal architecture so protocol handlers, business logic, and infrastructure stay separated. Optional add-ons (OCR, virus scanning) run as separate services that the server reaches over the network, so nothing of them is linked into it.
+OxiNimbus follows OxiCloud's clean, hexagonal architecture so protocol handlers, business logic, and infrastructure stay separated. Optional add-ons (OCR, virus scanning, Office editors) run as separate services that the server reaches over the network, so nothing of them is linked into it.
 
 - Backend: Rust + Axum
 - Frontend: SvelteKit (Svelte 5) + TypeScript
@@ -240,7 +261,7 @@ OxiNimbus follows OxiCloud's clean, hexagonal architecture so protocol handlers,
 - Default deployment: an OCI image run with Podman (Compose, or [Quadlet](deploy/podman/README.md) on a Linux server); Docker Compose works with the same files
 - Additional packaging: [Helm chart](charts/oxicloud) and [Nix module](tools/nix/module.nix)
 
-Architecture docs: [internal architecture](docs/architecture/index.md) · [multi-tenancy](docs/architecture/multi-tenancy.md) · [content extraction and OCR](docs/architecture/content-extraction.md) · [virus scanning](docs/architecture/virus-scanning.md) · [containers](docs/architecture/containers.md) · [caching architecture](docs/architecture/caching.md) · [database transactions](docs/architecture/database-transactions.md) · [storage safety](docs/architecture/file-system-safety.md)
+Architecture docs: [internal architecture](docs/architecture/index.md) · [multi-tenancy](docs/architecture/multi-tenancy.md) · [content extraction and OCR](docs/architecture/content-extraction.md) · [virus scanning](docs/architecture/virus-scanning.md) · [office editors](docs/architecture/office-editors.md) · [containers](docs/architecture/containers.md) · [caching architecture](docs/architecture/caching.md) · [database transactions](docs/architecture/database-transactions.md) · [storage safety](docs/architecture/file-system-safety.md)
 
 ## Configuration and Integrations
 
@@ -252,10 +273,10 @@ Start with [example.env](example.env). The most important settings are:
 - `OXICLOUD_CONTENT_EXTRACTOR` and `OXICLOUD_TIKA_URL` for OCR
 - `OXICLOUD_ANTIVIRUS_SCANNER` and its socket or ICAP URL for virus scanning
 - `OXICLOUD_OIDC_ENABLED` and related settings for SSO
-- `OXICLOUD_WOPI_ENABLED` and discovery URL for office editing
+- `OXICLOUD_WOPI_ENABLED` and `OXICLOUD_WOPI_EDITORS` for office editing
 - `MIMALLOC_PURGE_DELAY=0` for lower idle RSS in constrained environments
 
-Integration docs: [OIDC setup](docs/config/oidc.md) · [OIDC config examples](docs/config/oidc-config-examples.md) · [WOPI integration](docs/config/wopi.md)
+Integration docs: [OIDC setup](docs/config/oidc.md) · [OIDC config examples](docs/config/oidc-config-examples.md) · [Office editing](docs/config/wopi.md)
 
 ## Documentation
 

@@ -54,6 +54,8 @@ root_dir = "/var/lib/oxicloud/blobs"
 
 sets `OXICLOUD_STORAGE_local_main_BACKEND` and `OXICLOUD_STORAGE_local_main_ROOT_DIR`. The keys allowed inside an entry are `backend`, `root_dir`, `encryption_key`, `s3_*` and `azure_*`.
 
+Office editors work the same way: `[integrations.wopi.editor.collabora]` with `discovery_url` sets `OXICLOUD_WOPI_EDITOR_collabora_DISCOVERY_URL`. The keys allowed there are `callback_url`, `discovery_url`, `name`, `proof`, `public_url` and `type` ([Office editing](/config/wopi#settings)).
+
 ## Unknown keys stop the boot
 
 The difference that matters in practice: a key that does not name a real setting fails the start, with the variable it would have been.

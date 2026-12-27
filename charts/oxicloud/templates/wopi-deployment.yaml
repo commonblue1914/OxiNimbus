@@ -1,5 +1,8 @@
 ---
 {{- if .Values.wopi.enabled -}}
+{{- if .Values.wopi.collabora.extraParams -}}
+{{- fail "wopi.collabora.extraParams is not read any more. Remove it; an option you added to it goes into wopi.collabora.extraArgs, one per entry (docs/config/wopi.md)." -}}
+{{- end -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -23,22 +26,22 @@ spec:
         - name: collabora
           image: "{{ .Values.wopi.collabora.image.repository }}:{{ .Values.wopi.collabora.image.tag }}"
           imagePullPolicy: {{ .Values.wopi.collabora.image.pullPolicy }}
-          # Required for Collabora to build chroot jails
-          securityContext:
-            capabilities:
-              add:
-                - MKNOD
+          args:
+            - "--o:ssl.enable=false"
+            - "--o:ssl.termination={{ hasPrefix "https://" .Values.config.server.baseUrl }}"
+            - "--o:net.content_security_policy=frame-ancestors {{ include "oxicloud.origin" . }}{{ range .Values.wopi.collabora.frameAncestors }} {{ . }}{{ end }}"
+            {{- range .Values.wopi.collabora.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
           ports:
             - name: wopi
               containerPort: 9980
               protocol: TCP
           env:
             - name: aliasgroup1
-              value: "http://{{ .Values.wopi.collabora.domain }}"
-            - name: server_name
-              value: {{ .Values.wopi.collabora.domain | quote }}
-            - name: extra_params
-              value: {{ .Values.wopi.collabora.extraParams | quote }}
+              value: {{ include "oxicloud.origin" . | quote }}
+            - name: DONT_GEN_SSL_CERT
+              value: "1"
             - name: username
               value: admin
             - name: password
@@ -52,4 +55,19 @@ spec:
               port: wopi
             initialDelaySeconds: 10
             periodSeconds: 10
+          {{- if .Values.wopi.collabora.proofKeySecret }}
+          volumeMounts:
+            - name: proof-key
+              mountPath: /etc/coolwsd/proof_key
+              subPath: proof_key
+              readOnly: true
+          {{- end }}
+      # On "stop" it first hands in the documents people have open.
+      terminationGracePeriodSeconds: 120
+      {{- if .Values.wopi.collabora.proofKeySecret }}
+      volumes:
+        - name: proof-key
+          secret:
+            secretName: {{ .Values.wopi.collabora.proofKeySecret }}
+      {{- end }}
 {{- end }}

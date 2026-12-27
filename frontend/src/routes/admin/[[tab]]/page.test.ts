@@ -85,12 +85,12 @@ vi.mock('$lib/api/endpoints/admin', () => ({
 	verifyMigration: vi.fn()
 }));
 
-// The Policies tab mounts four cards that each load their own data. The pins
+// The Policies tab mounts five cards that each load their own data. The pins
 // for that tab (last section) are about whether the PAGE mounts one of them,
-// so all four are test doubles: the partner card's own, which always draws
+// so all five are test doubles: the partner card's own, which always draws
 // its mark (the real card hides itself when the feature is off, and would
 // make "absent" pass with the page's gate deleted), and a plain mark for its
-// three neighbours.
+// four neighbours.
 vi.mock(
 	'$lib/components/admin/PartnerOrganizationsCard.svelte',
 	async () => await import('$lib/components/admin/__mocks__/PartnerOrganizationsCard.svelte')
@@ -101,6 +101,10 @@ vi.mock(
 );
 vi.mock(
 	'$lib/components/admin/CommentSettingsCard.svelte',
+	async () => await import('$lib/components/__mocks__/CardStub.svelte')
+);
+vi.mock(
+	'$lib/components/admin/OfficeEditingCard.svelte',
 	async () => await import('$lib/components/__mocks__/CardStub.svelte')
 );
 vi.mock(
@@ -614,19 +618,19 @@ it('starts a migration from the per-entry Migrate & activate button', async () =
 // on, the card has no other home, so a tab that lost it would leave an
 // administrator no way to approve a partner. The card is a test double that
 // always draws (see the mocks at the top), so both states are the page's
-// own decision. Its three neighbours on the tab prove the tab rendered.
+// own decision. Its four neighbours on the tab prove the tab rendered.
 it('mounts the partner organizations card on the Policies tab where partner sharing is on', async () => {
 	serverConfig.features = { ...serverConfig.features, partner_sharing: true };
 	setTab('policies');
 	render(AdminPage);
 	expect(await screen.findByTestId('partner-organizations-card-stub')).toBeTruthy();
-	expect(screen.getAllByTestId('card-stub')).toHaveLength(3);
+	expect(screen.getAllByTestId('card-stub')).toHaveLength(4);
 });
 
 it('leaves the partner organizations card out where partner sharing is off', async () => {
 	setTab('policies');
 	render(AdminPage);
-	await waitFor(() => expect(screen.getAllByTestId('card-stub')).toHaveLength(3));
+	await waitFor(() => expect(screen.getAllByTestId('card-stub')).toHaveLength(4));
 	expect(screen.queryByTestId('partner-organizations-card-stub')).toBeNull();
 });
 

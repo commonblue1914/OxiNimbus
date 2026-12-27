@@ -68,7 +68,7 @@ the magic link. The role is the same for them.
 
 | Request | Answer |
 |---|---|
-| `GET /api/secure-view/files/{id}` | name, type, size, date, `kind` (`pdf`, `image` or null), page count, and `problem` when it cannot be drawn |
+| `GET /api/secure-view/files/{id}` | name, type, size, date, `kind` (`pdf`, `image`, `office` or null), page count, and `problem` when it cannot be drawn |
 | `GET /api/secure-view/files/{id}/pages/{page}` | one page as PNG, watermarked; pages count from 1 |
 | `GET /api/secure-view/folders/{id}` | the folder's sub-folders and files, by name |
 
@@ -81,11 +81,13 @@ A page is sent with `Cache-Control: private, no-store` and
 `X-Content-Type-Options: nosniff`, so no shared cache keeps a copy with
 someone's name on it.
 
-A file that cannot be drawn answers `422 CannotPreview`: a type that is
-not a PDF or a picture, a file over the size limit, a page that does not
-exist, a broken file, or one that is too large or too slow to draw. The
-`problem` field in the file's description carries the same reason, so a
-client can say so before asking for pages.
+A file that cannot be drawn answers `422 CannotPreview`: a type nothing
+here draws, a file over the size limit, a page that does not exist, a
+broken or password-protected file, or one that is too large or too slow to
+draw. The `problem` field in the file's description carries the same
+reason, so a client can say so before asking for pages. When every helper
+is busy, or the Office editor behind an Office file is, the answer is 503
+and asking again shortly is worth it; the web app offers that.
 
 ## Every other door
 
@@ -159,8 +161,45 @@ What it draws:
 Page counts are cached by the file's content hash for an hour, so
 listing a document does not start a helper each time.
 
-Office files are not drawn: they answer `CannotPreview` until a renderer
-for them exists (see Known limits).
+## Office files
+
+A document, spreadsheet or presentation is drawn from a PDF of it, by the
+helper above and with the same watermark. The PDF is made by the converter
+Collabora Online has beside its editor: the server sends it the content,
+gets the PDF back, and the viewer's browser never talks to Collabora.
+
+So Office files can be opened here while the organization has Office
+editing on and may use a Collabora
+([Office Editors](/architecture/office-editors)); otherwise their `kind`
+is null, as before. ONLYOFFICE cannot do it: its converter fetches the
+file itself, from an address it would have to be given.
+
+- `OfficePdfPort` (`src/application/ports/secure_view_ports.rs`) is the
+  seam, `OfficeEditorService` picks the editor, `WopiDiscoveryService::to_pdf`
+  (`src/infrastructure/services/wopi_discovery_service.rs`) asks it.
+- Two files at a time per editor, a minute at most each, asking again when
+  Collabora says it is busy (it takes four at once from everyone).
+- The PDF is kept in memory for ten minutes after it was last used, by
+  content and type, 64 MB of them or one file of the largest size. It is
+  never stored.
+- The file goes under a made-up name, because Collabora prints the name on
+  the pages of a spreadsheet and the PDF serves every file with the same
+  content.
+- `OXICLOUD_SECURE_VIEW_MAX_INPUT_SIZE` binds the file and its PDF.
+
+What it looks like: tracked changes are shown as such, comments are not,
+and a spreadsheet is cut into pages the way it would print, so its print
+ranges and hidden sheets decide what is there.
+
+**Why not in the editor itself.** Collabora can open a file read-only with
+a watermark (`WatermarkText`), and OpenCloud's secure view does that. It
+was built here and taken out again: in version 26.04.7.1 the browser
+decides how it gets the document. Spreadsheets and presentations are sent
+as drawing instructions, with every word and no watermark, by default; for
+text documents the default is marked pictures, and changing one value in
+the page's own script (`vector`) gets the unmarked instructions too. A
+restriction that the restricted person can switch off is none, so a secure
+viewer never gets an editor session (`/api/wopi/editor-url` answers 404).
 
 ## The organization's switch
 
@@ -260,10 +299,8 @@ library to ship for every platform.
 - **A screen can be photographed.** The watermark names who looked and
   when; it does not stop a camera. That is the same for every product in
   this class.
-- **Office files are not drawn.** Drawing them through Collabora (WOPI)
-  needs the server to check WOPI proof keys first, which it does not do
-  today: without them, a WOPI token held in the viewer's browser could
-  fetch the original. Follow-up.
+- **Office files need a Collabora** the organization may use, and look
+  like a print of the file (see Office files).
 - **The web app only discourages copying.** Blocking right-click, drag
   and print stops nothing a screenshot cannot do; see the camera above.
 - **New text is in English only.** The web app's new strings are in
@@ -281,16 +318,20 @@ library to ship for every platform.
 - Unit: the role holds `View` and nothing else; the grant gate (off, no
   gate, switch unreadable, wrong kind, link token, allowed); the service
   (switch off, admin only, a file that cannot be drawn, the watermark
-  text, page count caching); the helper's request line; drawing (PDF page
+  text, page count caching, one PDF per Office file however many ask);
+  the converter's address, a busy one, and answers that are no PDF; the
+  helper's request line; drawing (PDF page
   size, a missing page and a broken PDF refused, the watermark always
   drawn, pictures never enlarged, cleaned watermark lines, characters the
   font lacks).
 - Integration: the switch round-trips through PostgreSQL.
 - API: `tests/api/secure_view.hurl`: off by default and admin-only; the
   role granted on a folder to a member and on a file to an external guest;
-  pages drawn as watermarked PNG; every door above refused; the owner
+  pages drawn as watermarked PNG, an Office file's too while an editor
+  that converts is allowed; every door above refused; the owner
   previews too, a stranger gets 404; the role refused on a drive; off
   again stops drawing and granting and keeps the grants.
+- With a real Collabora: `tests/office/`, step `secure`, 12 formats.
 - Multi-tenant gate: `tests/multitenant/99_secure_view.hurl`, one
   organization's switch does not turn on the other's.
 - The members' status endpoint: in `secure_view.hurl` (off, on, off; no

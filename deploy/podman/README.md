@@ -11,8 +11,8 @@ second and keeps working. There are two ways to run it with Podman:
   desktop. The steps are in the top-level [README](../../README.md#quick-start).
 
 Both use the same image, the same container names for the database and the
-add-ons (`postgres`, `tika`, `clamav`) and the same settings file, so you can
-move from one to the other.
+add-ons (`postgres`, `tika`, `clamav`, `collabora`, `onlyoffice`) and the
+same settings file, so you can move from one to the other.
 
 Requires Podman 4.9 or later (Ubuntu 24.04, Debian 13, Fedora, RHEL 9 and
 its rebuilds). Podman 4.3 on Debian 12 has no Quadlet.
@@ -89,14 +89,17 @@ curl -fsS http://localhost:8086/ready      # answers once the database is up
 
 ## Add-ons
 
-OCR and virus scanning are optional. Each is one more unit in
-`deploy/podman/add-ons/`, plus two lines in the settings file. Both read file
-contents in plaintext, so neither publishes a port.
+OCR, virus scanning and Office editing are optional. Each is one more unit
+in `deploy/podman/add-ons/`, plus a few lines in the settings file. OCR and
+virus scanning read file contents in plaintext and are only spoken to by the
+server, so neither publishes a port. An Office editor is loaded by people's
+browsers and does.
 
 | Add-on         | Copy into `~/.config/containers/systemd/`                    | Add to `oxinimbus.env`                                                                    |
 | -------------- | ------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
 | OCR (Tika)     | `oxinimbus-tika.container`                                   | `OXICLOUD_CONTENT_EXTRACTOR=tika`<br>`OXICLOUD_TIKA_URL=http://tika:9998`                  |
 | Virus scanning | `oxinimbus-clamav.container`<br>`oxinimbus-clamav.volume`    | `OXICLOUD_ANTIVIRUS_SCANNER=clamav`<br>`OXICLOUD_ANTIVIRUS_CLAMAV_SOCKET=tcp://clamav:3310` |
+| Office editing | `oxinimbus-collabora.container`, or<br>`oxinimbus-onlyoffice.container` and `.volume` | [below](#office-editing)                                                                  |
 
 Then:
 
@@ -105,6 +108,45 @@ systemctl --user daemon-reload
 systemctl --user start oxinimbus-tika        # or oxinimbus-clamav
 systemctl --user restart oxinimbus           # reads the new settings
 ```
+
+### Office editing
+
+Collabora Online, ONLYOFFICE Docs, or both. The settings are the same as
+with Compose; [Office editing](../../docs/config/wopi.md) explains them, how
+to put an editor behind HTTPS, and what to check when it doesn't work.
+
+```bash
+# Collabora only: the key it signs its requests with.
+openssl genrsa -traditional 2048 | podman secret create oxinimbus-collabora-proof-key -
+
+cp deploy/podman/add-ons/oxinimbus-collabora.container ~/.config/containers/systemd/
+
+# The first line is the address you open OxiNimbus at.
+cat >> ~/.config/oxinimbus/oxinimbus.env <<'EOF'
+OXICLOUD_BASE_URL=http://localhost:8086
+OXICLOUD_WOPI_ENABLED=true
+OXICLOUD_WOPI_EDITORS=collabora
+OXICLOUD_WOPI_EDITOR_collabora_DISCOVERY_URL=http://collabora:9980/hosting/discovery
+OXICLOUD_WOPI_EDITOR_collabora_PUBLIC_URL=http://localhost:9980
+OXICLOUD_WOPI_EDITOR_collabora_CALLBACK_URL=http://oxicloud:8086
+EOF
+
+systemctl --user daemon-reload
+systemctl --user start oxinimbus-collabora
+systemctl --user restart oxinimbus
+```
+
+For ONLYOFFICE copy `oxinimbus-onlyoffice.container` and
+`oxinimbus-onlyoffice.volume`; the folder to copy with them and the settings
+to add are at the top of the unit. When people reach OxiNimbus at another
+address than `http://localhost:8086`, put it into `OXICLOUD_BASE_URL` and
+into the `Exec=` line of the Collabora unit.
+
+If you installed the units before Office editing came, copy
+`oxinimbus.container` again: the editors call the server by the name
+`oxicloud`, which it did not answer to before.
+
+### Good to know
 
 ClamAV needs about 1.5 GB of memory and a few minutes to load its signatures
 on the first start. Until it answers, uploads of the organizations that turned

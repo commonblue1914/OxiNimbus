@@ -13,8 +13,9 @@
 #   2. On: the role is granted on a folder to a member and on a file to
 #      an external guest by email; never on a drive.
 #   3. The member: folder listing, the PDF's two pages as watermarked
-#      PNG (private, no-store), a missing page and a text file refused
-#      with CannotPreview.
+#      PNG (private, no-store), a missing page and an archive refused
+#      with CannotPreview. An Office file is drawn from the PDF an editor
+#      makes of it, while the organization uses an editor that can.
 #   4. Every byte door refuses the member with 403 (not 404: they may
 #      see the file exists): download, range, thumbnail, metadata,
 #      versions, folder, folder listing and ZIP, batch copy, delta
@@ -131,6 +132,23 @@ HTTP 201
 [Captures]
 txt_id: jsonpath "$.id"
 
+# The mock converter answers this one like Collabora answers a document
+# with a password: 200, and a picture of a lock.
+PUT {{base_url}}/webdav/sv-board/locked.txt
+Authorization: Bearer {{owen_token}}
+Content-Type: text/plain
+`LOCKED`
+HTTP 201
+
+POST {{base_url}}/api/files/upload
+Authorization: Bearer {{owen_token}}
+[MultipartFormData]
+folder_id: {{board}}
+file: file,fixtures/sniff-plain.zip; application/zip
+HTTP 201
+[Captures]
+zip_id: jsonpath "$.id"
+
 
 # ─────────────────────────────────────────────────────────────
 # 1 — Off by default, administrators only, closed body.
@@ -242,10 +260,13 @@ Authorization: Bearer {{sam_token}}
 HTTP 200
 [Asserts]
 jsonpath "$.name" == "sv-board"
-jsonpath "$.files" count == 3
+jsonpath "$.files" count == 5
 jsonpath "$.files[?(@.name == 'secure-view-2p.pdf')].kind" == "pdf"
 jsonpath "$.files[?(@.name == 'blue-image.png')].kind" == "image"
-jsonpath "$.files[?(@.name == 'hello.txt')].kind" == null
+jsonpath "$.files[?(@.name == 'hello.txt')].kind" == "office"
+jsonpath "$.files[?(@.name == 'sniff-plain.zip')].kind" == null
+[Captures]
+locked_id: jsonpath "$.files[?(@.name == 'locked.txt')].id"
 
 GET {{base_url}}/api/secure-view/files/{{pdf_id}}
 Authorization: Bearer {{sam_token}}
@@ -279,18 +300,75 @@ HTTP 422
 [Asserts]
 jsonpath "$.error_type" == "CannotPreview"
 
-GET {{base_url}}/api/secure-view/files/{{txt_id}}
+GET {{base_url}}/api/secure-view/files/{{zip_id}}
 Authorization: Bearer {{sam_token}}
 HTTP 200
 [Asserts]
 jsonpath "$.kind" == null
 jsonpath "$.page_count" == null
 
+GET {{base_url}}/api/secure-view/files/{{zip_id}}/pages/1
+Authorization: Bearer {{sam_token}}
+HTTP 422
+[Asserts]
+jsonpath "$.error_type" == "CannotPreview"
+
+# An Office file: the pages of the PDF the editor's converter made.
+GET {{base_url}}/api/secure-view/files/{{txt_id}}
+Authorization: Bearer {{sam_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.kind" == "office"
+jsonpath "$.page_count" == 2
+jsonpath "$.problem" == null
+
+GET {{base_url}}/api/secure-view/files/{{txt_id}}/pages/2
+Authorization: Bearer {{sam_token}}
+HTTP 200
+[Asserts]
+header "Content-Type" == "image/png"
+header "Cache-Control" == "private, no-store"
+bytes startsWith hex,89504e470d0a1a0a;
+
+GET {{base_url}}/api/secure-view/files/{{locked_id}}
+Authorization: Bearer {{sam_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.kind" == "office"
+jsonpath "$.page_count" == null
+jsonpath "$.problem" contains "password"
+
+GET {{base_url}}/api/secure-view/files/{{locked_id}}/pages/1
+Authorization: Bearer {{sam_token}}
+HTTP 422
+[Asserts]
+jsonpath "$.error_type" == "CannotPreview"
+
+# Only by an editor the organization uses, and that can: the other one is
+# no Collabora. Nothing kept from before is shown either.
+PUT {{base_url}}/api/admin/tenant/office-editing
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "enabled": true, "allowed_editors": ["plain"] }
+HTTP 200
+
+GET {{base_url}}/api/secure-view/files/{{txt_id}}
+Authorization: Bearer {{sam_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.kind" == null
+
 GET {{base_url}}/api/secure-view/files/{{txt_id}}/pages/1
 Authorization: Bearer {{sam_token}}
 HTTP 422
 [Asserts]
 jsonpath "$.error_type" == "CannotPreview"
+
+PUT {{base_url}}/api/admin/tenant/office-editing
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "enabled": true, "allowed_editors": null }
+HTTP 200
 
 
 # ─────────────────────────────────────────────────────────────
@@ -372,6 +450,17 @@ Authorization: Bearer {{sam_token}}
 HTTP 404
 [Asserts]
 body not contains "access_token"
+
+# Not even for an Office file, whose pages they see: the editor hands the
+# browser the text, and Collabora leaves out the watermark if that browser
+# asks it to.
+GET {{base_url}}/api/wopi/editor-url?file_id={{txt_id}}&action=view
+Authorization: Bearer {{sam_token}}
+HTTP 404
+
+GET {{base_url}}/api/wopi/editor-url?file_id={{txt_id}}&editor=signed
+Authorization: Bearer {{sam_token}}
+HTTP 404
 
 
 # ─────────────────────────────────────────────────────────────

@@ -101,6 +101,7 @@ pub async fn get_trash_resources(
     params(("id" = String, Path, description = "File ID")),
     responses(
         (status = 200, body = Object, description = "File moved to trash"),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor", body = crate::interfaces::errors::ApiErrorBody),
         (status = 501, description = "Trash feature not enabled", body = crate::interfaces::errors::ApiErrorBody)
     ),
     tag = "trash"
@@ -153,6 +154,7 @@ pub async fn move_file_to_trash(
     params(("id" = String, Path, description = "Folder ID")),
     responses(
         (status = 200, body = Object, description = "Folder moved to trash"),
+        (status = 423, description = "`FileLocked`: a file in the folder is open in an Office editor", body = crate::interfaces::errors::ApiErrorBody),
         (status = 501, description = "Trash feature not enabled", body = crate::interfaces::errors::ApiErrorBody)
     ),
     tag = "trash"

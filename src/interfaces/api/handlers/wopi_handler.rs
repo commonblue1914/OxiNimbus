@@ -1,532 +1,777 @@
 //! WOPI protocol handler.
 //!
-//! Implements the WOPI host endpoints called by document editors
-//! (Collabora Online, OnlyOffice) to access and modify files.
+//! What an Office editor (Collabora Online, ONLYOFFICE Docs) calls to read
+//! and save a document, and the page that opens one in a browser.
 //!
-//! These endpoints use `?access_token=` query parameter auth, NOT the
-//! regular JWT auth middleware.
+//! * `GET  /wopi/files/{id}`           CheckFileInfo
+//! * `POST /wopi/files/{id}`           locks, rename, "Save as"
+//! * `GET  /wopi/files/{id}/contents`  GetFile
+//! * `POST /wopi/files/{id}/contents`  PutFile
+//! * `GET  /wopi/edit/{id}`            the host page
+//! * `GET  /api/wopi/editor-url`       opens a session (signed-in callers)
 //!
-//! Reference: docs/config/wopi.md
+//! The protocol routes carry an `?access_token=` instead of a sign-in;
+//! [`WopiSession`] decides who that is. What the person may do is asked
+//! of the authorization engine at EVERY request: a grant withdrawn while
+//! a document is open ends reading and saving there and then.
+//!
+//! Design: docs/architecture/office-editors.md. Operators:
+//! docs/config/wopi.md.
 
-use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
-use crate::interfaces::middleware::auth::AuthUser;
-use crate::interfaces::upload_ingest::UploadOrigin;
-use axum::{
-    Router,
-    body::Body,
-    extract::{Path, Query, State},
-    http::{HeaderMap, HeaderValue, Request, StatusCode, header},
-    response::{Html, IntoResponse, Response},
-    routing::{any, get, post},
-};
-use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+use axum::Json;
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{Path, Query, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
+use axum::response::{Html, IntoResponse, Response};
+use axum::routing::{any, get, post};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+use uuid::Uuid;
+
+use crate::application::dtos::file_dto::FileDto;
+use crate::application::ports::antivirus_ports::{UploadDoor, UploadTarget};
 use crate::application::ports::authorization_ports::AuthorizationEngine;
-use crate::application::ports::file_ports::{FileRetrievalUseCase, FileUploadUseCase};
-use crate::application::services::wopi_lock_service::WopiLockService;
-use crate::application::services::wopi_token_service::WopiTokenService;
-use crate::domain::repositories::drive_repository::DriveRepository;
+use crate::application::ports::file_ports::FileManagementUseCase;
+use crate::application::ports::file_ports::FileRetrievalUseCase;
+use crate::application::ports::office_editor_ports::{
+    ActionUrlParams, EditorKind, EditorLock, LockOutcome, LockRequest,
+};
+use crate::application::ports::storage_ports::ContentGuard;
+use crate::application::services::office_editor_service::{
+    CONVERT, EDIT, EditorPick, NoEditor, VIEW, extension_of, split_name,
+};
+use crate::application::services::wopi_token_service::WopiGrant;
+use crate::common::errors::{DomainError, ErrorKind};
+use crate::common::{tenant_context, utf7};
 use crate::domain::services::authorization::{Permission, Resource, Subject};
+use crate::domain::services::name_conflict::ConflictPolicy;
+use crate::domain::services::path_service::validate_storage_name;
 use crate::infrastructure::services::pg_acl_engine::PgAclEngine;
-use crate::infrastructure::services::wopi_discovery_service::WopiDiscoveryService;
+use crate::interfaces::errors::AppError;
+use crate::interfaces::middleware::auth::AuthUser;
+use crate::interfaces::upload_ingest::{self, UploadOrigin};
 
-/// Shared state for WOPI handlers.
-#[derive(Clone)]
-pub struct WopiState {
-    pub token_service: Arc<WopiTokenService>,
-    pub lock_service: Arc<WopiLockService>,
-    pub discovery_service: Arc<WopiDiscoveryService>,
-    pub app_state: Arc<crate::common::di::AppState>,
-    /// Public base URL for host page origin and postMessage origin
-    pub public_base_url: String,
-    /// Base URL used for WOPISrc callbacks from Collabora to OxiCloud
-    pub wopi_base_url: String,
-}
+use super::wopi_session::wopi_src;
+pub use super::wopi_session::{WopiSession, WopiState, WopiTokenQuery, WopiUrls};
 
-/// Query parameter for WOPI access token.
-#[derive(Deserialize)]
-pub struct WopiTokenQuery {
-    pub access_token: String,
-}
+const LOCK: HeaderName = HeaderName::from_static("x-wopi-lock");
+const ITEM_VERSION: HeaderName = HeaderName::from_static("x-wopi-itemversion");
+/// The longest lock value the protocol allows.
+const MAX_LOCK_LEN: usize = 1024;
 
-/// CheckFileInfo response (WOPI spec).
+/// CheckFileInfo response (WOPI spec). A field that does not apply is left
+/// out: editors do not expect `null`.
 #[derive(Serialize)]
 #[serde(rename_all = "PascalCase")]
-pub struct CheckFileInfoResponse {
-    pub base_file_name: String,
-    pub owner_id: String,
-    pub size: u64,
-    pub user_id: String,
-    pub version: String,
-    pub supports_locks: bool,
-    pub supports_update: bool,
-    pub supports_rename: bool,
-    pub user_can_write: bool,
-    pub user_friendly_name: String,
-    pub post_message_origin: String,
-    pub last_modified_time: String,
-    pub close_url: String,
+struct CheckFileInfoResponse {
+    base_file_name: String,
+    owner_id: String,
+    size: u64,
+    user_id: String,
+    version: String,
+    supports_locks: bool,
+    supports_get_lock: bool,
+    supports_extended_lock_length: bool,
+    supports_update: bool,
+    supports_rename: bool,
+    user_can_write: bool,
+    user_can_rename: bool,
+    user_can_not_write_relative: bool,
+    user_friendly_name: String,
+    post_message_origin: String,
+    last_modified_time: String,
+    close_url: String,
+    close_post_message: bool,
+    host_view_url: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    host_edit_url: Option<String>,
 }
 
-/// Enforce that the WOPI caller (`claims.sub`) still has `perm` on the
-/// file at redemption time — not just at token-mint time.
-///
-/// **Why every verb needs this.** WOPI tokens are validated locally
-/// (HMAC over claims), so a token that was legitimately minted stays
-/// verify-able until its TTL. If a grant is revoked after mint, or the
-/// token was minted for view but is used to POST content, the token's
-/// signature alone doesn't catch it. This helper re-checks against the
-/// live authorization engine on every verb — the memory note
-/// `wopi-authz-bypass` calls out the class of bugs this fences.
-///
-/// Returns 404 (anti-enumeration — same shape as "file doesn't exist")
-/// on both bad UUID and authorization denial. The engine emits a
-/// structured `audit` line on denial internally, so ops sees the real
-/// reason without the attacker being able to distinguish "gone" from
-/// "revoked".
-/// Shared id parsing for the WOPI authz paths: a malformed caller sub is a
-/// bad token (401), a malformed file id can't exist (404, anti-enum).
-fn parse_wopi_ids(caller_sub: &str, file_id: &str) -> Result<(uuid::Uuid, uuid::Uuid), StatusCode> {
-    let caller_uuid = uuid::Uuid::parse_str(caller_sub).map_err(|_| StatusCode::UNAUTHORIZED)?;
-    let file_uuid = uuid::Uuid::parse_str(file_id).map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok((caller_uuid, file_uuid))
+/// Ids in the form the protocol asks for: letters and digits.
+fn wopi_id(id: Uuid) -> String {
+    id.simple().to_string()
 }
 
-async fn require_wopi_perm(
-    authz: &PgAclEngine,
-    caller_sub: &str,
-    file_id: &str,
-    perm: Permission,
-) -> Result<(uuid::Uuid, uuid::Uuid), StatusCode> {
-    let (caller_uuid, file_uuid) = parse_wopi_ids(caller_sub, file_id)?;
-    authz
-        .require(Subject::User(caller_uuid), perm, Resource::File(file_uuid))
+/// When the content last changed, as both editors read it.
+fn last_modified(at: DateTime<Utc>) -> String {
+    at.to_rfc3339_opts(SecondsFormat::Secs, true)
+}
+
+fn text_header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+/// The lock a request names. `Err`: it names one no editor may use.
+fn lock_header<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>, Response> {
+    match headers.get(name) {
+        None => Ok(None),
+        Some(value) => match value.to_str() {
+            Ok(lock) if !lock.is_empty() && lock.len() <= MAX_LOCK_LEN => Ok(Some(lock)),
+            _ => Err(StatusCode::BAD_REQUEST.into_response()),
+        },
+    }
+}
+
+/// A file that is gone and a right that is missing look the same to the
+/// editor; the engine has audited the second. Anything else is ours, and
+/// says so: an editor ends the person's session on a 404.
+fn refused(error: DomainError) -> Response {
+    match error.kind {
+        ErrorKind::NotFound | ErrorKind::AccessDenied => StatusCode::NOT_FOUND.into_response(),
+        _ => AppError::from(error).into_response(),
+    }
+}
+
+/// 409 with the lock that is in the way, empty when there is none.
+fn lock_conflict(session: &WopiSession, held: Option<&EditorLock>) -> Response {
+    let lock = held.map_or("", |l| l.lock_id.as_str());
+    let mut response = (StatusCode::CONFLICT, [(LOCK, lock)]).into_response();
+    if held.is_some_and(|l| l.editor != session.editor_id()) {
+        // Collabora shows it.
+        response.headers_mut().insert(
+            HeaderName::from_static("x-wopi-lockfailurereason"),
+            HeaderValue::from_static("The document is open in another editor."),
+        );
+    }
+    response
+}
+
+/// Refuse a save so that the person learns why. Collabora shows the
+/// `Message` of a 428 and keeps the document open, but takes a 401, 403
+/// or 404 for the end of the session.
+async fn save_refused(session: &WopiSession, error: AppError) -> Response {
+    let for_good = error.status_code.is_client_error()
+        || error.status_code == StatusCode::INSUFFICIENT_STORAGE;
+    if for_good && session.editor_kind().await == EditorKind::Collabora {
+        return (
+            StatusCode::PRECONDITION_REQUIRED,
+            Json(json!({ "Message": error.message })),
+        )
+            .into_response();
+    }
+    error.into_response()
+}
+
+/// What the person behind `session` may do with its file, asked now.
+async fn require(
+    state: &WopiState,
+    session: &WopiSession,
+    permission: Permission,
+) -> Result<(), Response> {
+    state
+        .app_state
+        .authorization
+        .require(
+            Subject::User(session.user),
+            permission,
+            Resource::File(session.file),
+        )
         .await
-        .map_err(|_| StatusCode::NOT_FOUND)?;
-    Ok((caller_uuid, file_uuid))
+        .map_err(refused)
+}
+
+fn token_for_writing(session: &WopiSession) -> Result<(), Response> {
+    if session.claims.can_write {
+        return Ok(());
+    }
+    Err(session.refuse(StatusCode::UNAUTHORIZED, "token_for_reading"))
+}
+
+/// The token was made for writing, and the person still may.
+async fn require_write(state: &WopiState, session: &WopiSession) -> Result<(), Response> {
+    token_for_writing(session)?;
+    require(state, session, Permission::Update).await
+}
+
+async fn file_of(state: &WopiState, session: &WopiSession) -> Result<FileDto, Response> {
+    state
+        .app_state
+        .applications
+        .file_retrieval_service
+        .get_file(&session.claims.file_id)
+        .await
+        .map_err(refused)
+}
+
+async fn current_lock(
+    state: &WopiState,
+    session: &WopiSession,
+) -> Result<Option<EditorLock>, Response> {
+    state
+        .lock_service
+        .current(session.file)
+        .await
+        .map_err(refused)
+}
+
+fn folder_of(file: &FileDto) -> Option<Uuid> {
+    file.folder_id
+        .as_deref()
+        .and_then(|id| Uuid::parse_str(id).ok())
 }
 
 /// GET /wopi/files/{file_id} — CheckFileInfo
-async fn check_file_info(
-    Path(file_id): Path<String>,
-    Query(token_query): Query<WopiTokenQuery>,
-    State(state): State<WopiState>,
-) -> Response {
-    let claims = match state
-        .token_service
-        .validate_token(&token_query.access_token)
-    {
-        Ok(c) => c,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
-    };
-
-    if claims.file_id != file_id {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-
-    // Redemption-time authz: even with a valid token, the caller must
-    // still hold Read on this file. Catches revoked-grant-mid-session.
-    //
-    // The Read gate, the metadata fetch and the Update probe are three
-    // independent lookups keyed only off (caller, file) — overlapped with
-    // `tokio::join!` (benches/ROUND12.md §5). Results are evaluated in the
-    // original precedence: Read gate first, then file existence.
-    let (caller_uuid, file_uuid) = match parse_wopi_ids(&claims.sub, &file_id) {
-        Ok(ids) => ids,
-        Err(status) => return status.into_response(),
-    };
+async fn check_file_info(session: WopiSession, State(state): State<WopiState>) -> Response {
     let authz = state.app_state.authorization.as_ref();
-    let (read_gate, file, can_write_now) = tokio::join!(
-        authz.require(
-            Subject::User(caller_uuid),
-            Permission::Read,
-            Resource::File(file_uuid)
-        ),
-        state
-            .app_state
-            .applications
-            .file_retrieval_service
-            .get_file(&file_id),
-        // `user_can_write` = actual current Update permission ∧ token's
-        // can_write flag. If the caller's Update was revoked since the
-        // token was minted (e.g. their grant was downgraded from Editor
-        // to Viewer), the editor sees the file as read-only and won't
-        // even attempt PutFile. The stricter `require_wopi_perm(Update)`
-        // in put_file is the actual gate; this field is a UI hint.
-        async {
-            if claims.can_write {
-                authz
-                    .check(
-                        Subject::User(caller_uuid),
-                        Permission::Update,
-                        Resource::File(file_uuid),
-                    )
-                    .await
-                    .unwrap_or(false)
-            } else {
-                false
-            }
-        }
+    let subject = Subject::User(session.user);
+    // Independent lookups, overlapped (benches/ROUND12.md §5). PutFile asks
+    // for `Update` itself.
+    let (read_gate, file, may_update) = tokio::join!(
+        require(&state, &session, Permission::Read),
+        file_of(&state, &session),
+        authz.check(subject, Permission::Update, Resource::File(session.file)),
     );
-    if read_gate.is_err() {
-        return StatusCode::NOT_FOUND.into_response();
+    if let Err(response) = read_gate {
+        return response;
     }
     let file = match file {
-        Ok(f) => f,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
+        Ok(file) => file,
+        Err(response) => return response,
+    };
+    let may_update = match may_update {
+        Ok(may_update) => may_update,
+        Err(error) => return refused(error),
+    };
+    // Someone who lost the right to write since the token was made does not
+    // join those who have it. Opened anew, they get a session apart.
+    if !may_update && !session.claims.apart {
+        return session.refuse(StatusCode::NOT_FOUND, "may_no_longer_write");
+    }
+    let can_write = session.claims.can_write && may_update;
+    let can_save_as = match folder_of(&file) {
+        Some(folder) if can_write => authz
+            .check(subject, Permission::Create, Resource::Folder(folder))
+            .await
+            .unwrap_or(false),
+        _ => false,
     };
 
-    // `file.modified_at` is now `DateTime<Utc>` — format directly.
-    let last_modified = file.modified_at.to_rfc3339();
-
-    let response = CheckFileInfoResponse {
-        base_file_name: file.name.clone(),
-        // WOPI's `OwnerId` field is required. Post-D7 the DTO no
-        // longer carries `owner_id`; fall back to `created_by`
-        // (§14 provenance) with the requesting user as a final default.
-        owner_id: file
-            .created_by
-            .map(|u| u.to_string())
-            .unwrap_or_else(|| claims.sub.clone()),
+    let public = state.urls.public_for(session.claims.host.as_deref());
+    Json(CheckFileInfoResponse {
+        // `created_by` is empty once that account is deleted; the field is
+        // required, and nothing here is decided by it.
+        owner_id: wopi_id(file.created_by.unwrap_or(session.user)),
         size: file.size,
-        user_id: claims.sub.clone(),
-        version: file.modified_at.to_string(),
+        user_id: wopi_id(session.user),
+        version: file.etag,
         supports_locks: true,
-        supports_update: can_write_now,
-        supports_rename: false,
-        user_can_write: can_write_now,
-        user_friendly_name: claims.username.clone(),
-        post_message_origin: state.public_base_url.clone(),
-        last_modified_time: last_modified,
-        close_url: state.public_base_url.clone(),
-    };
-
-    axum::Json(response).into_response()
+        supports_get_lock: true,
+        supports_extended_lock_length: true,
+        supports_update: can_write,
+        supports_rename: can_write,
+        user_can_write: can_write,
+        user_can_rename: can_write,
+        user_can_not_write_relative: !can_save_as,
+        user_friendly_name: session.claims.username.clone(),
+        post_message_origin: origin_of(&public),
+        last_modified_time: last_modified(file.modified_at),
+        close_url: public,
+        close_post_message: true,
+        host_view_url: session.page(&state, &file.id, VIEW),
+        host_edit_url: may_update.then(|| session.page(&state, &file.id, EDIT)),
+        base_file_name: file.name,
+    })
+    .into_response()
 }
 
 /// GET /wopi/files/{file_id}/contents — GetFile
 ///
-/// Streams the file content to Collabora/OnlyOffice in 64 KB chunks.
-/// Memory usage is constant (~64 KB) regardless of file size.
+/// Streamed; memory use does not depend on the file's size.
 async fn get_file(
-    Path(file_id): Path<String>,
-    Query(token_query): Query<WopiTokenQuery>,
+    session: WopiSession,
     State(state): State<WopiState>,
+    headers: HeaderMap,
 ) -> Response {
-    let claims = match state
-        .token_service
-        .validate_token(&token_query.access_token)
-    {
-        Ok(c) => c,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
+    if let Err(response) = require(&state, &session, Permission::Read).await {
+        return response;
+    }
+    let file = match file_of(&state, &session).await {
+        Ok(file) => file,
+        Err(response) => return response,
     };
-
-    if claims.file_id != file_id {
-        return StatusCode::UNAUTHORIZED.into_response();
+    let at_most = text_header(&headers, "x-wopi-maxexpectedsize").and_then(|v| v.parse().ok());
+    if at_most.is_some_and(|max: u64| file.size > max) {
+        return StatusCode::PRECONDITION_FAILED.into_response();
     }
-
-    // Redemption-time authz — see require_wopi_perm docstring.
-    if let Err(status) = require_wopi_perm(
-        state.app_state.authorization.as_ref(),
-        &claims.sub,
-        &file_id,
-        Permission::Read,
-    )
-    .await
-    {
-        return status.into_response();
-    }
-
     match state
         .app_state
         .applications
         .file_retrieval_service
-        .get_file_stream(&file_id)
+        .get_file_stream(&session.claims.file_id)
         .await
     {
-        Ok(stream) => {
-            let body = axum::body::Body::from_stream(std::pin::Pin::from(stream));
-            (StatusCode::OK, body).into_response()
-        }
-        Err(_) => StatusCode::NOT_FOUND.into_response(),
+        Ok(stream) => (
+            [
+                (ITEM_VERSION, file.etag.as_str()),
+                (header::CONTENT_TYPE, "application/octet-stream"),
+            ],
+            Body::from_stream(std::pin::Pin::from(stream)),
+        )
+            .into_response(),
+        Err(error) => refused(error),
     }
 }
 
 /// POST /wopi/files/{file_id}/contents — PutFile
 ///
-/// **Streaming implementation**: the request body is spooled to a temp file
-/// with incremental BLAKE3 hashing.  Peak RAM usage is ~256 KB regardless
-/// of file size (previously buffered the entire body as `Bytes`).
+/// The new content of the document. What it replaces is kept as a version,
+/// as for every other write.
+///
+/// The save must name the lock its editor holds. Without one only an empty
+/// file may be filled, which is how a new document starts: anything else
+/// would be a write nobody was protected from.
 async fn put_file(
-    Path(file_id): Path<String>,
-    Query(token_query): Query<WopiTokenQuery>,
-    headers: HeaderMap,
+    session: WopiSession,
     State(state): State<WopiState>,
-    req: Request<Body>,
+    headers: HeaderMap,
+    request: Request,
 ) -> Response {
-    let claims = match state
-        .token_service
-        .validate_token(&token_query.access_token)
-    {
-        Ok(c) => c,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
-    };
-
-    if claims.file_id != file_id || !claims.can_write {
-        return StatusCode::UNAUTHORIZED.into_response();
+    match save(&state, &session, &headers, request.into_body()).await {
+        Ok(response) | Err(response) => response,
     }
+}
 
-    // Redemption-time authz: the token says the caller could write when
-    // it was minted, but Update permission may have been revoked since.
-    // Re-check now so a stale write-capable token can't survive a
-    // downgrade / share removal / drive-membership change until its TTL.
-    if let Err(status) = require_wopi_perm(
-        state.app_state.authorization.as_ref(),
-        &claims.sub,
-        &file_id,
-        Permission::Update,
-    )
-    .await
-    {
-        return status.into_response();
+async fn save(
+    state: &WopiState,
+    session: &WopiSession,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Response, Response> {
+    require_write(state, session).await?;
+
+    let lock = lock_header(headers, "x-wopi-lock")?;
+    if let Some(id) = lock {
+        apply_lock(state, session, renewal(session, id)).await?;
     }
-
-    // Check lock
-    let request_lock = headers
-        .get("X-WOPI-Lock")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-
-    let current_lock = state.lock_service.get_lock(&file_id).await;
-
-    if let Some(ref current) = current_lock {
-        match &request_lock {
-            Some(req_lock) if req_lock == current => {
-                // Lock matches — proceed
-            }
-            _ => {
-                // Lock mismatch
-                return (
-                    StatusCode::CONFLICT,
-                    [("X-WOPI-Lock", current.as_str())],
-                    "Lock mismatch",
-                )
-                    .into_response();
-            }
+    let file = file_of(state, session).await?;
+    let guard = match lock {
+        Some(id) => ContentGuard::under_editor_lock(id),
+        None if file.size == 0 => ContentGuard::expecting(Some(&file.content_hash)),
+        None => {
+            let held = current_lock(state, session).await?;
+            return Err(lock_conflict(session, held.as_ref()));
         }
-    }
-
-    // Get file metadata for the path
-    let file = match state
-        .app_state
-        .applications
-        .file_retrieval_service
-        .get_file(&file_id)
-        .await
-    {
-        Ok(f) => f,
-        Err(_) => return StatusCode::NOT_FOUND.into_response(),
     };
 
-    // ── Streaming ingest: body → CDC chunk store (no temp file) ──
-    let content_type = file.mime_type.clone();
-    let ingested = match crate::interfaces::upload_ingest::ingest_body_to_cas(
-        req.into_body(),
+    // Collabora says which content it loaded. Another one now (written
+    // while the lock had run out) is the person's to decide about: it
+    // asks, and saves again without this header to overwrite.
+    let loaded = text_header(headers, "x-cool-wopi-timestamp")
+        .and_then(|at| DateTime::parse_from_rfc3339(at).ok());
+    if loaded.is_some_and(|at| at.timestamp() != file.modified_at.timestamp()) {
+        return Err((
+            StatusCode::CONFLICT,
+            Json(json!({
+                "COOLStatusCode": 1010,
+                "LastModifiedTime": last_modified(file.modified_at),
+            })),
+        )
+            .into_response());
+    }
+
+    let ingested = match upload_ingest::ingest_body_to_cas(
+        body,
         &state.app_state.core.blob_handler,
         &file.name,
-        &content_type,
-        usize::MAX,
+        &file.mime_type,
+        state.app_state.core.config.storage.max_upload_size,
         None,
     )
     .await
     {
         Ok(ingested) => ingested,
-        Err(e) => {
-            tracing::error!("WOPI PutFile: ingest failed: {}", e.message);
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+        Err(error) => {
+            tracing::warn!(
+                target: "oxicloud::wopi",
+                file_id = %session.file,
+                error = %error.message,
+                "An Office editor's save did not arrive whole"
+            );
+            return Err(save_refused(session, error).await);
         }
     };
 
-    // ── Atomic store: swap the file row onto the ingested blob ──
-    // `drive_id` scopes the path-based lookups in
-    // `update_file_streaming_with_perms` post-D0.
-    //
-    // AuthZ audit #18 (2026-07-12): the pre-fix path resolved
-    // `drive_id` via `find_default_for_user(claims_sub_uuid)` —
-    // ALWAYS the caller's own default personal drive, regardless of
-    // where the file actually lived. Shared-drive edits either
-    // misrouted the write into the caller's personal drive (if the
-    // filename happened to collide with a personal-drive path) or
-    // 500'd on the parent-folder lookup. Resolve from the file's
-    // own parent folder instead — one PK probe, returns the drive
-    // the file genuinely belongs to. Also unlocks shared-drive WOPI
-    // editing.
-    let claims_sub_uuid = match uuid::Uuid::parse_str(&claims.sub) {
-        Ok(u) => u,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
-    };
-    let Some(folder_id_str) = file.folder_id.as_deref() else {
-        // Files always live under a folder (drive-root files use the
-        // drive-root folder id). A `None` here means the file entity
-        // is malformed — safest is a 500.
-        tracing::error!(
-            "WOPI PutFile: file {} has no parent folder id — cannot resolve drive",
-            file_id
-        );
-        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-    };
-    let folder_uuid = match uuid::Uuid::parse_str(folder_id_str) {
-        Ok(u) => u,
-        Err(_) => {
-            tracing::error!(
-                "WOPI PutFile: file {} parent folder id '{}' is not a UUID",
-                file_id,
-                folder_id_str
-            );
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    let drive_id = match state
-        .app_state
-        .drive_repo
-        .drive_id_for_folder(folder_uuid)
-        .await
-    {
-        Ok(id) => id,
-        Err(e) => {
-            tracing::error!(
-                "WOPI PutFile: drive-id lookup for folder {} failed: {:?}",
-                folder_uuid,
-                e
-            );
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
-    // ── Virus scan (M3 phase C) ──
-    // An office suite's save is new bytes like any other upload. A
-    // refusal answers with its own status (403 infected, 503 not
-    // scannable); the document stays open in the editor.
-    let target =
-        uuid::Uuid::parse_str(&file_id).map_or(UploadTarget::Elsewhere, UploadTarget::File);
-    let admitted = match crate::interfaces::upload_ingest::admit(
+    // The virus scan sees an editor's save like any other upload.
+    let admitted = match upload_ingest::admit(
         &state.app_state.core.upload_scan,
         ingested,
-        UploadOrigin::user(UploadDoor::Wopi, claims_sub_uuid, target),
+        UploadOrigin::user(
+            UploadDoor::Wopi,
+            session.user,
+            UploadTarget::File(session.file),
+        ),
     )
     .await
     {
         Ok(admitted) => admitted,
-        Err(e) => return e.into_response(),
+        Err(error) => return Err(save_refused(session, error).await),
     };
-    let result = state
+
+    match state
         .app_state
         .applications
         .file_upload_service
-        .update_file_streaming_with_perms(
-            &file.path,
-            drive_id,
+        .replace_content_with_perms(
+            session.user,
+            &session.claims.file_id,
             admitted.stored(),
-            &content_type,
             None,
-            claims_sub_uuid,
-            None,
+            guard.signed(session.signed),
         )
-        .await;
-
-    match result {
-        Ok(_file_dto) => StatusCode::OK.into_response(),
-        Err(e) => {
-            tracing::error!("WOPI PutFile failed: {}", e);
-            StatusCode::INTERNAL_SERVER_ERROR.into_response()
+        .await
+    {
+        Ok(saved) => Ok((
+            [(ITEM_VERSION, saved.etag.as_str())],
+            Json(json!({ "LastModifiedTime": last_modified(saved.modified_at) })),
+        )
+            .into_response()),
+        // Someone took the lock, or filled the empty file, meanwhile.
+        Err(error)
+            if matches!(
+                error.kind,
+                ErrorKind::FileLocked | ErrorKind::PreconditionFailed
+            ) =>
+        {
+            let held = current_lock(state, session).await?;
+            Err(lock_conflict(session, held.as_ref()))
+        }
+        Err(error) => {
+            tracing::warn!(
+                target: "oxicloud::wopi",
+                file_id = %session.file,
+                %error,
+                "An Office editor's save was not stored"
+            );
+            Err(match error.kind {
+                ErrorKind::NotFound | ErrorKind::AccessDenied => refused(error),
+                _ => save_refused(session, AppError::from(error)).await,
+            })
         }
     }
 }
 
-/// POST /wopi/files/{file_id} — Dispatches lock operations based on X-WOPI-Override header
-async fn file_operations(
-    Path(file_id): Path<String>,
-    Query(token_query): Query<WopiTokenQuery>,
-    headers: HeaderMap,
-    State(state): State<WopiState>,
-) -> Response {
-    let claims = match state
-        .token_service
-        .validate_token(&token_query.access_token)
+async fn check_quota(
+    state: &WopiState,
+    session: &WopiSession,
+    folder: Option<Uuid>,
+    bytes: u64,
+) -> Result<(), AppError> {
+    match &state.app_state.storage_usage_service {
+        Some(usage) => Ok(usage
+            .check_upload_quotas_into(session.user, folder, bytes)
+            .await?),
+        None => Ok(()),
+    }
+}
+
+/// Go on holding `lock_id`.
+///
+/// A token without an editor is from before OxiNimbus knew several, and so
+/// may its session be: the lock was in the memory of the server that ran
+/// then, and is in no row. It is taken anew, or the work in a document that
+/// was open during that upgrade could not be saved any more.
+fn renewal<'a>(session: &WopiSession, lock_id: &'a str) -> LockRequest<'a> {
+    match session.claims.editor {
+        Some(_) => LockRequest::Renew(lock_id),
+        None => LockRequest::Acquire(lock_id),
+    }
+}
+
+/// Ask for a change of the file's lock. `Err` is the answer to give.
+async fn apply_lock(
+    state: &WopiState,
+    session: &WopiSession,
+    request: LockRequest<'_>,
+) -> Result<(), Response> {
+    match state
+        .lock_service
+        .apply(session.file, session.editor_id(), session.user, request)
+        .await
     {
-        Ok(c) => c,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
+        Ok(LockOutcome::Granted) => Ok(()),
+        Ok(LockOutcome::Conflict(held)) => Err(lock_conflict(session, held.as_ref())),
+        Err(error) => Err(refused(error)),
+    }
+}
+
+/// POST /wopi/files/{file_id} — the operation is in `X-WOPI-Override`.
+async fn file_operations(
+    session: WopiSession,
+    State(state): State<WopiState>,
+    headers: HeaderMap,
+    request: Request,
+) -> Response {
+    let done = match text_header(&headers, "x-wopi-override").unwrap_or("") {
+        "LOCK" => lock(&state, &session, &headers).await,
+        "REFRESH_LOCK" => refresh_lock(&state, &session, &headers).await,
+        "UNLOCK" => unlock(&state, &session, &headers).await,
+        "GET_LOCK" => get_lock(&state, &session).await,
+        "RENAME_FILE" => rename(&state, &session, &headers).await,
+        "PUT_RELATIVE" => save_as(&state, &session, &headers, request.into_body()).await,
+        // DELETE, PUT_USER_INFO and whatever comes: CheckFileInfo does not
+        // offer them.
+        _ => Ok(StatusCode::NOT_IMPLEMENTED.into_response()),
+    };
+    match done {
+        Ok(response) | Err(response) => response,
+    }
+}
+
+/// An operation on a lock has to say which.
+fn named_lock(headers: &HeaderMap) -> Result<&str, Response> {
+    lock_header(headers, "x-wopi-lock")?.ok_or_else(|| StatusCode::BAD_REQUEST.into_response())
+}
+
+/// The version goes with every lock answer, so an editor notices content
+/// that changed before it held the lock.
+async fn lock_granted(state: &WopiState, session: &WopiSession) -> Result<Response, Response> {
+    let file = file_of(state, session).await?;
+    Ok([(ITEM_VERSION, file.etag.as_str())].into_response())
+}
+
+async fn lock(
+    state: &WopiState,
+    session: &WopiSession,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    require_write(state, session).await?;
+    let new = named_lock(headers)?;
+    let request = match lock_header(headers, "x-wopi-oldlock")? {
+        Some(old) => LockRequest::Exchange { old, new },
+        None => LockRequest::Acquire(new),
+    };
+    apply_lock(state, session, request).await?;
+    lock_granted(state, session).await
+}
+
+async fn refresh_lock(
+    state: &WopiState,
+    session: &WopiSession,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    require_write(state, session).await?;
+    apply_lock(state, session, renewal(session, named_lock(headers)?)).await?;
+    lock_granted(state, session).await
+}
+
+/// Also for someone who lost the right to write since they opened the
+/// document: their editor closing it is what frees it for the others.
+async fn unlock(
+    state: &WopiState,
+    session: &WopiSession,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    token_for_writing(session)?;
+    let released = apply_lock(state, session, LockRequest::Release(named_lock(headers)?)).await;
+    if let Err(conflict) = released {
+        // The answer names the lock that is held, and whoever knows it can
+        // save. So it is only for someone who may.
+        require(state, session, Permission::Update).await?;
+        return Err(conflict);
+    }
+    Ok(StatusCode::OK.into_response())
+}
+
+async fn get_lock(state: &WopiState, session: &WopiSession) -> Result<Response, Response> {
+    require_write(state, session).await?;
+    let held = current_lock(state, session).await?;
+    let lock = held.as_ref().map_or("", |l| l.lock_id.as_str());
+    Ok([(LOCK, lock)].into_response())
+}
+
+/// RENAME_FILE: `X-WOPI-RequestedName` is the new name without its
+/// extension, which stays.
+async fn rename(
+    state: &WopiState,
+    session: &WopiSession,
+    headers: &HeaderMap,
+) -> Result<Response, Response> {
+    require_write(state, session).await?;
+    if let Some(held) = current_lock(state, session).await?
+        && lock_header(headers, "x-wopi-lock")? != Some(held.lock_id.as_str())
+    {
+        return Err(lock_conflict(session, Some(&held)));
+    }
+    let not_that_name = |why: &'static str| {
+        (
+            StatusCode::BAD_REQUEST,
+            [(
+                HeaderName::from_static("x-wopi-invalidfilenameerror"),
+                HeaderValue::from_static(why),
+            )],
+        )
+            .into_response()
+    };
+    let wanted = text_header(headers, "x-wopi-requestedname").and_then(utf7::decode);
+    let Some(wanted) = wanted.filter(|w| validate_storage_name(w).is_ok()) else {
+        return Err(not_that_name("This file name cannot be used."));
+    };
+    let file = file_of(state, session).await?;
+    let name = match split_name(&file.name) {
+        (_, Some(ext)) => format!("{wanted}.{ext}"),
+        (_, None) => wanted,
+    };
+    match state
+        .app_state
+        .applications
+        .file_management_service
+        .rename_file_with_perms(&session.claims.file_id, session.user, &name)
+        .await
+    {
+        Ok(renamed) => Ok(Json(json!({ "Name": split_name(&renamed.name).0 })).into_response()),
+        Err(error) if error.kind == ErrorKind::AlreadyExists => Err(not_that_name(
+            "There is already a file with this name in the folder.",
+        )),
+        Err(error) if error.kind == ErrorKind::InvalidInput => {
+            Err(not_that_name("This file name cannot be used."))
+        }
+        Err(error) => Err(refused(error)),
+    }
+}
+
+/// PUT_RELATIVE: the body becomes a new file beside this one ("Save as",
+/// or an old format converted to one that can be edited).
+///
+/// It never replaces a file. A suggested name is adjusted until it is
+/// free, and an exact one that is taken is refused; an editor that asks to
+/// overwrite gets 501, which the protocol has for hosts that don't.
+async fn save_as(
+    state: &WopiState,
+    session: &WopiSession,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Response, Response> {
+    // What CheckFileInfo said with `UserCanNotWriteRelative`.
+    if !session.claims.can_write {
+        return Err(StatusCode::NOT_IMPLEMENTED.into_response());
+    }
+    require(state, session, Permission::Read).await?;
+    let file = file_of(state, session).await?;
+    let Some(folder) = folder_of(&file) else {
+        return Err(StatusCode::NOT_IMPLEMENTED.into_response());
+    };
+    state
+        .app_state
+        .authorization
+        .require(
+            Subject::User(session.user),
+            Permission::Create,
+            Resource::Folder(folder),
+        )
+        .await
+        .map_err(refused)?;
+
+    let suggested = text_header(headers, "x-wopi-suggestedtarget");
+    let exact = text_header(headers, "x-wopi-relativetarget");
+    let (name, on_conflict) = match (suggested, exact) {
+        (Some(suggested), None) => (
+            suggested_name(&file.name, utf7::decode(suggested).as_deref()),
+            ConflictPolicy::Rename,
+        ),
+        (None, Some(exact)) => {
+            let exact = utf7::decode(exact).filter(|n| validate_storage_name(n).is_ok());
+            let Some(exact) = exact else {
+                return Err(StatusCode::BAD_REQUEST.into_response());
+            };
+            (exact, ConflictPolicy::Fail)
+        }
+        // They exclude each other, and one is needed.
+        _ => return Err(StatusCode::NOT_IMPLEMENTED.into_response()),
     };
 
-    if claims.file_id != file_id {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-
-    // Every lock op mutates shared state (LOCK / UNLOCK / REFRESH_LOCK
-    // change the lock; GET_LOCK reads it but the read is only useful
-    // to a caller who could subsequently take a write action — so gate
-    // on Update uniformly rather than splitting per-op). A Viewer with
-    // a stale token must not be able to hold or contend for a lock.
-    if let Err(status) = require_wopi_perm(
-        state.app_state.authorization.as_ref(),
-        &claims.sub,
-        &file_id,
-        Permission::Update,
+    let blob_handler = &state.app_state.core.blob_handler;
+    let ingested = match upload_ingest::ingest_body_to_cas(
+        body,
+        blob_handler,
+        &name,
+        "application/octet-stream",
+        state.app_state.core.config.storage.max_upload_size,
+        None,
     )
     .await
     {
-        return status.into_response();
+        Ok(ingested) => ingested,
+        Err(error) => return Err(save_refused(session, error).await),
+    };
+    if let Err(error) = check_quota(state, session, Some(folder), ingested.size).await {
+        upload_ingest::discard_ingested(blob_handler, &ingested).await;
+        return Err(save_refused(session, error).await);
     }
-
-    let override_header = headers
-        .get("X-WOPI-Override")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    let lock_id = headers
-        .get("X-WOPI-Lock")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
-
-    match override_header {
-        "LOCK" => {
-            if lock_id.is_empty() {
-                return StatusCode::BAD_REQUEST.into_response();
+    let admitted = match upload_ingest::admit(
+        &state.app_state.core.upload_scan,
+        ingested,
+        UploadOrigin::user(
+            UploadDoor::Wopi,
+            session.user,
+            UploadTarget::Folder(Some(folder)),
+        ),
+    )
+    .await
+    {
+        Ok(admitted) => admitted,
+        Err(error) => return Err(save_refused(session, error).await),
+    };
+    let saved = state
+        .app_state
+        .applications
+        .file_upload_service
+        .save_new_file_resolving(
+            name.clone(),
+            Some(folder.to_string()),
+            admitted.content_type.clone(),
+            admitted.stored(),
+            session.user,
+            None,
+            on_conflict,
+        )
+        .await;
+    let saved = match saved {
+        Ok((saved, _)) => saved,
+        Err(error) if error.kind == ErrorKind::AlreadyExists => {
+            let overwrite = text_header(headers, "x-wopi-overwriterelativetarget")
+                .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+            return Err(if overwrite {
+                StatusCode::NOT_IMPLEMENTED
+            } else {
+                StatusCode::CONFLICT
             }
-            match state.lock_service.lock(&file_id, lock_id).await {
-                Ok(()) => StatusCode::OK.into_response(),
-                Err(conflict) => (
-                    StatusCode::CONFLICT,
-                    [("X-WOPI-Lock", conflict.existing_lock_id.as_str())],
-                    "",
-                )
-                    .into_response(),
-            }
+            .into_response());
         }
-        "UNLOCK" => match state.lock_service.unlock(&file_id, lock_id).await {
-            Ok(()) => StatusCode::OK.into_response(),
-            Err(conflict) => (
-                StatusCode::CONFLICT,
-                [("X-WOPI-Lock", conflict.existing_lock_id.as_str())],
-                "",
-            )
-                .into_response(),
-        },
-        "REFRESH_LOCK" => match state.lock_service.refresh_lock(&file_id, lock_id).await {
-            Ok(()) => StatusCode::OK.into_response(),
-            Err(conflict) => (
-                StatusCode::CONFLICT,
-                [("X-WOPI-Lock", conflict.existing_lock_id.as_str())],
-                "",
-            )
-                .into_response(),
-        },
-        "GET_LOCK" => {
-            let current = state.lock_service.get_lock(&file_id).await;
-            let lock_val = current.unwrap_or_default();
-            (StatusCode::OK, [("X-WOPI-Lock", lock_val.as_str())], "").into_response()
-        }
-        _ => (StatusCode::NOT_IMPLEMENTED, "Unknown WOPI override").into_response(),
+        Err(error) => return Err(save_refused(session, AppError::from(error)).await),
+    };
+
+    let (token, _) = state
+        .token_service
+        .derive(&session.claims, &saved.id, true, false)
+        .map_err(refused)?;
+    let src = session.wopi_src(state, &saved.id);
+    Ok(Json(json!({
+        "Name": saved.name,
+        "Url": format!("{src}?access_token={}", urlencoding::encode(&token)),
+        "HostEditUrl": session.page(state, &saved.id, EDIT),
+        "HostViewUrl": session.page(state, &saved.id, VIEW),
+    }))
+    .into_response())
+}
+
+/// The name for a file saved beside `original`. A suggestion that starts
+/// with a dot is only an extension. It must not be refused, so one that
+/// cannot be used as it is, is changed until it can.
+fn suggested_name(original: &str, suggestion: Option<&str>) -> String {
+    let wanted = match suggestion {
+        Some(ext) if ext.starts_with('.') => format!("{}{ext}", split_name(original).0),
+        Some(name) => name.to_owned(),
+        None => original.to_owned(),
+    };
+    let usable = wanted.trim().replace(['/', '\\', '\0'], "_");
+    if validate_storage_name(&usable).is_ok() {
+        usable
+    } else {
+        original.to_owned()
     }
 }
 
@@ -536,23 +781,39 @@ pub struct EditorUrlParams {
     pub file_id: String,
     #[serde(default = "default_action")]
     pub action: String,
+    /// The editor the person picked. `None`: the organization's default.
+    pub editor: Option<String>,
+    /// The language of the person's web app.
+    pub lang: Option<String>,
 }
 
 fn default_action() -> String {
-    "edit".to_string()
+    EDIT.to_string()
 }
 
 /// Response from the editor URL API endpoint.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct EditorUrlResponse {
-    /// The host page to load in an iframe, on OUR origin.
+    /// The editor's own address for this document. The host page posts
+    /// the token there. A client does not need it: the host page passes the
+    /// editor's messages on, so they come from this server's own origin.
     pub editor_url: String,
     /// A WOPI access token scoped to this file and this caller's ACTUAL
-    /// rights — `resolve_mint_target` derives `can_write` from the
-    /// caller's Update permission, not from the requested action.
+    /// rights: whether it can write comes from the caller's Update
+    /// permission, not from the requested action.
     pub access_token: String,
-    /// Seconds until `access_token` expires.
+    /// When `access_token` expires, in milliseconds since 1970.
     pub access_token_ttl: i64,
+    /// The editor that opens it: the one asked for, the organization's
+    /// default, or the one the document is already being edited in.
+    pub editor: String,
+    /// What it opens for: `edit`, `view` or `convert`. `view` also when
+    /// editing was asked for and the caller, or the editor, can't.
+    pub action: String,
+    /// Whether the caller may have a copy of the file in a format that can
+    /// be edited (`action=convert`): they may change the file, and add one
+    /// to its folder.
+    pub can_convert: bool,
 }
 
 /// Resolve the WOPI mint target: gate on real permissions and derive
@@ -563,19 +824,21 @@ pub struct EditorUrlResponse {
 /// token, promoting themselves to Editor for the token's TTL. The
 /// memory note `wopi-authz-bypass` fix #12 calls this out explicitly.
 ///
+/// Returns the file and whether this caller may write it at all.
+///
 /// Contract:
 ///
 /// 1. **Read** is the bar to open the file in any mode. If the caller
 ///    has no Read grant, return 404 (anti-enum — same shape as "no such
 ///    file").
-/// 2. **Update** determines the returned `can_write` bit — INDEPENDENT
-///    of what the client's `requested_action` said. A Viewer who
-///    requested `action=edit` gets `can_write=false` and Collabora
-///    opens in view mode; the token stays authorised for view-only
-///    ops and put_file will 404 at redemption regardless.
-/// 3. `requested_action == "view"` is respected as a downgrade — an
-///    Editor can explicitly request view mode (co-browsing a doc
-///    without accidentally editing) and get `can_write=false`.
+/// 2. **Update** determines the answer — INDEPENDENT of what the client's
+///    action said. A Viewer who requested `action=edit` gets a token with
+///    `can_write=false` and Collabora opens in view mode; the token stays
+///    authorised for view-only ops and put_file will 404 at redemption
+///    regardless.
+/// 3. The callers respect `action=view` as a downgrade: an Editor can
+///    explicitly request view mode (co-browsing a doc without accidentally
+///    editing) and get `can_write=false`.
 ///
 /// The `PgAclEngine::require`/`check` calls emit structured audit
 /// lines on denial (`authz.denied` event), so a Viewer's "edit"
@@ -585,7 +848,6 @@ async fn authorize_wopi_access<S: FileRetrievalUseCase>(
     file_retrieval: &S,
     file_id: &str,
     caller_id: uuid::Uuid,
-    requested_action: &str,
     // Does the CREDENTIAL carry `files:rw`? Separate from `has_update`,
     // which is the grant: "may this user edit this file" and "may this
     // credential write files at all" are different questions, and the
@@ -623,9 +885,6 @@ async fn authorize_wopi_access<S: FileRetrievalUseCase>(
     let file = file.map_err(|_| StatusCode::NOT_FOUND)?;
     let has_update = has_update.unwrap_or(false);
 
-    // Step 3 — allow explicit view-mode downgrade for Editors, and
-    // require the credential to carry `files:rw`.
-    //
     // The SCOPE axis lands here, at the MINT, and that is the only place
     // it can: the WOPI protocol surface is called by the editor
     // (Collabora/OnlyOffice) presenting a WOPI token, so there is no
@@ -636,26 +895,98 @@ async fn authorize_wopi_access<S: FileRetrievalUseCase>(
     // `0x01` frame rule, where the ack tells the client `can_write:
     // false` so the editor renders read-only instead of appearing to
     // work.
-    let can_write = has_update && requested_action != "view" && scope_allows_write;
-    Ok((file, can_write))
+    Ok((file, has_update && scope_allows_write))
 }
 
-/// GET /api/wopi/editor-url — Returns the editor iframe URL + WOPI token.
-///
-/// This endpoint is behind normal auth middleware. The authenticated user
-/// requests a WOPI session for a specific file.
+/// Which editor opens a file, and for what. `requested` is a wish: whoever
+/// may not write gets the document to read.
+async fn pick_editor(
+    state: &WopiState,
+    file_name: &str,
+    requested: &str,
+    can_write: bool,
+    editor: Option<&str>,
+    held_by: Option<&str>,
+) -> Result<EditorPick, AppError> {
+    let actions: &[&'static str] = match requested {
+        CONVERT if can_write => &[CONVERT],
+        _ if can_write => &[EDIT, VIEW],
+        _ => &[VIEW, EDIT],
+    };
+    let ext = extension_of(file_name);
+    state
+        .editors
+        .pick(&ext, actions, editor, held_by)
+        .await?
+        .map_err(|none| no_editor(none, &ext))
+}
+
+/// Whether a converted copy can be stored beside `file`. The editor only
+/// finds out after it made one, and has nothing better to say then than
+/// that it did not work.
+async fn may_add_beside(state: &WopiState, caller: Uuid, file: &FileDto) -> bool {
+    let Some(folder) = folder_of(file) else {
+        return false;
+    };
+    state
+        .app_state
+        .authorization
+        .check(
+            Subject::User(caller),
+            Permission::Create,
+            Resource::Folder(folder),
+        )
+        .await
+        .unwrap_or(false)
+}
+
+fn no_editor(why: NoEditor, ext: &str) -> AppError {
+    let (status, kind, message) = match why {
+        NoEditor::Off => (
+            StatusCode::FORBIDDEN,
+            "OfficeEditingOff",
+            "Office editing is turned off for your organization.".to_owned(),
+        ),
+        NoEditor::ForThisType => (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "NoOfficeEditor",
+            format!("No editor available for .{ext} files"),
+        ),
+        NoEditor::HeldByDisallowed => (
+            StatusCode::CONFLICT,
+            "OpenInAnotherEditor",
+            "This document is being edited in an editor your organization no longer uses. \
+             Try again when it is closed there."
+                .to_owned(),
+        ),
+        NoEditor::Unreachable => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "OfficeEditorUnreachable",
+            "The Office editor does not answer at the moment. Please try again.".to_owned(),
+        ),
+    };
+    AppError::new(status, message, kind)
+}
+
+/// GET /api/wopi/editor-url — opens a document in an Office editor: which
+/// one, its address, and a token for this person and this file.
 #[utoipa::path(
     get,
     path = "/api/wopi/editor-url",
     params(
         ("file_id" = String, Query, description = "The file to open (UUID)"),
-        ("action" = Option<String>, Query, description = "`edit` (default) or `view`. It is a REQUEST, not a grant: the minted token's write capability comes from the caller's real Update permission."),
+        ("action" = Option<String>, Query, description = "`edit` (default), `view`, or `convert` (an old format, into a new file that can be edited). It is a REQUEST, not a grant: the minted token's write capability comes from the caller's real Update permission."),
+        ("editor" = Option<String>, Query, description = "The editor to use, an `id` from `GET /api/office-editing`. Default: the organization's. While someone edits the document in another one, that one."),
+        ("lang" = Option<String>, Query, description = "Language for the editor, BCP 47 (`de`, `pt-BR`)"),
     ),
     responses(
-        (status = 200, description = "A host-page URL and a freshly minted WOPI token", body = EditorUrlResponse),
+        (status = 200, description = "The editor's address and a freshly minted WOPI token", body = EditorUrlResponse),
         (status = 401, description = "Not signed in, or a share visitor — `AuthUser` requires role >= User and `CallerKind::Visitor` reports `Anonymous`, so a ring cannot open an editor. A visitor downloads the file instead.", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 403, description = "No Read permission on the file", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 404, description = "No WOPI client is configured for this file's extension", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The organization has Office editing off (`OfficeEditingOff`), or `convert` was asked for and the caller may not store a copy (`NoCopyAllowed`)", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "No such file, or no Read permission on it"),
+        (status = 409, description = "It is being edited in an editor the organization no longer allows (`OpenInAnotherEditor`)", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 422, description = "No editor opens this file type that way (`NoOfficeEditor`)", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "The editor does not answer (`OfficeEditorUnreachable`)", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "wopi"
 )]
@@ -663,16 +994,12 @@ pub async fn get_editor_url(
     auth_user: AuthUser,
     Query(params): Query<EditorUrlParams>,
     State(state): State<WopiState>,
-) -> Response {
-    let user_id = auth_user.id;
-    let username = &auth_user.username;
-    // Verify the caller owns the file (SQL-level check, no existence leak).
-    let (file, can_write) = match authorize_wopi_access(
+) -> Result<Json<EditorUrlResponse>, Response> {
+    let (file, may_write) = authorize_wopi_access(
         state.app_state.authorization.as_ref(),
         state.app_state.applications.file_retrieval_service.as_ref(),
         &params.file_id,
-        user_id,
-        &params.action,
+        auth_user.id,
         // The credential's own set. This is the door where the scope
         // axis can still be asked — `auth_user` exists here because the
         // browser calls this one.
@@ -682,134 +1009,153 @@ pub async fn get_editor_url(
         ),
     )
     .await
-    {
-        Ok(result) => result,
-        Err(status) => return status.into_response(),
-    };
+    .map_err(IntoResponse::into_response)?;
+    let can_write = may_write && params.action != VIEW;
+    let apart = !may_write;
+    let can_convert = may_write && may_add_beside(&state, auth_user.id, &file).await;
+    if params.action == CONVERT && !can_convert {
+        tracing::info!(
+            target: "audit",
+            event = "wopi.request_refused",
+            reason = "no_copy_allowed",
+            caller_id = %auth_user.id,
+            file_id = %file.id,
+            "👮🏻‍♂️ Office editor request refused: no_copy_allowed",
+        );
+        return Err(AppError::new(
+            StatusCode::FORBIDDEN,
+            "You can't save a copy of this file in its folder.",
+            "NoCopyAllowed",
+        )
+        .into_response());
+    }
 
-    // Extract extension from filename
-    let extension = file.name.rsplit('.').next().unwrap_or("").to_lowercase();
-
-    // Build WOPISrc
-    let wopi_src = format!("{}/wopi/files/{}", state.wopi_base_url, params.file_id);
-
-    // Get editor action URL from discovery
-    let editor_url = match state
-        .discovery_service
-        .get_action_url(&extension, &params.action, &wopi_src)
-        .await
-    {
-        Ok(Some(url)) => url,
-        Ok(None) => {
-            return (
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("No editor available for .{} files", extension),
-            )
-                .into_response();
+    // Two editors would each save their own copy of an open document, so
+    // whoever wants to edit one joins the editor it is open in. Converting
+    // makes a new file and disturbs nobody.
+    let held = match Uuid::parse_str(&file.id) {
+        Ok(id) if can_write && params.action != CONVERT => {
+            state.lock_service.current(id).await.map_err(refused)?
         }
-        Err(e) => {
-            tracing::error!("WOPI discovery error: {}", e);
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
+        _ => None,
     };
-
-    // Generate WOPI access token
-    let (access_token, access_token_ttl) = match state.token_service.generate_token(
-        &params.file_id,
-        &user_id.to_string(),
-        username,
+    let pick = pick_editor(
+        &state,
+        &file.name,
+        &params.action,
         can_write,
-    ) {
-        Ok(t) => t,
-        Err(e) => {
-            tracing::error!("Failed to generate WOPI token: {}", e);
-            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
-        }
-    };
+        params.editor.as_deref(),
+        held.as_ref().map(|l| l.editor.as_str()),
+    )
+    .await
+    .map_err(IntoResponse::into_response)?;
 
-    axum::Json(EditorUrlResponse {
+    let profile = pick.editor.profile();
+    let host = tenant_context::request_authority();
+    let editor_url = pick.editor.action_url(
+        pick.capabilities.kind,
+        &pick.action,
+        ActionUrlParams {
+            wopi_src: &wopi_src(&state.urls, profile, host.as_deref(), &file.id, apart),
+            language: params.lang.as_deref().filter(|l| is_language_tag(l)),
+        },
+    );
+    let (access_token, access_token_ttl) = state
+        .token_service
+        .mint(WopiGrant {
+            file_id: &file.id,
+            user_id: &auth_user.id.to_string(),
+            username: &auth_user.username,
+            editor: &profile.id,
+            can_write: can_write && pick.action_name != VIEW,
+            apart,
+        })
+        .map_err(refused)?;
+    Ok(Json(EditorUrlResponse {
         editor_url,
         access_token,
         access_token_ttl,
-    })
-    .into_response()
+        editor: profile.id.clone(),
+        action: pick.action_name.to_owned(),
+        can_convert,
+    }))
 }
 
-/// GET /wopi/edit/{file_id} — Server-rendered host page for new-tab editing.
+fn is_language_tag(raw: &str) -> bool {
+    (2..=35).contains(&raw.len()) && raw.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+/// What the host page is asked for, beside its token.
+#[derive(Deserialize)]
+struct HostPageQuery {
+    access_token: String,
+    action: Option<String>,
+    lang: Option<String>,
+}
+
+/// GET /wopi/edit/{file_id} — the page an editor runs in.
 ///
-/// Returns a minimal HTML page that POSTs the access token to the editor iframe.
+/// Returns a minimal HTML page that POSTs the access token to the editor
+/// iframe, and passes the editor's messages (closed, renamed, loaded) on to
+/// the web app that frames this page: an editor talks to the page around
+/// it, which is this one.
 async fn host_page(
     Path(file_id): Path<String>,
-    Query(token_query): Query<WopiTokenQuery>,
+    Query(query): Query<HostPageQuery>,
     State(state): State<WopiState>,
-) -> Response {
-    let claims = match state
-        .token_service
-        .validate_token(&token_query.access_token)
-    {
-        Ok(c) => c,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
-    };
+) -> Result<Response, Response> {
+    let mut session = WopiSession::of_browser(&state, &file_id, &query.access_token).await?;
 
-    if claims.file_id != file_id {
-        return StatusCode::UNAUTHORIZED.into_response();
-    }
-
-    // Re-verify ownership even though the token was valid — defence in depth.
-    let requested_action = if claims.can_write { "edit" } else { "view" };
-    let caller_uuid = match uuid::Uuid::parse_str(&claims.sub) {
-        Ok(u) => u,
-        Err(_) => return StatusCode::UNAUTHORIZED.into_response(),
+    // Asked again although the token is good: the rights may have changed.
+    // The scope axis was applied when the token was made, and reaches us
+    // as `can_write: false`; there is no caller here to ask it of.
+    let requested = match query.action.as_deref() {
+        _ if !session.claims.can_write => VIEW,
+        Some(CONVERT) => CONVERT,
+        Some(VIEW) => VIEW,
+        _ => EDIT,
     };
-    let (file, can_write_now) = match authorize_wopi_access(
+    let (file, may_write) = authorize_wopi_access(
         state.app_state.authorization.as_ref(),
         state.app_state.applications.file_retrieval_service.as_ref(),
         &file_id,
-        caller_uuid,
-        requested_action,
-        // `true`, and not a hole: the mint already applied the scope
-        // axis, and its decision reached us through the token. A
-        // read-only mint sets `can_write: false`, which the line above
-        // turns into `requested_action = "view"`, so this call returns
-        // `can_write_now = false` regardless of what is passed here.
-        //
-        // There is nothing else available: this is the WOPI protocol
-        // surface, called by Collabora/OnlyOffice with a WOPI token, so
-        // no `CurrentCaller` and no scope set exist by this point.
+        session.user,
         true,
     )
     .await
-    {
-        Ok((f, cw)) => (f, cw),
-        Err(status) => return status.into_response(),
-    };
+    .map_err(IntoResponse::into_response)?;
+    session.claims.apart |= !may_write;
+    let can_write = may_write && requested != VIEW;
+    let pick = pick_editor(
+        &state,
+        &file.name,
+        requested,
+        can_write,
+        Some(session.editor_id()),
+        None,
+    )
+    .await
+    .map_err(IntoResponse::into_response)?;
+    let editor_url = pick.editor.action_url(
+        pick.capabilities.kind,
+        &pick.action,
+        ActionUrlParams {
+            wopi_src: &session.wopi_src(&state, &file.id),
+            language: query.lang.as_deref().filter(|l| is_language_tag(l)),
+        },
+    );
 
-    let extension = file.name.rsplit('.').next().unwrap_or("").to_lowercase();
-    let action = requested_action;
-    let wopi_src = format!("{}/wopi/files/{}", state.wopi_base_url, file_id);
-
-    let editor_url = match state
-        .discovery_service
-        .get_action_url(&extension, action, &wopi_src)
-        .await
-    {
-        Ok(Some(url)) => url,
-        _ => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
-
-    // Use the freshly-computed `can_write_now` (real Update permission
-    // ∧ requested_action) rather than the incoming token's `can_write`
-    // flag. Otherwise a Viewer who somehow reached this host page with
-    // a stale edit-capable token would get another one re-minted.
-    let (token, ttl) = match state.token_service.generate_token(
-        &file_id,
-        &claims.sub,
-        &claims.username,
-        can_write_now,
-    ) {
-        Ok(t) => t,
-        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
-    };
+    // From the rights as they are now, never more than the token had, and
+    // not for longer: this page is no way to renew one.
+    let (token, ttl) = state
+        .token_service
+        .derive(
+            &session.claims,
+            &file.id,
+            can_write && pick.action_name != VIEW,
+            session.claims.apart,
+        )
+        .map_err(refused)?;
 
     // Escape HTML entities in anything interpolated into the markup
     // below. `editor_url` comes from the admin-configured discovery
@@ -820,8 +1166,8 @@ async fn host_page(
     let safe_editor_url = crate::common::text::escape_markup(&editor_url);
     let safe_token = crate::common::text::escape_markup(&token);
 
-    // Per-response nonce for the one inline <script> (the auto-submit)
-    // and the one inline <style>. A nonce rather than 'unsafe-inline'
+    // Per-response nonce for the one inline <script> (the message relay
+    // and the auto-submit) and the one inline <style>. A nonce rather than 'unsafe-inline'
     // so the page's CSP can stay closed: nothing but these two blocks
     // can execute or style here.
     //
@@ -851,6 +1197,7 @@ async fn host_page(
     // (see `middleware::security_headers`), so this header is what
     // makes the page embeddable at all.
     let editor_origin = origin_of(&editor_url);
+    let editor_origin_js = json!(editor_origin);
     let csp = format!(
         "default-src 'none'; \
          script-src 'nonce-{nonce}'; \
@@ -877,10 +1224,21 @@ async fn host_page(
         <input name="access_token" value="{safe_token}" type="hidden"/>
         <input name="access_token_ttl" value="{ttl}" type="hidden"/>
     </form>
-    <iframe name="wopi_frame" allowfullscreen
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation allow-popups-to-escape-sandbox">
+    <iframe name="wopi_frame" title="{safe_name}" allowfullscreen
+        allow="fullscreen *; clipboard-read *; clipboard-write *"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-top-navigation allow-popups-to-escape-sandbox allow-downloads allow-modals">
     </iframe>
-    <script nonce="{nonce}">document.getElementById('wopi_form').submit();</script>
+    <script nonce="{nonce}">
+        const editor = document.querySelector('iframe').contentWindow;
+        const theirs = {editor_origin_js}, ours = location.origin;
+        if (parent !== window) addEventListener('message', (event) => {{
+            if (event.source === editor && event.origin === theirs)
+                parent.postMessage(event.data, ours);
+            else if (event.source === parent && event.origin === ours)
+                editor.postMessage(event.data, theirs);
+        }});
+        document.getElementById('wopi_form').submit();
+    </script>
 </body>
 </html>"#
     );
@@ -896,7 +1254,7 @@ async fn host_page(
     );
     // The page embeds a freshly-minted access token. Never cache it.
     headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    res
+    Ok(res)
 }
 
 /// `scheme://host[:port]` of `url`, or `'none'` when it will not parse.
@@ -918,17 +1276,22 @@ fn origin_of(url: &str) -> String {
     }
 }
 
-/// GET /wopi/supported-extensions — Returns extensions the editor supports.
+/// GET /wopi/supported-extensions — what the organization's editors open.
 ///
 /// Public endpoint (no auth) so the frontend can dynamically show/hide
-/// the "Edit in Office" context menu option.
+/// the "Edit in Office" context menu option. `GET /api/office-editing`
+/// says more, to signed-in callers.
 async fn get_supported_extensions(State(state): State<WopiState>) -> Response {
-    match state.discovery_service.get_supported_extensions().await {
-        Ok(exts) => axum::Json(exts).into_response(),
-        Err(e) => {
-            tracing::error!("Failed to get supported extensions: {}", e);
-            axum::Json(Vec::<String>::new()).into_response()
+    match state.editors.member_editors().await {
+        Ok(offer) => {
+            let extensions: std::collections::BTreeSet<&String> = offer
+                .editors
+                .iter()
+                .flat_map(|e| e.extensions.keys())
+                .collect();
+            Json(extensions).into_response()
         }
+        Err(e) => AppError::from(e).into_response(),
     }
 }
 
@@ -1001,7 +1364,7 @@ pub fn wopi_routes(
             crate::interfaces::api::policy_router::get(get_editor_url).policy([
                 crate::application::ports::scope_ports::Condition::scope(
                     crate::application::ports::scope_ports::Scope::Files,
-                    crate::application::ports::scope_ports::Access::ReadWrite,
+                    crate::application::ports::scope_ports::Access::ReadOnly,
                 ),
             ]),
         )

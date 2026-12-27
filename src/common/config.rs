@@ -2441,9 +2441,9 @@ impl OidcConfig {
 pub struct WopiConfig {
     /// Whether WOPI integration is enabled
     pub enabled: bool,
-    /// URL to the WOPI client's discovery endpoint
-    /// e.g., "http://collabora:9980/hosting/discovery"
-    pub discovery_url: String,
+    /// The approved editors, in the operator's order
+    /// (`common::office_editors`). Read only while `enabled`.
+    pub editors: Vec<crate::application::ports::office_editor_ports::EditorProfile>,
     /// Secret key for signing WOPI access tokens
     /// Falls back to JWT secret if empty
     pub secret: String,
@@ -2463,7 +2463,7 @@ impl Default for WopiConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            discovery_url: String::new(),
+            editors: Vec::new(),
             secret: String::new(),
             token_ttl_secs: 86400,
             lock_ttl_secs: 1800,
@@ -6259,8 +6259,13 @@ impl AppConfig {
         if let Ok(v) = env::var("OXICLOUD_WOPI_ENABLED") {
             config.wopi.enabled = v.parse::<bool>().unwrap_or(false);
         }
-        if let Ok(v) = env::var("OXICLOUD_WOPI_DISCOVERY_URL") {
-            config.wopi.discovery_url = v;
+        if config.wopi.enabled {
+            // `vars_os`: `vars` panics on any variable that is not UTF-8,
+            // also one that is none of ours.
+            let vars = env::vars_os()
+                .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)));
+            config.wopi.editors = crate::common::office_editors::parse(vars)
+                .unwrap_or_else(|e| panic!("Office editor settings: {e}"));
         }
         if let Ok(v) = env::var("OXICLOUD_WOPI_SECRET") {
             config.wopi.secret = v;
@@ -6539,7 +6544,7 @@ impl AppConfig {
     /// Multi-tenant mode switches off every feature that runs background
     /// work or keeps an index not yet tenant-aware (search indexer, media
     /// and face workers, collaborative editing, the message bus, external
-    /// mounts, WOPI, calendars and contacts). WebDAV and the NextCloud
+    /// mounts, calendars and contacts). WebDAV and the NextCloud
     /// surface stay as the operator set them: M2 phase E isolated them.
     /// The HTTP surface is gated
     /// separately, deny-by-default, by `interfaces::middleware::tenant`;
@@ -6571,7 +6576,10 @@ impl AppConfig {
         off!(f.enable_calendars, "calendars");
         off!(f.enable_message_bus, "message_bus");
         off!(f.enable_markdown_collab, "markdown_collab");
-        off!(self.wopi.enabled, "wopi");
+        // Office editing (`wopi`) is NOT in this list: its locks and
+        // settings are tenant-scoped, its tokens name their tenant, and it
+        // is off for each organization until an administrator turns it on.
+        //
         // Partner sharing (`enable_ocm`) is NOT in this list: its tables
         // are tenant-scoped, its housekeeping runs once per organization
         // and its doors are opened per hostname by the tenant layer.
@@ -6591,6 +6599,11 @@ impl AppConfig {
         self
     }
 
+    /// The public address the operator named (`OXICLOUD_BASE_URL`), if any.
+    pub fn named_base_url() -> Option<String> {
+        non_empty_url(env::var("OXICLOUD_BASE_URL"))
+    }
+
     /// Build the public base URL for generating share links and other external URLs.
     ///
     /// Priority:
@@ -6599,8 +6612,8 @@ impl AppConfig {
     ///    treat it as a full origin and do **not** prepend a scheme or append a port.
     /// 3. Otherwise, fall back to `http://{server_host}:{server_port}`.
     pub fn base_url(&self) -> String {
-        if let Ok(explicit) = std::env::var("OXICLOUD_BASE_URL") {
-            return explicit.trim_end_matches('/').to_string();
+        if let Some(explicit) = Self::named_base_url() {
+            return explicit;
         }
 
         let host = self.server_host.trim_end_matches('/');
@@ -6952,7 +6965,8 @@ mod tests {
         // M3 phase A: search keeps a tenant on every index document and
         // drains its queue per tenant, so it stays the operator's choice.
         assert!(config.features.enable_search);
-        assert!(!config.wopi.enabled);
+        // M4: editor locks and tokens carry their tenant.
+        assert!(config.wopi.enabled);
     }
 
     /// Optional URL knobs: unset and empty both mean "derive", a trailing

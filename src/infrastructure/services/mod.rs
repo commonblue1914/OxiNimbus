@@ -110,6 +110,7 @@ pub mod webdav_dead_property_store;
 pub mod webdav_lock_service;
 pub mod webhook_notification_sink;
 pub mod wopi_discovery_service;
+pub mod wopi_proof;
 pub mod zip_service;
 
 pub mod theme_loader;

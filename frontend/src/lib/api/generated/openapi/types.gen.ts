@@ -290,7 +290,8 @@ export type AntivirusSettingDto = {
  * `DataProtectionBlocked` (403: the organization's DLP policy keeps
  * the content inside the organization), `CannotPreview` (422: a
  * secure view of a file this server cannot draw), `SuggestionConflict`
- * (409: a suggested edit collides with later changes to the file).
+ * (409: a suggested edit collides with later changes to the file),
+ * `FileLocked` (423: the file is open in an Office editor).
  * * Handler-emitted literals: `PasswordLoginDisabled`,
  * `EmailNotVerified`, `RegistrationDisabled`,
  * `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -2889,16 +2890,34 @@ export type DropReceiptDto = {
 export type EditorUrlResponse = {
     /**
      * A WOPI access token scoped to this file and this caller's ACTUAL
-     * rights — `resolve_mint_target` derives `can_write` from the
-     * caller's Update permission, not from the requested action.
+     * rights: whether it can write comes from the caller's Update
+     * permission, not from the requested action.
      */
     access_token: string;
     /**
-     * Seconds until `access_token` expires.
+     * When `access_token` expires, in milliseconds since 1970.
      */
     access_token_ttl: number;
     /**
-     * The host page to load in an iframe, on OUR origin.
+     * What it opens for: `edit`, `view` or `convert`. `view` also when
+     * editing was asked for and the caller, or the editor, can't.
+     */
+    action: string;
+    /**
+     * Whether the caller may have a copy of the file in a format that can
+     * be edited (`action=convert`): they may change the file, and add one
+     * to its folder.
+     */
+    can_convert: boolean;
+    /**
+     * The editor that opens it: the one asked for, the organization's
+     * default, or the one the document is already being edited in.
+     */
+    editor: string;
+    /**
+     * The editor's own address for this document. The host page posts
+     * the token there. A client does not need it: the host page passes the
+     * editor's messages on, so they come from this server's own origin.
      */
     editor_url: string;
 };
@@ -4868,6 +4887,11 @@ export type NetworkRulesDto = {
 };
 
 /**
+ * What "New document" makes.
+ */
+export type NewDocumentFormat = 'opendocument' | 'microsoft';
+
+/**
  * A new invitation. The code is shown once: only its fingerprint is kept.
  */
 export type NewPartnerInviteDto = {
@@ -5052,6 +5076,77 @@ export type OcrSettingDto = {
      * server, on by default on a single-tenant one.
      */
     enabled: boolean;
+};
+
+export type OfficeEditorDto = {
+    /**
+     * File extension (lower case) to what this editor does with it:
+     * `edit`, `view`, and `convert` for an old format it edits only as a
+     * converted copy.
+     */
+    extensions: {
+        [key: string]: Array<string>;
+    };
+    /**
+     * Pass it as `editor` to `GET /api/wopi/editor-url`.
+     */
+    id: string;
+    name: string;
+};
+
+/**
+ * `GET /api/office-editing`: the Office editors the caller's organization
+ * uses.
+ */
+export type OfficeEditorsDto = {
+    /**
+     * The default editor first, then the others an administrator allows.
+     * One that cannot be reached at the moment is left out.
+     */
+    editors: Array<OfficeEditorDto>;
+    /**
+     * False when the server has no editor, or the organization has
+     * Office editing off; `editors` is empty then.
+     */
+    enabled: boolean;
+    /**
+     * What "New document" should make.
+     */
+    new_documents: NewDocumentFormat;
+};
+
+/**
+ * `GET /api/admin/tenant/office-editing`.
+ */
+export type OfficeSettingsDto = {
+    /**
+     * The editors this organization uses. `null`: all, also ones the
+     * operator adds later.
+     */
+    allowed_editors?: Array<string> | null;
+    /**
+     * Whether the operator set up any editor. While false the setting is
+     * kept but nothing can be opened.
+     */
+    available: boolean;
+    /**
+     * The one that opens documents. `null`: the first allowed one.
+     */
+    default_editor?: string | null;
+    /**
+     * Every editor of the server, in the operator's order.
+     */
+    editors: Array<ServerEditorDto>;
+    enabled: boolean;
+    new_documents: NewDocumentFormat;
+    /**
+     * When it was last changed; `null` if never set.
+     */
+    updated_at?: string | null;
+    /**
+     * The administrator who last changed it; `null` if never set.
+     */
+    updated_by?: string | null;
 };
 
 /**
@@ -7335,8 +7430,10 @@ export type SearchTypeFilter = 'all' | 'folder' | 'image' | 'video' | 'audio' | 
 export type SecureViewFileDto = {
     id: string;
     /**
-     * `image` or `pdf`: what can be drawn. `null` for any other kind of
-     * file, which a secure viewer sees listed but cannot open.
+     * What can be drawn: `image`, `pdf`, or `office` for a document,
+     * spreadsheet or presentation, drawn from the PDF an Office editor of
+     * the organization makes of it. `null` for any other kind of file,
+     * which a secure viewer sees listed but cannot open.
      */
     kind?: string | null;
     mime_type: string;
@@ -7347,11 +7444,11 @@ export type SecureViewFileDto = {
     name: string;
     /**
      * Pages to draw, numbered from 1. `null` when the file cannot be
-     * drawn (see `problem`) or is not an image or a PDF.
+     * drawn (see `problem`) or `kind` is `null`.
      */
     page_count?: number | null;
     /**
-     * Why an image or PDF cannot be drawn (too large, unreadable,
+     * Why a file with a `kind` cannot be drawn (too large, unreadable,
      * password-protected). `null` when it can.
      */
     problem?: string | null;
@@ -7364,7 +7461,7 @@ export type SecureViewFileDto = {
 export type SecureViewFileEntryDto = {
     id: string;
     /**
-     * `image` or `pdf` when the file can be opened, else `null`.
+     * `image`, `pdf` or `office` when the file can be opened, else `null`.
      */
     kind?: string | null;
     mime_type: string;
@@ -7565,6 +7662,27 @@ export type ServerConfigDto = {
      * this string is the canonical build identity.
      */
     version: string;
+};
+
+/**
+ * An editor as an administrator sees it.
+ */
+export type ServerEditorDto = {
+    /**
+     * How many file types it opens.
+     */
+    extension_count: number;
+    id: string;
+    name: string;
+    /**
+     * Whether it answers.
+     */
+    reachable: boolean;
+    /**
+     * Whether it signs its requests, so that a copied access token is
+     * useless without it. `null` while it cannot be reached.
+     */
+    signs_requests?: boolean | null;
 };
 
 /**
@@ -7783,6 +7901,23 @@ export type SetNetworkRulesDto = {
  */
 export type SetOcrSettingDto = {
     enabled: boolean;
+};
+
+/**
+ * Body of `PUT /api/admin/tenant/office-editing`. Replaces the whole
+ * setting.
+ */
+export type SetOfficeSettingsDto = {
+    /**
+     * `null` or absent: every editor of the server.
+     */
+    allowed_editors?: Array<string> | null;
+    /**
+     * `null` or absent: the first allowed one.
+     */
+    default_editor?: string | null;
+    enabled: boolean;
+    new_documents?: NewDocumentFormat;
 };
 
 export type SetOrgUnitUserActiveDto = {
@@ -11952,6 +12087,70 @@ export type SetOcrSettingResponses = {
 
 export type SetOcrSettingResponse = SetOcrSettingResponses[keyof SetOcrSettingResponses];
 
+export type GetOfficeSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/office-editing';
+};
+
+export type GetOfficeSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetOfficeSettingsResponses = {
+    /**
+     * The server's editors and which of them this organization uses
+     */
+    200: OfficeSettingsDto;
+};
+
+export type GetOfficeSettingsResponse = GetOfficeSettingsResponses[keyof GetOfficeSettingsResponses];
+
+export type SetOfficeSettingsData = {
+    body: SetOfficeSettingsDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/office-editing';
+};
+
+export type SetOfficeSettingsErrors = {
+    /**
+     * An editor this server does not have, no editor at all, or a default that is not allowed
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * Not this shape
+     */
+    422: unknown;
+};
+
+export type SetOfficeSettingsError = SetOfficeSettingsErrors[keyof SetOfficeSettingsErrors];
+
+export type SetOfficeSettingsResponses = {
+    /**
+     * Stored. A document that is open in an editor taken away here can still be saved and closed there
+     */
+    200: OfficeSettingsDto;
+};
+
+export type SetOfficeSettingsResponse = SetOfficeSettingsResponses[keyof SetOfficeSettingsResponses];
+
 export type ListPartnersData = {
     body?: never;
     path?: never;
@@ -15775,6 +15974,10 @@ export type CreateFileByHashErrors = {
      */
     412: ApiErrorBody;
     /**
+     * `FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there
+     */
+    423: ApiErrorBody;
+    /**
      * Storage quota exceeded
      */
     507: ApiErrorBody;
@@ -15855,6 +16058,10 @@ export type DeltaCommitErrors = {
      * Concurrent modification: expected_hash no longer matches
      */
     412: ApiErrorBody;
+    /**
+     * `FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there
+     */
+    423: ApiErrorBody;
     /**
      * Rate limited
      */
@@ -16091,6 +16298,10 @@ export type DeleteFileErrors = {
      * File not found
      */
     404: ApiErrorBody;
+    /**
+     * `FileLocked`: the file is open in an Office editor
+     */
+    423: ApiErrorBody;
 };
 
 export type DeleteFileError = DeleteFileErrors[keyof DeleteFileErrors];
@@ -16439,6 +16650,10 @@ export type ReplaceFileContentErrors = {
      * Concurrent modification: expected_hash / If-Match no longer matches
      */
     412: ApiErrorBody;
+    /**
+     * `FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there
+     */
+    423: ApiErrorBody;
     /**
      * The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored
      */
@@ -16909,6 +17124,10 @@ export type AcceptSuggestionErrors = {
      */
     412: ApiErrorBody;
     /**
+     * `FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there
+     */
+    423: ApiErrorBody;
+    /**
      * The content could not be scanned for viruses; try again shortly
      */
     503: ApiErrorBody;
@@ -17226,6 +17445,10 @@ export type RestoreFileVersionErrors = {
      */
     404: ApiErrorBody;
     /**
+     * `FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there
+     */
+    423: ApiErrorBody;
+    /**
      * Storage quota exceeded
      */
     507: ApiErrorBody;
@@ -17303,6 +17526,10 @@ export type DeleteFolderWithTrashErrors = {
      * Folder not found
      */
     404: ApiErrorBody;
+    /**
+     * `FileLocked`: a file in the folder is open in an Office editor
+     */
+    423: ApiErrorBody;
 };
 
 export type DeleteFolderWithTrashError = DeleteFolderWithTrashErrors[keyof DeleteFolderWithTrashErrors];
@@ -18569,6 +18796,29 @@ export type MarkReadResponses = {
 };
 
 export type MarkReadResponse = MarkReadResponses[keyof MarkReadResponses];
+
+export type GetOfficeEditorsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/office-editing';
+};
+
+export type GetOfficeEditorsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+};
+
+export type GetOfficeEditorsResponses = {
+    /**
+     * The Office editors the caller's organization uses and what each opens, its default first; none while Office editing is off
+     */
+    200: OfficeEditorsDto;
+};
+
+export type GetOfficeEditorsResponse = GetOfficeEditorsResponses[keyof GetOfficeEditorsResponses];
 
 export type ListUnitsData = {
     body?: never;
@@ -21211,6 +21461,10 @@ export type DescribeFileErrors = {
      * No such file, or the caller may not view it
      */
     404: ApiErrorBody;
+    /**
+     * Every page renderer, or the Office editor that makes a PDF of the file, is busy; try again shortly
+     */
+    503: ApiErrorBody;
 };
 
 export type DescribeFileError = DescribeFileErrors[keyof DescribeFileErrors];
@@ -21254,11 +21508,11 @@ export type RenderPageErrors = {
      */
     404: ApiErrorBody;
     /**
-     * `CannotPreview`: not a picture or a PDF, too large, unreadable, password-protected, no such page, or too slow to draw
+     * `CannotPreview`: no picture, PDF or Office file this server can draw, too large, unreadable, password-protected, no such page, or too slow to draw
      */
     422: ApiErrorBody;
     /**
-     * Every page renderer is busy; try again shortly
+     * Every page renderer, or the Office editor that makes a PDF of the file, is busy; try again shortly
      */
     503: ApiErrorBody;
 };
@@ -21622,6 +21876,10 @@ export type MoveFileToTrashData = {
 
 export type MoveFileToTrashErrors = {
     /**
+     * `FileLocked`: the file is open in an Office editor
+     */
+    423: ApiErrorBody;
+    /**
      * Trash feature not enabled
      */
     501: ApiErrorBody;
@@ -21653,6 +21911,10 @@ export type MoveFolderToTrashData = {
 };
 
 export type MoveFolderToTrashErrors = {
+    /**
+     * `FileLocked`: a file in the folder is open in an Office editor
+     */
+    423: ApiErrorBody;
     /**
      * Trash feature not enabled
      */
@@ -22248,9 +22510,17 @@ export type GetEditorUrlData = {
          */
         file_id: string;
         /**
-         * `edit` (default) or `view`. It is a REQUEST, not a grant: the minted token's write capability comes from the caller's real Update permission.
+         * `edit` (default), `view`, or `convert` (an old format, into a new file that can be edited). It is a REQUEST, not a grant: the minted token's write capability comes from the caller's real Update permission.
          */
         action?: string;
+        /**
+         * The editor to use, an `id` from `GET /api/office-editing`. Default: the organization's. While someone edits the document in another one, that one.
+         */
+        editor?: string;
+        /**
+         * Language for the editor, BCP 47 (`de`, `pt-BR`)
+         */
+        lang?: string;
     };
     url: '/api/wopi/editor-url';
 };
@@ -22261,20 +22531,32 @@ export type GetEditorUrlErrors = {
      */
     401: ApiErrorBody;
     /**
-     * No Read permission on the file
+     * The organization has Office editing off (`OfficeEditingOff`), or `convert` was asked for and the caller may not store a copy (`NoCopyAllowed`)
      */
     403: ApiErrorBody;
     /**
-     * No WOPI client is configured for this file's extension
+     * No such file, or no Read permission on it
      */
-    404: ApiErrorBody;
+    404: unknown;
+    /**
+     * It is being edited in an editor the organization no longer allows (`OpenInAnotherEditor`)
+     */
+    409: ApiErrorBody;
+    /**
+     * No editor opens this file type that way (`NoOfficeEditor`)
+     */
+    422: ApiErrorBody;
+    /**
+     * The editor does not answer (`OfficeEditorUnreachable`)
+     */
+    503: ApiErrorBody;
 };
 
 export type GetEditorUrlError = GetEditorUrlErrors[keyof GetEditorUrlErrors];
 
 export type GetEditorUrlResponses = {
     /**
-     * A host-page URL and a freshly minted WOPI token
+     * The editor's address and a freshly minted WOPI token
      */
     200: EditorUrlResponse;
 };

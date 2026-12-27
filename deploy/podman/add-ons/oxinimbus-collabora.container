@@ -1,0 +1,46 @@
+# OxiNimbus on Podman, optional Office add-on: Collabora Online (CODE).
+# Quadlet unit; see README.md, "Add-ons".
+#
+# Edit the two lines marked below, make the signing key, and turn it on in
+# ~/.config/oxinimbus/oxinimbus.env (docs/config/wopi.md explains each):
+#     OXICLOUD_BASE_URL=http://localhost:8086      (as people open OxiNimbus)
+#     OXICLOUD_WOPI_ENABLED=true
+#     OXICLOUD_WOPI_EDITORS=collabora
+#     OXICLOUD_WOPI_EDITOR_collabora_DISCOVERY_URL=http://collabora:9980/hosting/discovery
+#     OXICLOUD_WOPI_EDITOR_collabora_PUBLIC_URL=http://localhost:9980
+#     OXICLOUD_WOPI_EDITOR_collabora_CALLBACK_URL=http://oxicloud:8086
+#
+# Each organization then decides whether it edits in the browser
+# (docs/architecture/office-editors.md). People's browsers load the editor
+# itself, hence PublishPort; on a server, publish on 127.0.0.1 and put it
+# behind the reverse proxy under a host name of its own. Collabora is
+# MPL-2.0 and runs as its own container; nothing of it is linked into
+# OxiNimbus. On "stop" it first hands in the documents people have open,
+# which is why it is stopped before the server (After=).
+# Keep the image tag and the options in step with docker-compose.yml.
+
+[Unit]
+Description=OxiNimbus Office editing (Collabora Online)
+After=oxinimbus.service
+
+[Container]
+ContainerName=oxinimbus-collabora
+Image=docker.io/collabora/code:26.04.7.1.1
+Network=oxinimbus.network:alias=collabora
+PublishPort=9980:9980
+Environment=aliasgroup1=http://oxicloud:8086
+Environment=DONT_GEN_SSL_CERT=1
+Secret=oxinimbus-collabora-proof-key,type=mount,target=/etc/coolwsd/proof_key,mode=0444
+# EDIT: `ssl.termination=true` once browsers reach it through HTTPS, and in
+# place of http://localhost:8086 the address people open OxiNimbus at, or all
+# of them with a space between, when each organization has its own.
+Exec=--o:ssl.enable=false --o:ssl.termination=false "--o:net.content_security_policy=frame-ancestors http://localhost:8086" --o:net.proto=IPv4
+PodmanArgs=--stop-timeout=120
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+TimeoutStopSec=150
+
+[Install]
+WantedBy=default.target
