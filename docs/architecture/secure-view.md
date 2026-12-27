@@ -48,8 +48,10 @@ written, whichever API asks:
   is refused (400): a drive grant reaches WebDAV and sync clients, which
   are byte doors through and through.
 - **Only people.** A user (members and external guests) or a group. A
-  public-link token is refused (400): a link visitor has no name to put
-  on the page.
+  public-link token is refused: a link visitor has no name to put on the
+  page. The grant doors refuse a token whatever the role (405, reason
+  `link_token_subject` or the drive's own policy); the role's own check
+  stays behind them as a second barrier (400).
 - **Only while the organization has it on.** Off: 409. With no
   secure-view service wired (a test build), every such grant is refused.
   If the switch cannot be read, the grant is refused with 503 rather than
@@ -224,7 +226,7 @@ A value that does not parse stops the server at start-up. Full list:
 | Event | Reason | When |
 |---|---|---|
 | `grant.rejected` | `secure_view_resource_kind` | the role on anything but a file or folder |
-| `grant.rejected` | `secure_view_public_link` | the role for a link token |
+| `grant.rejected` | `secure_view_public_link` | the role for a link token (second barrier; the grant doors answer first, with `link_token_subject`) |
 | `grant.rejected` | `secure_view_off` | the organization has it off |
 | `grant.rejected` | `secure_view_unavailable` | the switch could not be read, or no service is wired |
 | `secure_view.rejected` | `secure_view_off` | a page or description asked for while off |

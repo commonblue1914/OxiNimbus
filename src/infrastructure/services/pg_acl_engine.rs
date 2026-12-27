@@ -93,6 +93,29 @@ fn grant_columns() -> String {
     )
 }
 
+/// The answer to a grant whose subject or resource does not exist as far
+/// as the caller's tenant can see: the caller hears exactly that, and the
+/// audit line says which case it was.
+fn refuse_unknown_grant_party(
+    reason: &'static str,
+    granted_by: Uuid,
+    subject: Subject,
+    resource: Resource,
+) -> DomainError {
+    tracing::info!(
+        target: "audit",
+        event = "authz.denied",
+        reason,
+        subject_type = subject.type_str(),
+        subject_id = %subject.id(),
+        resource_type = resource.type_str(),
+        resource_id = %resource.id(),
+        granted_by = %granted_by,
+        "👮🏻‍♂️ grant refused, no such subject or resource in the caller's tenant: {reason}",
+    );
+    DomainError::not_found("Grant subject", subject.id().to_string())
+}
+
 /// Defensive upper bound on the number of grant rows the *unbounded* list
 /// methods (`list_incoming_grants`, `list_grants_on_resource`) will pull into
 /// memory. These back management surfaces ("Manage sharing", "Shared with
@@ -3227,6 +3250,31 @@ impl AuthorizationEngine for PgAclEngine {
             self.require_secure_viewer_grant(granted_by, subject, resource)
                 .await?;
         }
+        // The id must name a group. Checks match a caller against the user
+        // id and the group ids it expands to (`subject_match_set`), so a
+        // grant to a person's id under the type `group` opens the resource
+        // to that person, past every rule that asks who they are
+        // (`forbid_external_sharing`). `trg_role_grants_tenant` lets an id
+        // it can't find through.
+        if let Subject::Group(group_id) = subject {
+            let is_group: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM auth.subject_groups WHERE id = $1)",
+            )
+            .bind(group_id)
+            .fetch_one(self.pool.as_ref())
+            .await
+            .map_err(|e| {
+                DomainError::internal_error("PgAcl", format!("set_role group lookup failed: {e}"))
+            })?;
+            if !is_group {
+                return Err(refuse_unknown_grant_party(
+                    "grant_subject_not_a_group",
+                    granted_by,
+                    subject,
+                    resource,
+                ));
+            }
+        }
         let row = sqlx::query_as::<_, GrantRow>(&format!(
             r#"
             INSERT INTO storage.role_grants AS g
@@ -3252,23 +3300,16 @@ impl AuthorizationEngine for PgAclEngine {
         .await
         .map_err(|e| {
             // `trg_role_grants_tenant` (23503): the subject or the resource
-            // is not in the caller's tenant — from inside the tenant it
-            // does not exist, and the caller hears exactly that.
+            // belongs to another tenant.
             if let sqlx::Error::Database(db) = &e
                 && db.code().is_some_and(|c| c == "23503")
             {
-                tracing::info!(
-                    target: "audit",
-                    event = "authz.denied",
-                    reason = "grant_party_not_in_tenant",
-                    subject_type = subject.type_str(),
-                    subject_id = %subject.id(),
-                    resource_type = resource.type_str(),
-                    resource_id = %resource.id(),
-                    granted_by = %granted_by,
-                    "👮🏻‍♂️ grant refused: subject or resource is not in the caller's tenant",
+                return refuse_unknown_grant_party(
+                    "grant_party_not_in_tenant",
+                    granted_by,
+                    subject,
+                    resource,
                 );
-                return DomainError::not_found("Grant subject", subject.id().to_string());
             }
             // `trg_role_grants_partner` (23514): the subject is a partner
             // organization's person, who can hold only what a share

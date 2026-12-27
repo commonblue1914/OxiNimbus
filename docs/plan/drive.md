@@ -749,9 +749,9 @@ Enforcement points (one place per policy — single grep target):
 
 | Policy | Enforcement callsite |
 |---|---|
-| `forbid_sharing` | `grant_handler::create_grant` — checks `resource.drive_id`'s policy before insertion |
-| `forbid_external_sharing` | `grant_handler::create_grant` (early Email + late User checks for File/Folder) and `DriveManagementService::set_member_role` (Drive resource + the membership endpoints) |
-| `forbid_public_links` | `share_service::create_shared_link` and `grant_handler::create_grant` (when subject is `Token`) |
+| `forbid_sharing` | `grant_handler` — `create_grant` before a recipient is provisioned, and `write_role`, where `POST /api/grants` and `PUT /api/grants/role` both write a grant on a file or folder |
+| `forbid_external_sharing` | `grant_handler` (`create_grant` for an email address, `write_role` for a user, both grant doors) and `DriveManagementService::set_member_role` (Drive resource + the membership endpoints) |
+| `forbid_public_links` | `share_service::create_shared_link` and `grant_handler::write_role` (when subject is `Token`). A link token is refused as a grant subject, and as a drive member, even with the policy off (`refuse_link_token_grant`): the link rules live at `/api/shares` |
 | `forbid_cross_drive_move` | `file_management_service::move_file_with_perms` and `folder_service::move_folder_with_perms` — refuse when `src.drive_id != dst.drive_id` |
 | `forbid_owner_role_change` | `DriveManagementService::set_member_role` (refuses Owner-role writes + demotions of current Owners) and `::remove_member` (refuses removals of Owners) — non-admin callers only |
 | `read_only` | `PgAclEngine::check_inner` — every permission except `Read` is refused on File/Folder/Drive resources in the drive (compliance-grade freeze). Background trash-retention purge (`trash_db_repository::delete_expired_bulk`) filters out read-only drives at SELECT time so the JVM-side gate has a matching database-side gate: neither surface can mutate a frozen drive. Cached in `drive_policies_cache` (30 s TTL, invalidated on every policy PATCH). Admin escape hatch remains via `admin_guard` on `PATCH /api/drives/{id}/policies` — bypasses `authz.require` so admin can always un-freeze. |
@@ -765,7 +765,11 @@ Default to `false` (everything allowed). Admin opts in per drive via
   in the drive. Drive owners can still add **drive-level** members
   (otherwise the drive becomes uneditable except by the original
   owner). The policy means "no fine-grained sharing of individual
-  files; access happens through drive membership only".
+  files; access happens through drive membership only". A grant to a
+  person or a group made before the policy was switched on keeps working
+  and can be removed, but its role and end date can no longer be changed
+  (`405`): changing one is the same upsert that creates one. A public
+  link is changed at `/api/shares`, not here.
 - **`forbid_cross_drive_move`** protects against exfiltration via UI
   move. It does **not** stop download + re-upload (that's a different
   category of policy — file-egress, future). UI surface should make

@@ -284,17 +284,17 @@ the same (it is an upsert). Both write through the handler's one
 grant-writing function, which sees that the subject is a stand-in
 account and hands over to `PartnerShareService::send`. **`send` is
 where such a share is decided**, because it is the one place both doors
-reach and they do not check the same things on their own:
+reach:
 
 - the caller holds **Share** on the item (`authz.require`);
 - the item's drive allows it: `forbid_sharing` and
   `forbid_external_sharing` both refuse (`405`, `grant.rejected` with
   the policy's name, `stage = partner_share`). The check is
-  `DrivePolicies::refuse_item_grant`, the same function `create_grant`
+  `DrivePolicies::refuse_item_grant`, the same function `write_role`
   applies to any other subject, on policies loaded by the same
   `DriveRepository::policies_for_resource`. With a policy on, a role
-  change of an existing partner share is refused too; the member
-  removes the share instead;
+  change of an existing share is refused too, partner or not; the
+  member removes the share instead;
 - the person is the caller's own contact, and the partner is usable;
 - the role is **view** or **edit** on a **file** or **folder**. Edit
   carries no delete: a partner's person can add and change, never

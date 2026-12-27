@@ -743,8 +743,9 @@
 		}
 	}
 
-	async function changeMemberExpiry(m: Member, expiry: string | null) {
-		if (!item) return;
+	/** `false` when the change was refused: the end date is what it was. */
+	async function changeMemberExpiry(m: Member, expiry: string | null): Promise<boolean> {
+		if (!item) return true;
 		try {
 			await updateGrantRole(
 				m.subject,
@@ -754,8 +755,10 @@
 			);
 			onchange?.(item.id);
 			await loadGrants();
+			return true;
 		} catch (e) {
 			shareChangeRefused(e, m.isPartner);
+			return false;
 		}
 	}
 
@@ -1018,14 +1021,31 @@
 		}
 	}
 
-	async function editLinkExpiry(share: ShareItem, expiry: string | null) {
+	/** `false` when the change was refused: the end date is what it was. */
+	async function editLinkExpiry(share: ShareItem, expiry: string | null): Promise<boolean> {
 		try {
 			await updateShare(share.id, { expiresAt: expiry });
 			if (item) onchange?.(item.id);
 			await loadShares();
+			return true;
 		} catch (e) {
 			errorToast(e);
+			return false;
 		}
+	}
+
+	/**
+	 * Hand on the date picked in an expiry chip. A date input keeps what was
+	 * typed, so after a refusal it is put back to `stored`, read then: an
+	 * earlier change may have reloaded the list while this one was out.
+	 */
+	async function pickExpiry(
+		input: HTMLInputElement,
+		stored: () => string | null,
+		onchange: (v: string | null) => void | Promise<boolean>
+	) {
+		if (input.value && input.value < todayIso()) return;
+		if ((await onchange(input.value || null)) === false) input.value = stored() ?? '';
 	}
 
 	async function editLinkPassword(share: ShareItem, pw: string | null) {
@@ -1095,7 +1115,7 @@
      the picker to today-or-later so a past date can't be selected.
      The `onchange` handler mirrors the same check as a belt-and-braces
      guard against the min attribute being ignored.  -->
-{#snippet expiryChip(value: string | null, onchange: (v: string | null) => void)}
+{#snippet expiryChip(value: string | null, onchange: (v: string | null) => void | Promise<boolean>)}
 	{@const today = todayIso()}
 	<span class="chip-edit">
 		{#if value}
@@ -1104,11 +1124,7 @@
 				type="date"
 				value={value ?? ''}
 				min={today}
-				onchange={(e) => {
-					const v = (e.currentTarget as HTMLInputElement).value;
-					if (v && v < today) return;
-					onchange(v || null);
-				}}
+				onchange={(e) => pickExpiry(e.currentTarget, () => value, onchange)}
 				aria-label={t('share.expiry', 'Expiry')}
 			/>
 			<button
@@ -1139,11 +1155,7 @@
 					min={today}
 					aria-hidden="true"
 					tabindex="-1"
-					onchange={(e) => {
-						const v = (e.currentTarget as HTMLInputElement).value;
-						if (v && v < today) return;
-						onchange(v || null);
-					}}
+					onchange={(e) => pickExpiry(e.currentTarget, () => value, onchange)}
 				/>
 			</span>
 		{/if}
@@ -1400,7 +1412,9 @@
 							</p>
 						{/if}
 						<div class="add-row__line add-row__line--commit">
-							{@render expiryChip(newExpiry, (v) => (newExpiry = v))}
+							{@render expiryChip(newExpiry, (v) => {
+								newExpiry = v;
+							})}
 							<!--
 								The commit. Role and expiry are only meaningful
 								because this exists: while picking a result granted

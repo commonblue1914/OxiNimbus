@@ -52,6 +52,7 @@ import {
 import { listPartnerContacts, type PartnerContactDto } from '$lib/api/endpoints/partners';
 import { ensureResolvers } from '$lib/api/endpoints/recipients';
 import { fetchSecureViewStatus } from '$lib/api/endpoints/secureView';
+import { updateShare } from '$lib/api/endpoints/shares';
 import { resolveUser } from '$lib/api/endpoints/users';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import { session } from '$lib/stores/session.svelte';
@@ -543,6 +544,29 @@ it('leaves a group and a link beside a partner contact as they were', async () =
 	expect(offeredRoleIds(linkMenu, 'g-link')).toEqual([]);
 });
 
+// Pin: a link's end date past the longest the drive allows is refused, and the
+// input kept the refused date beside a row that showed the real one.
+it('puts a link’s end date back when the change is refused', async () => {
+	const it0 = grantItem();
+	const link: OutgoingResourceGrant = {
+		...it0.grants[0],
+		grant_id: 'g-link',
+		subject_type: 'token',
+		subject_id: 's1'
+	};
+	m(fetchMyShares).mockResolvedValue({ items: [{ ...it0, grants: [link] }], next_cursor: null });
+	const denied = refusal('Public links from this drive last at most 7 days.');
+	m(updateShare).mockRejectedValueOnce(denied);
+	render(SharedPage);
+
+	await openKebab('g-link');
+	const date = screen.getByTestId('shared-link-expiry-g-link-input') as HTMLInputElement;
+	await fireEvent.change(date, { target: { value: '2099-12-31' } });
+
+	await waitFor(() => expect(errorToast).toHaveBeenCalledWith(denied));
+	await waitFor(() => expect(date.value).toBe(''));
+});
+
 // Pin: a refused change for a partner contact is worded by the server, which
 // names what is wrong. Through the general toast it became "You don't have
 // permission to do that", which is false when the partner is merely
@@ -581,6 +605,11 @@ it('words a refused end date for a partner contact the same way', async () => {
 		expect(ui.notify).toHaveBeenCalledWith('Aurora GmbH did not accept the request.', 'error')
 	);
 	expect(errorToast).not.toHaveBeenCalled();
+	// Pin: the input kept the refused date, so the menu showed an end date
+	// that was never stored.
+	await waitFor(() =>
+		expect((screen.getByTestId('shared-expiry-g-ada-input') as HTMLInputElement).value).toBe('')
+	);
 });
 
 // The other half: a colleague's refused change keeps the general toast it

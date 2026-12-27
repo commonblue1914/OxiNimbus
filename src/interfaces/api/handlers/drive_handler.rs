@@ -236,8 +236,8 @@ pub async fn list_drive_members(
     responses(
         (status = 201, description = "Member added", body = GrantDto),
         (status = 400, description = "Validation error (e.g. last-owner constraint)", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 404, description = "Drive not found or caller lacks Manage", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Personal drive — membership is immutable", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Drive not found, caller lacks Manage, or the subject is a group that does not exist", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "drives"
 )]
@@ -277,8 +277,8 @@ pub async fn add_drive_member(
     responses(
         (status = 200, description = "Member role updated", body = GrantDto),
         (status = 400, description = "Validation error (e.g. last-owner demotion)", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 404, description = "Drive not found or caller lacks Manage", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 405, description = "Personal drive — membership is immutable", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "Drive not found, caller lacks Manage, or the subject is a group that does not exist", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 405, description = "Personal drive — membership is immutable. Or the drive forbids this change, or the subject is a public link, which is never a member", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "drives"
 )]

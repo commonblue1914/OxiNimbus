@@ -44,7 +44,8 @@ pub struct DriveManagementService {
     /// D5: `set_member_role` reads `users.is_external` to enforce
     /// `forbid_external_sharing` on the drive — closes the gap that the
     /// `POST /api/drives/{id}/members` route would otherwise open
-    /// (the grant_handler check only catches `POST /api/grants`).
+    /// (the grant_handler check covers files and folders, at both grant
+    /// doors; drive membership does not go through it).
     user_repo: Arc<UserPgRepository>,
     /// Quota given to a shared drive created without one; `0` keeps such
     /// drives unlimited. Env: `OXICLOUD_DEFAULT_SHARED_DRIVE_QUOTA_BYTES`.
@@ -227,12 +228,20 @@ impl DriveManagementService {
 
         self.refuse_if_personal(drive_id, "set_member_role").await?;
 
+        // A public link is never a member, as it is never the owner of a
+        // new drive (`create_shared_drive`): it would open every item in
+        // the drive to anyone holding the link, whatever the drive says
+        // about public links. `remove_member` still takes one, so a row
+        // written before this check existed can be cleared.
+        crate::domain::entities::drive::refuse_link_token_grant(caller_id, subject, resource)?;
+
         // D5: `forbid_external_sharing` on a shared drive — refuses
         // grant writes whose User subject is `is_external = true`.
-        // Closes the `POST /api/drives/{id}/members` gap that
-        // grant_handler's same-shaped check (covering `POST /api/grants`
-        // only) doesn't reach. Group/Token subjects can't be external
-        // by construction, so the lookup runs only for User subjects.
+        // grant_handler's same-shaped check covers files and folders at
+        // both grant doors; drive membership does not go through it. A
+        // group can't hold external users, and an id that names no group
+        // is refused where the grant is written (`PgAclEngine::set_role`),
+        // so the lookup runs only for User subjects.
         // See `docs/plan/drive.md` §8.
         self.refuse_if_forbid_external_sharing(drive_id, subject, caller_id)
             .await?;
@@ -670,12 +679,14 @@ impl DriveManagementService {
     /// data this surface has but grant_handler doesn't (drive policies +
     /// user flags), then defers the decision + audit + canonical error
     /// to `DrivePolicies::refuse_external_sharing` — the same gate
-    /// `grant_handler::create_grant` runs for File/Folder resources. One
+    /// `grant_handler`'s `write_role` runs for File/Folder resources. One
     /// rejection shape across both entry points.
     ///
-    /// Group / Token subjects can't be external by construction, so the
-    /// user lookup is skipped (the gate handles those branches too, but
-    /// returning early avoids a wasted SELECT on the drive row).
+    /// A group can't hold external users (and `PgAclEngine::set_role`
+    /// refuses an id that names no group); a link token never gets this
+    /// far. The user lookup is skipped for both (the gate handles those
+    /// branches too, but returning early avoids a wasted SELECT on the
+    /// drive row).
     async fn refuse_if_forbid_external_sharing(
         &self,
         drive_id: Uuid,
