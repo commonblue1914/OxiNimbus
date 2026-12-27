@@ -3,6 +3,7 @@
  * `NotificationRow.svelte` so each branch can be unit-tested without
  * rendering the bell.
  */
+import type { PartnerSharePayload } from '$lib/api/generated/openapi/types.gen';
 import { secureViewPath } from '$lib/utils/secureView';
 
 /** Best-effort resource link by kind:
@@ -96,7 +97,49 @@ export function discussionHref(payload: unknown): string | null {
 	return base;
 }
 
+/** The kind for "a person at a partner organization shared something". */
+const PARTNER_SHARE_KIND = 'partner_share_received';
+
+/**
+ * What a `partner_share_received` notification says, or `null` when the
+ * payload is not one (the bell then draws its general line, as for any
+ * kind it cannot read).
+ *
+ * Read field by field instead of cast: every one of these names was
+ * written by another organization, and the row puts them in a sentence. A
+ * missing one must not come out as "undefined at undefined".
+ */
+export function partnerSharePayload(payload: unknown): PartnerSharePayload | null {
+	if (typeof payload !== 'object' || payload === null) return null;
+	const p = payload as Record<string, unknown>;
+	const text = (value: unknown): string | null =>
+		typeof value === 'string' && value.trim().length > 0 ? value : null;
+	const share_id = text(p.share_id);
+	const name = text(p.name);
+	const sender_name = text(p.sender_name);
+	const partner_name = text(p.partner_name);
+	if (!share_id || !name || !sender_name || !partner_name) return null;
+	return {
+		share_id,
+		name,
+		sender_name,
+		partner_name,
+		resource_type: p.resource_type === 'folder' ? 'folder' : 'file'
+	};
+}
+
+/**
+ * Where a "shared by a partner organization" notification opens: the
+ * list of what was shared with the reader, where the share waits to be
+ * accepted. Not the share itself: it cannot be opened before it is
+ * accepted, and it may have been withdrawn since.
+ */
+export function partnerShareHref(payload: unknown): string | null {
+	return partnerSharePayload(payload) ? '/shared-with-me' : null;
+}
+
 /** The link for any persistent notification, by its kind. */
 export function notificationHref(kind: string, payload: unknown): string | null {
+	if (kind === PARTNER_SHARE_KIND) return partnerShareHref(payload);
 	return isDiscussionKind(kind) ? discussionHref(payload) : resourceHref(payload);
 }

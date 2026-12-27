@@ -23,16 +23,58 @@ export interface ResolvedUser {
 	 * source didn't compute presence (a bare `resolveUser(id)` from
 	 * pre-3-layer callers, an older backend build) — dot stays dark. */
 	isOnline: boolean;
+	/** Set for a person at a partner organization, for a place that shows
+	 *  the person and their organization on lines of their own. `name` above
+	 *  holds both in one line, for every other place. */
+	partner?: { name: string; host: string };
 }
 
 /** Subset of the backend `PublicUserDto` we consume here. */
 interface PublicUserShape {
 	id: string;
 	username?: string | null;
+	given_name?: string | null;
+	family_name?: string | null;
 	email?: string | null;
 	image?: string | null;
 	is_external: boolean;
 	is_online?: boolean;
+}
+
+/**
+ * What the address of a stand-in account ends in. A person at a partner
+ * organization has an account here only so that a share can point at it; its
+ * address is made up (`ocm-…@partner.invalid`, see `standin_email` in the
+ * server's `partner_service.rs`) and reaches nobody.
+ */
+const STANDIN_ADDRESS = '@partner.invalid';
+
+/**
+ * A profile as the lists show it.
+ *
+ * A stand-in account has no username, so the rule for everyone else (their
+ * username, else their address) named such a person by the made-up address.
+ * They are named the way the server names them instead: the name they go by
+ * in given name, their organization's address in brackets in family name.
+ */
+function toResolved(u: PublicUserShape): ResolvedUser {
+	const base = {
+		id: u.id,
+		image: u.image ?? null,
+		isExternal: u.is_external,
+		isOnline: u.is_online ?? false
+	};
+	if (u.email?.endsWith(STANDIN_ADDRESS)) {
+		const name = u.given_name?.trim() ?? '';
+		const host = u.family_name?.trim() ?? '';
+		return {
+			...base,
+			name: [name, host].filter(Boolean).join(' ') || u.id,
+			email: '',
+			partner: { name, host: host.replace(/^\((.*)\)$/, '$1') }
+		};
+	}
+	return { ...base, name: u.username?.trim() || u.email || u.id, email: u.email ?? '' };
 }
 
 // id → in-flight/resolved lookup (the Promise is cached so concurrent callers
@@ -49,15 +91,7 @@ export function resolveUser(id: string): Promise<ResolvedUser | null> {
 				credentials: 'same-origin'
 			});
 			if (!res.ok) return null;
-			const u = (await res.json()) as PublicUserShape;
-			return {
-				id: u.id,
-				name: u.username?.trim() || u.email || u.id,
-				email: u.email ?? '',
-				image: u.image ?? null,
-				isExternal: u.is_external,
-				isOnline: u.is_online ?? false
-			};
+			return toResolved((await res.json()) as PublicUserShape);
 		} catch {
 			return null;
 		}
@@ -81,22 +115,7 @@ export function resolveUser(id: string): Promise<ResolvedUser | null> {
  * makes seeding safe to call unconditionally — never clobbers an
  * authoritative in-flight lookup with a stale seed.
  */
-export function seedUser(u: {
-	id: string;
-	username?: string | null;
-	email: string;
-	image?: string | null;
-	is_external: boolean;
-	is_online?: boolean;
-}): void {
+export function seedUser(u: PublicUserShape): void {
 	if (cache.has(u.id)) return;
-	const resolved: ResolvedUser = {
-		id: u.id,
-		name: u.username?.trim() || u.email || u.id,
-		email: u.email,
-		image: u.image ?? null,
-		isExternal: u.is_external,
-		isOnline: u.is_online ?? false
-	};
-	cache.set(u.id, Promise.resolve(resolved));
+	cache.set(u.id, Promise.resolve(toResolved(u)));
 }

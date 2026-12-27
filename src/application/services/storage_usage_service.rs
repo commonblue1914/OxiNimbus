@@ -16,13 +16,18 @@ use uuid::Uuid;
  * Storage usage is calculated directly from the `storage.files` table
  * by summing file sizes for each user (using the `user_id` column).
  */
-/// Fused quota-gate row: `(user_used, user_quota, drive_used, drive_quota,
-/// drive_id)` followed by [`TenantCapCols`] — see
-/// [`StorageUsageService::check_upload_quotas`]. `drive_id` is `None`
-/// when the drive (or the folder naming it) does not exist.
+/// Fused quota-gate row: `(user_used, user_quota, owner_id, owner_used,
+/// owner_quota, drive_used, drive_quota, drive_id)` followed by
+/// [`TenantCapCols`] — see [`StorageUsageService::check_upload_quotas`].
+/// `drive_id` is `None` when the drive (or the folder naming it) does not
+/// exist; the owner's three are `None` unless the drive is somebody
+/// else's personal one ([`drive_owner_sql`]).
 type QuotaPairRow = (
     i64,
     i64,
+    Option<Uuid>,
+    Option<i64>,
+    Option<i64>,
     Option<i64>,
     Option<i64>,
     Option<Uuid>,
@@ -35,6 +40,38 @@ type QuotaPairRow = (
 type EnvelopeCols = (Uuid, i64, i64);
 /// A drive-cap verdict's inputs: `(drive_id, used, quota)`.
 type DriveCapCols = (Uuid, i64, Option<i64>);
+
+/// What [`StorageUsageService::eval_caps`] holds one write against, in
+/// this order.
+#[derive(Default, Clone, Copy)]
+struct Caps {
+    /// The envelope of whoever writes.
+    user: Option<EnvelopeCols>,
+    /// The envelope of the drive's owner, when the drive is somebody
+    /// else's personal one: that is where the bytes are charged
+    /// ([`CHARGE_DRIVE_OWNER_SQL`]).
+    owner: Option<EnvelopeCols>,
+    drive: Option<DriveCapCols>,
+}
+
+/// SQL for the fused gates, whose writer is aliased `u` and drive `d`: the
+/// envelope of the drive's owner, when the drive is personal and the
+/// writer is somebody else. Found the way [`CHARGE_DRIVE_OWNER_SQL`]
+/// finds them, so what is asked is what will be charged.
+macro_rules! drive_owner_sql {
+    (cols) => {
+        "o.id, o.storage_used_bytes, o.storage_quota_bytes, "
+    };
+    (joins) => {
+        " LEFT JOIN storage.role_grants og
+                 ON d.kind = 'personal'
+                AND og.resource_type = 'drive'
+                AND og.resource_id   = d.id
+                AND og.role          = 'owner'
+                AND og.subject_type  = 'user'
+          LEFT JOIN auth.users o ON o.id = og.subject_id AND o.id <> u.id"
+    };
+}
 
 /// The tenant-quota columns every gate query appends:
 /// `(tenant_id, tenant_current_bytes, tenant_quota_bytes)`, all NULL for
@@ -60,6 +97,28 @@ macro_rules! tenant_cap_sql {
         )
     };
 }
+
+/// [`StorageUsageService::add_user_storage_usage_delta_if_personal`]'s one
+/// statement: `$1` bytes, `$2` the folder they landed in. The owner is
+/// found the way the reconciliation sweep finds them (the drive's `owner`
+/// grant), so the two agree. No row when the drive is a shared one.
+const CHARGE_DRIVE_OWNER_SQL: &str = "UPDATE auth.users u
+        SET storage_used_bytes = GREATEST(0, u.storage_used_bytes + $1)
+       FROM storage.folders f
+       JOIN storage.drives  d ON d.id = f.drive_id
+       JOIN storage.role_grants g
+         ON g.resource_type = 'drive'
+        AND g.resource_id   = d.id
+        AND g.role          = 'owner'
+        AND g.subject_type  = 'user'
+      WHERE f.id = $2
+        AND d.kind = 'personal'
+        AND u.id = g.subject_id
+        AND NOT u.is_external
+     RETURNING CASE WHEN $1 > 0
+                     AND u.storage_quota_bytes > 0
+                     AND u.storage_used_bytes > u.storage_quota_bytes
+                THEN d.id END";
 
 pub struct StorageUsageService {
     pool: Arc<PgPool>,
@@ -238,54 +297,48 @@ impl StorageUsageService {
         Ok(())
     }
 
-    /// Conditional user-side delta: only fires when the target folder's
-    /// drive is `kind='personal'`. See `docs/plan/drive.md` §7.
+    /// Conditional user-side delta: charges the user who OWNS the target
+    /// folder's drive, and only when that drive is `kind='personal'`. See
+    /// `docs/plan/drive.md` §7.
     ///
     /// The new quota model: `auth.users.storage_quota_bytes` is the cap on
     /// the SUM of `used_bytes` across the user's personal drives. Shared
-    /// drives never count against any user envelope. The upload hot path
-    /// reads `drives.kind` from the same JOIN that already runs for the
-    /// drive cap check; firing this conditional delta instead of the
-    /// unconditional [`Self::add_user_storage_usage_delta`] keeps the
-    /// counter aligned with that envelope semantics. Idempotent + clamped
-    /// at zero, same as the unconditional sibling.
+    /// drives never count against any user envelope. Idempotent + clamped
+    /// at zero, same as the unconditional
+    /// [`Self::add_user_storage_usage_delta`].
     ///
-    /// Implementation note: the personal-drive lookup is two indexed PK
-    /// probes (folder by id, drive by id) so the personal/shared
-    /// discrimination adds no real cost vs. the unconditional update.
+    /// The owner, not whoever wrote: a colleague or an external editor can
+    /// put a file into somebody else's personal drive, and so can a
+    /// partner's person through a share. This used to charge the writer.
+    /// The owner's figure then missed the bytes until the next sweep, the
+    /// writer's (when a member) had them too many, and for an external
+    /// writer the database refused the row (`users_external_no_storage`)
+    /// and every such upload logged a warning.
     ///
-    /// The same statement answers whether this growth took the user over
+    /// Implementation note: the lookup is indexed probes (folder by id,
+    /// drive by id, the drive's one owner grant) inside the UPDATE, so
+    /// finding the owner adds no round trip.
+    ///
+    /// The same statement answers whether this growth took the owner over
     /// their envelope. The gates admit a write that fits beside current
     /// content ([`Self::eval_caps`]), so it can: the oldest versions then
-    /// give way ([`Self::settle_after_write`]).
+    /// give way ([`Self::settle_after_write`]). Whoever wrote: the gates
+    /// ask for the owner's envelope too, so what is pruned here makes the
+    /// write fit.
     pub async fn add_user_storage_usage_delta_if_personal(
         &self,
-        user_id: Uuid,
         folder_id: Uuid,
         delta: i64,
     ) -> Result<(), DomainError> {
-        let over_envelope: Option<Uuid> = sqlx::query_scalar(
-            "UPDATE auth.users u
-                SET storage_used_bytes = GREATEST(0, u.storage_used_bytes + $2)
-               FROM storage.folders f
-               JOIN storage.drives  d ON d.id = f.drive_id
-              WHERE u.id = $1
-                AND f.id = $3
-                AND d.kind = 'personal'
-             RETURNING CASE WHEN $2 > 0
-                             AND u.storage_quota_bytes > 0
-                             AND u.storage_used_bytes > u.storage_quota_bytes
-                        THEN d.id END",
-        )
-        .bind(user_id)
-        .bind(delta)
-        .bind(folder_id)
-        .fetch_optional(self.pool.as_ref())
-        .await
-        .map_err(|e| {
-            DomainError::internal_error("StorageUsage", format!("usage delta if personal: {e}"))
-        })?
-        .flatten();
+        let over_envelope: Option<Uuid> = sqlx::query_scalar(CHARGE_DRIVE_OWNER_SQL)
+            .bind(delta)
+            .bind(folder_id)
+            .fetch_optional(self.pool.as_ref())
+            .await
+            .map_err(|e| {
+                DomainError::internal_error("StorageUsage", format!("usage delta if personal: {e}"))
+            })?
+            .flatten();
         if let Some(drive_id) = over_envelope {
             self.settle_after_write(drive_id).await;
         }
@@ -557,8 +610,14 @@ impl StorageUsageService {
             // first, so this branch fires only on a deleted-drive race.
             return Err(DomainError::not_found("Drive", drive_id.to_string()));
         };
-        self.eval_caps(None, Some((drive_id, used, quota)), additional_bytes)
-            .await
+        self.eval_caps(
+            Caps {
+                drive: Some((drive_id, used, quota)),
+                ..Default::default()
+            },
+            additional_bytes,
+        )
+        .await
     }
 
     /// The user-envelope and drive-cap verdicts, counting current content.
@@ -580,19 +639,38 @@ impl StorageUsageService {
     /// `tests/api/file_versions_quota_gates.hurl`, one write door each.
     ///
     /// The happy path costs nothing: the extra round trip runs only where
-    /// the gate would otherwise refuse. Verdict precedence (envelope, then
-    /// drive) and every refusal's shape are unchanged.
-    async fn eval_caps(
-        &self,
-        user: Option<EnvelopeCols>,
-        drive: Option<DriveCapCols>,
-        additional_bytes: u64,
-    ) -> Result<(), DomainError> {
+    /// the gate would otherwise refuse. Verdict precedence: the writer's
+    /// envelope, then the drive owner's, then the drive cap.
+    ///
+    /// The owner's is asked because the bytes are charged to them, whoever
+    /// writes. Only the writer's used to be. An account without a limit of
+    /// its own (any external person, a partner's included) or a colleague
+    /// with room to spare could then take the owner past their envelope by
+    /// any amount, and the pruning after the write deleted every old
+    /// version the owner had without making it fit. The refusal names no
+    /// figures: the owner's totals are not the writer's to read.
+    async fn eval_caps(&self, caps: Caps, additional_bytes: u64) -> Result<(), DomainError> {
+        let Caps { user, owner, drive } = caps;
         let verdict = match user {
             Some((_, used, quota)) => Self::eval_user_envelope(used, quota, additional_bytes),
             None => Ok(()),
         }
         .map_err(|e| ("user_quota", e))
+        .and_then(|()| {
+            match owner {
+                Some((_, used, quota)) => Self::eval_user_envelope(used, quota, additional_bytes),
+                None => Ok(()),
+            }
+            .map_err(|_| {
+                (
+                    "owner_quota",
+                    DomainError::quota_exceeded(
+                        "The owner of this folder does not have enough storage space left \
+                         for this file",
+                    ),
+                )
+            })
+        })
         .and_then(|()| {
             match drive {
                 Some((_, used, quota)) => Self::eval_drive_cap(used, quota, additional_bytes),
@@ -605,6 +683,7 @@ impl StorageUsageService {
         };
         let drive_id = drive.map(|(id, _, _)| id);
         let user_id = user.map(|(id, _, _)| id);
+        let owner_id = owner.map(|(id, _, _)| id);
         // Said here, for every door: the WebDAV and NextCloud ones have no
         // quota check of their own that could.
         let refuse = |refusal| {
@@ -613,6 +692,7 @@ impl StorageUsageService {
                 event = "storage.quota_exceeded",
                 reason,
                 user_id = ?user_id,
+                owner_id = ?owner_id,
                 drive_id = ?drive_id,
                 additional_bytes,
                 "👮🏻‍♂️ write refused: it does not fit the storage quota",
@@ -623,15 +703,18 @@ impl StorageUsageService {
         let Ok(additional) = i64::try_from(additional_bytes) else {
             return refuse(refusal);
         };
-        let fits: bool = sqlx::query_scalar("SELECT storage.file_versions_room($1, $2, $3)")
-            .bind(drive_id)
-            .bind(user_id)
-            .bind(additional)
-            .fetch_one(self.pool.as_ref())
-            .await
-            .map_err(|e| {
-                DomainError::internal_error("StorageUsage", format!("version room: {e}"))
-            })?;
+        // (A NULL user or drive has no limit: `true`.)
+        let fits: bool = sqlx::query_scalar(
+            "SELECT storage.file_versions_room($1, $2, $4)
+                AND storage.file_versions_room(NULL, $3, $4)",
+        )
+        .bind(drive_id)
+        .bind(user_id)
+        .bind(owner_id)
+        .bind(additional)
+        .fetch_one(self.pool.as_ref())
+        .await
+        .map_err(|e| DomainError::internal_error("StorageUsage", format!("version room: {e}")))?;
         if !fits {
             return refuse(refusal);
         }
@@ -639,6 +722,7 @@ impl StorageUsageService {
             target: "oxicloud::versions",
             drive_id = ?drive_id,
             user_id = ?user_id,
+            owner_id = ?owner_id,
             additional_bytes,
             "write admitted: it fits beside current content; history gives way after it",
         );
@@ -803,9 +887,13 @@ impl StorageUsageService {
     /// ([`Self::eval_caps`]); that round trip runs only where the gate
     /// would otherwise refuse.
     ///
+    /// The bytes are charged to the drive, and to its owner when it is a
+    /// personal one. So for a write by somebody else into a personal drive
+    /// the owner's envelope is asked as well, on the same row
+    /// ([`drive_owner_sql`]).
+    ///
     /// Row shape shared with [`Self::check_upload_quotas_by_folder`]:
-    /// `(user_used, user_quota, drive_used, drive_quota, drive_id)` +
-    /// [`TenantCapCols`].
+    /// [`QuotaPairRow`].
     pub async fn check_upload_quotas(
         &self,
         user_id: Uuid,
@@ -813,11 +901,13 @@ impl StorageUsageService {
         additional_bytes: u64,
     ) -> Result<(), DomainError> {
         let row: Option<QuotaPairRow> = sqlx::query_as(concat!(
-            "SELECT u.storage_used_bytes, u.storage_quota_bytes,
-                    d.used_bytes, d.quota_bytes, d.id, ",
+            "SELECT u.storage_used_bytes, u.storage_quota_bytes, ",
+            drive_owner_sql!(cols),
+            "d.used_bytes, d.quota_bytes, d.id, ",
             tenant_cap_sql!(cols),
             " FROM auth.users u
               LEFT JOIN storage.drives d ON d.id = $2",
+            drive_owner_sql!(joins),
             tenant_cap_sql!(joins "u"),
             "WHERE u.id = $1"
         ))
@@ -829,28 +919,8 @@ impl StorageUsageService {
             DomainError::internal_error("StorageUsage", format!("upload quota lookup: {e}"))
         })?;
 
-        let Some((uused, uquota, dused, dquota, found_drive, tid, tcur, tquota)) = row else {
-            return Err(DomainError::not_found("User", user_id.to_string()));
-        };
-        let Some(found_drive) = found_drive else {
-            // No drive, no write: the envelope verdict keeps its
-            // precedence, and nothing is pruned for a write that cannot
-            // happen.
-            Self::eval_user_envelope(uused, uquota, additional_bytes)?;
-            return Err(DomainError::not_found("Drive", drive_id.to_string()));
-        };
-        self.eval_caps(
-            Some((user_id, uused, uquota)),
-            Some((found_drive, dused.unwrap_or(0), dquota)),
-            additional_bytes,
-        )
-        .await?;
-        Self::eval_tenant_cap(
-            (tid, tcur, tquota),
-            additional_bytes,
-            Some(user_id),
-            drive_id,
-        )
+        self.eval_upload_row(row, user_id, "Drive", drive_id, additional_bytes)
+            .await
     }
 
     /// [`Self::check_upload_quotas`] with the drive resolved from a parent
@@ -864,12 +934,14 @@ impl StorageUsageService {
         additional_bytes: u64,
     ) -> Result<(), DomainError> {
         let row: Option<QuotaPairRow> = sqlx::query_as(concat!(
-            "SELECT u.storage_used_bytes, u.storage_quota_bytes,
-                    d.used_bytes, d.quota_bytes, d.id, ",
+            "SELECT u.storage_used_bytes, u.storage_quota_bytes, ",
+            drive_owner_sql!(cols),
+            "d.used_bytes, d.quota_bytes, d.id, ",
             tenant_cap_sql!(cols),
             " FROM auth.users u
               LEFT JOIN storage.folders f ON f.id = $2
               LEFT JOIN storage.drives d ON d.id = f.drive_id",
+            drive_owner_sql!(joins),
             tenant_cap_sql!(joins "u"),
             "WHERE u.id = $1"
         ))
@@ -881,26 +953,72 @@ impl StorageUsageService {
             DomainError::internal_error("StorageUsage", format!("upload quota lookup: {e}"))
         })?;
 
-        let Some((uused, uquota, dused, dquota, found_drive, tid, tcur, tquota)) = row else {
+        self.eval_upload_row(row, user_id, "Folder", folder_id, additional_bytes)
+            .await
+    }
+
+    /// The gate for a write whose folder may not be known: with one,
+    /// [`Self::check_upload_quotas_by_folder`]; without, the writer's
+    /// envelope is all there is to ask.
+    pub async fn check_upload_quotas_into(
+        &self,
+        user_id: Uuid,
+        folder_id: Option<Uuid>,
+        additional_bytes: u64,
+    ) -> Result<(), DomainError> {
+        match folder_id {
+            Some(folder) => {
+                self.check_upload_quotas_by_folder(user_id, folder, additional_bytes)
+                    .await
+            }
+            None => self.check_storage_quota(user_id, additional_bytes).await,
+        }
+    }
+
+    /// The verdict over a fused gate's row. `target` is what the caller
+    /// named (`kind`: `Drive` or `Folder`), for "not found" and the audit
+    /// line.
+    async fn eval_upload_row(
+        &self,
+        row: Option<QuotaPairRow>,
+        user_id: Uuid,
+        kind: &'static str,
+        target: Uuid,
+        additional_bytes: u64,
+    ) -> Result<(), DomainError> {
+        let Some((
+            uused,
+            uquota,
+            owner,
+            oused,
+            oquota,
+            dused,
+            dquota,
+            found_drive,
+            tid,
+            tcur,
+            tquota,
+        )) = row
+        else {
             return Err(DomainError::not_found("User", user_id.to_string()));
         };
         let Some(found_drive) = found_drive else {
-            // See `check_upload_quotas`: precedence kept, nothing pruned.
+            // No drive, no write: the envelope verdict keeps its
+            // precedence, and nothing is pruned for a write that cannot
+            // happen.
             Self::eval_user_envelope(uused, uquota, additional_bytes)?;
-            return Err(DomainError::not_found("Folder", folder_id.to_string()));
+            return Err(DomainError::not_found(kind, target.to_string()));
         };
         self.eval_caps(
-            Some((user_id, uused, uquota)),
-            Some((found_drive, dused.unwrap_or(0), dquota)),
+            Caps {
+                user: Some((user_id, uused, uquota)),
+                owner: owner.map(|id| (id, oused.unwrap_or(0), oquota.unwrap_or(0))),
+                drive: Some((found_drive, dused.unwrap_or(0), dquota)),
+            },
             additional_bytes,
         )
         .await?;
-        Self::eval_tenant_cap(
-            (tid, tcur, tquota),
-            additional_bytes,
-            Some(user_id),
-            folder_id,
-        )
+        Self::eval_tenant_cap((tid, tcur, tquota), additional_bytes, Some(user_id), target)
     }
 
     /// Same as [`Self::check_drive_quota`] but resolves the drive id
@@ -942,8 +1060,14 @@ impl StorageUsageService {
             return Err(DomainError::not_found("Folder", folder_id.to_string()));
         };
         // `None` quota = unlimited drive; the tenant quota still applies.
-        self.eval_caps(None, Some((drive_id, used, quota)), additional_bytes)
-            .await?;
+        self.eval_caps(
+            Caps {
+                drive: Some((drive_id, used, quota)),
+                ..Default::default()
+            },
+            additional_bytes,
+        )
+        .await?;
         Self::eval_tenant_cap((tid, tcur, tquota), additional_bytes, None, folder_id)
     }
 
@@ -1148,8 +1272,14 @@ impl StorageUsagePort for StorageUsageService {
         let Some((used, quota, tid, tcur, tquota)) = row else {
             return Err(DomainError::not_found("User", user_id.to_string()));
         };
-        self.eval_caps(Some((user_id, used, quota)), None, additional_bytes)
-            .await?;
+        self.eval_caps(
+            Caps {
+                user: Some((user_id, used, quota)),
+                ..Default::default()
+            },
+            additional_bytes,
+        )
+        .await?;
         Self::eval_tenant_cap(
             (tid, tcur, tquota),
             additional_bytes,
@@ -1290,7 +1420,8 @@ mod version_room_integration_tests {
     //! write door each, is `tests/api/file_versions_quota_gates.hurl`.
     //!
     //! Everything runs in ONE transaction, for a tenant created inside it,
-    //! and is rolled back: no fixture outlives the test.
+    //! and is rolled back: no fixture outlives the test. The one test that
+    //! calls the service itself commits its rows and removes them again.
     use super::*;
     use crate::integration_test_support::test_db_url;
     use sqlx::{Connection, PgConnection, Postgres, Transaction};
@@ -1605,6 +1736,223 @@ mod version_room_integration_tests {
             .await
             .unwrap();
         assert!(room(&mut tx, None, Some(u), 1 << 40).await);
+
+        tx.rollback().await.unwrap();
+    }
+
+    /// The drives those test accounts own.
+    const THEIR_DRIVES: &str = "SELECT g.resource_id FROM storage.role_grants g
+                                  JOIN auth.users u ON u.id = g.subject_id
+                                 WHERE g.resource_type = 'drive' AND u.username = ANY($1)";
+
+    /// For a test of the service itself, which reads over its own
+    /// connections and so needs committed rows: a transaction in the
+    /// default tenant that has removed whatever these accounts left
+    /// behind. Seed in it, commit, and call it again to clean up (a run
+    /// that failed is cleaned up by the next one).
+    async fn without<'a>(pool: &'a PgPool, names: &[&str]) -> Tx<'a> {
+        let names: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
+        let mut tx = pool.begin().await.unwrap();
+        let blobs: Vec<String> = sqlx::query_scalar(&format!(
+            "DELETE FROM storage.files WHERE drive_id IN ({THEIR_DRIVES}) RETURNING blob_hash"
+        ))
+        .bind(&names)
+        .fetch_all(&mut *tx)
+        .await
+        .unwrap();
+        sqlx::query("DELETE FROM storage.blobs WHERE hash = ANY($1)")
+            .bind(&blobs)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        for sql in [
+            format!("UPDATE storage.drives SET root_folder_id = NULL WHERE id IN ({THEIR_DRIVES})"),
+            format!("DELETE FROM storage.folders WHERE drive_id IN ({THEIR_DRIVES})"),
+            format!("DELETE FROM storage.drives WHERE id IN ({THEIR_DRIVES})"),
+            "DELETE FROM storage.role_grants WHERE subject_id IN (
+                 SELECT id FROM auth.users WHERE username = ANY($1))"
+                .to_string(),
+            "DELETE FROM auth.users WHERE username = ANY($1)".to_string(),
+        ] {
+            sqlx::query(&sql)
+                .bind(&names)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+        }
+        tx
+    }
+
+    /// A write into somebody else's personal drive is charged to that
+    /// drive's owner, and the gate asked only whether it fitted the
+    /// writer's own limit. A writer without one (every external person, a
+    /// partner's included) took the owner past theirs by any amount: the
+    /// owner's own upload of that file would have been refused, and here
+    /// it was taken, and the pruning after it deleted every old version
+    /// the owner had without the file ever fitting. The gate now asks for
+    /// the owner's envelope too. History still gives way, as it does for
+    /// the owner's own writes, but only for a write that then fits.
+    #[tokio::test]
+    async fn a_write_into_somebody_elses_drive_must_fit_its_owners_envelope() {
+        let pool = Arc::new(PgPool::connect(&test_db_url()).await.expect("connect"));
+        const NAMES: [&str; 2] = ["vr-gate-owner", "vr-gate-writer"];
+        let mut tx = without(&pool, &NAMES).await;
+        let owner = user(&mut tx, NAMES[0], 1000).await;
+        // No limit of their own, like a partner's person.
+        let writer = user(&mut tx, NAMES[1], 0).await;
+        let (home, file, hash) = drive(&mut tx, "personal", owner, None).await;
+        let (shared, _, _) = drive(&mut tx, "shared", owner, None).await;
+        // 100 bytes of files and 300 of history: 400 of the owner's 1000.
+        for (size, hours_ago) in [(100, 3), (200, 2)] {
+            version(&mut tx, home, file, &hash, size, hours_ago).await;
+        }
+        let folder: Uuid =
+            sqlx::query_scalar("SELECT root_folder_id FROM storage.drives WHERE id = $1")
+                .bind(home)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+        tx.commit().await.unwrap();
+
+        let usage =
+            StorageUsageService::new(pool.clone(), Arc::new(UserPgRepository::new(pool.clone())));
+        // Every gate that knows the drive: by its id (WebDAV, Nextcloud,
+        // the partner door) and by the folder (the REST doors).
+        let gates = |who: Uuid, bytes: u64| {
+            let usage = &usage;
+            async move {
+                [
+                    usage.check_upload_quotas(who, home, bytes).await,
+                    usage
+                        .check_upload_quotas_by_folder(who, folder, bytes)
+                        .await,
+                    usage
+                        .check_upload_quotas_into(who, Some(folder), bytes)
+                        .await,
+                ]
+            }
+        };
+        let mut verdicts = Vec::new();
+        for (who, bytes) in [
+            (writer, 600),
+            (writer, 900),
+            (writer, 901),
+            (owner, 900),
+            (owner, 901),
+        ] {
+            verdicts.push((bytes, gates(who, bytes).await));
+        }
+        let into_shared = usage.check_upload_quotas(writer, shared, 1 << 40).await;
+        let kept: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM storage.file_versions WHERE file_id = $1")
+                .bind(file)
+                .fetch_one(pool.as_ref())
+                .await
+                .unwrap();
+        without(&pool, &NAMES).await.commit().await.unwrap();
+
+        for (bytes, answers) in &verdicts {
+            for answer in answers {
+                // 100 bytes of current content: 900 fit beside it, 901 do
+                // not, whoever asks.
+                assert_eq!(answer.is_ok(), *bytes <= 900, "{bytes}: {answer:?}");
+            }
+        }
+        for refusal in &verdicts[2].1 {
+            let refusal = refusal.as_ref().unwrap_err();
+            assert_eq!(
+                refusal.kind,
+                crate::common::errors::ErrorKind::QuotaExceeded
+            );
+            assert!(
+                !refusal.message.contains(|c: char| c.is_ascii_digit()),
+                "the owner's figures are not the writer's to read: {}",
+                refusal.message
+            );
+        }
+        assert!(
+            into_shared.is_ok(),
+            "a shared drive is in no one's envelope: {into_shared:?}"
+        );
+        assert_eq!(kept, 2, "and a gate deletes nothing");
+    }
+
+    /// An upload by anyone but the owner moved the wrong figure: the
+    /// writer was charged, so a colleague carried the bytes they put into
+    /// somebody else's drive, and for a partner's person (an external
+    /// account) the database refused the row and the owner's used space
+    /// missed the file until the next sweep. Seen with a real OpenCloud
+    /// writing through a share; older than partner sharing. The bytes are
+    /// charged where the sweep will look for them: to the drive's owner,
+    /// whoever wrote, and to nobody for a shared drive.
+    #[tokio::test]
+    async fn an_upload_is_charged_to_the_drives_owner_not_to_the_uploader() {
+        let mut conn = PgConnection::connect(&test_db_url())
+            .await
+            .expect("connect to integration-test PostgreSQL");
+        let mut tx = conn.begin().await.unwrap();
+        tenant(&mut tx).await;
+        let owner = user(&mut tx, "vr-charged-owner", 1000).await;
+        // A colleague with an editor grant on the owner's folder, and a
+        // drive of their own. The statement is not told who wrote; what
+        // is asserted is that it does not find them.
+        let uploader = user(&mut tx, "vr-uploader", 1000).await;
+        let (home, _, _) = drive(&mut tx, "personal", owner, None).await;
+        let (own, _, _) = drive(&mut tx, "personal", uploader, None).await;
+        let (shared, _, _) = drive(&mut tx, "shared", owner, None).await;
+
+        async fn root_of(tx: &mut Tx<'_>, drive: Uuid) -> Uuid {
+            sqlx::query_scalar("SELECT root_folder_id FROM storage.drives WHERE id = $1")
+                .bind(drive)
+                .fetch_one(&mut **tx)
+                .await
+                .unwrap()
+        }
+        async fn charge(tx: &mut Tx<'_>, folder: Uuid, bytes: i64) -> Option<Option<Uuid>> {
+            sqlx::query_scalar(CHARGE_DRIVE_OWNER_SQL)
+                .bind(bytes)
+                .bind(folder)
+                .fetch_optional(&mut **tx)
+                .await
+                .unwrap()
+        }
+        let (home_root, shared_root) =
+            (root_of(&mut tx, home).await, root_of(&mut tx, shared).await);
+        sqlx::query(
+            "INSERT INTO storage.role_grants
+                 (subject_type, subject_id, resource_type, resource_id, role, granted_by)
+             VALUES ('user', $1, 'folder', $2, 'editor', $3)",
+        )
+        .bind(uploader)
+        .bind(home_root)
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(user_used(&mut tx, owner).await, 100);
+        assert_eq!(user_used(&mut tx, uploader).await, 100);
+
+        // 49 bytes land in the owner's drive.
+        assert_eq!(charge(&mut tx, home_root, 49).await, Some(None));
+        land(&mut tx, home, None, 49).await;
+        assert_eq!(user_used(&mut tx, owner).await, 149, "the owner's figure");
+        assert_eq!(user_used(&mut tx, uploader).await, 100, "nobody else's");
+        // The sweep writes the sum of a user's personal drives: it finds
+        // nothing to correct here.
+        assert_eq!(drive_used(&mut tx, home).await, 149);
+        assert_eq!(drive_used(&mut tx, own).await, 100);
+
+        // A shared drive is in no one's envelope, the owner's included.
+        assert_eq!(charge(&mut tx, shared_root, 49).await, None);
+        assert_eq!(user_used(&mut tx, owner).await, 149);
+
+        // Over the OWNER's envelope the answer names the drive, so that
+        // its old versions give way; a file that shrank never does, and
+        // the figure stops at zero.
+        assert_eq!(charge(&mut tx, home_root, 900).await, Some(Some(home)));
+        assert_eq!(charge(&mut tx, home_root, -5000).await, Some(None));
+        assert_eq!(user_used(&mut tx, owner).await, 0);
+        assert_eq!(user_used(&mut tx, uploader).await, 100);
 
         tx.rollback().await.unwrap();
     }

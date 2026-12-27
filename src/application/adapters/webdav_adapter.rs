@@ -153,6 +153,34 @@ impl PropFindRequest {
             }),
         }
     }
+
+    /// The same request, also asking for `names` by name.
+    ///
+    /// For a door that computes a property of its own for one entry of a
+    /// listing and hands it to the entry writers next to the stored
+    /// ("dead") ones: those are written for a `prop` request only when it
+    /// names them. A request for all properties already gets every one
+    /// handed in, and a request for names gets none; both come back as
+    /// they are.
+    pub fn also_naming<'a>(
+        &self,
+        names: impl IntoIterator<Item = &'a QualifiedName>,
+    ) -> PropFindRequest {
+        let prop_find_type = match &self.prop_find_type {
+            PropFindType::AllProp => PropFindType::AllProp,
+            PropFindType::PropName => PropFindType::PropName,
+            PropFindType::Prop(props) => {
+                let mut props = props.clone();
+                for name in names {
+                    if !props.contains(name) {
+                        props.push(name.clone());
+                    }
+                }
+                PropFindType::Prop(props)
+            }
+        };
+        PropFindRequest { prop_find_type }
+    }
 }
 
 /// Parsed RFC 6578 `<D:sync-collection>` REPORT request.
@@ -950,17 +978,17 @@ impl WebDavAdapter {
 
     fn write_etag_quoted<W: Write>(xml_writer: &mut Writer<W>, etag: &str) -> Result<()> {
         xml_writer.write_event(Event::Start(BytesStart::new("D:getetag")))?;
-        // Borrowed pre-escaped quotes (the ROUND20 §C1 NextCloud / ROUND21 §R4
-        // CardDAV pattern the native WebDAV adapter never got): `BytesText::new`
-        // escapes a literal `"` → `&quot;`, re-allocating an owned `Cow`, so the
-        // old `"{etag}"` String paid TWO allocs/row (the sized buffer + the
-        // escape). Emit the two quotes as borrowed pre-escaped `&quot;` text
-        // events around the escaped body — byte-identical output, 0 allocs/row
-        // on the hottest native-WebDAV PROPFIND path (per file AND per folder,
-        // up to PROPFIND_BATCH_SIZE=500 rows/page).
-        xml_writer.write_event(Event::Text(BytesText::from_escaped("&quot;")))?;
+        // The two quotes are written as they are. In element text a quote
+        // needs no escaping, so this and `&quot;` are the same value to
+        // whoever reads the XML; OpenCloud's WebDAV client reads property
+        // values without decoding them and showed its users
+        // `&quot;…&quot;` for every item shared from here. `from_escaped`
+        // because `BytesText::new` would escape them; as borrowed text
+        // events around the etag they also cost no allocation on the
+        // hottest PROPFIND path (benches/ROUND20.md §C1).
+        xml_writer.write_event(Event::Text(BytesText::from_escaped("\"")))?;
         xml_writer.write_event(Event::Text(BytesText::new(etag)))?;
-        xml_writer.write_event(Event::Text(BytesText::from_escaped("&quot;")))?;
+        xml_writer.write_event(Event::Text(BytesText::from_escaped("\"")))?;
         xml_writer.write_event(Event::End(BytesEnd::new("D:getetag")))?;
         Ok(())
     }
@@ -1953,6 +1981,26 @@ mod wire_shape_tests {
         dto.tree_modified_at = epoch_to_datetime(1_700_086_400);
         dto.etag = "22222222222222222222222222222222-1700086400".to_string();
         dto
+    }
+
+    // OpenCloud showed the etag of everything shared with its users as
+    // `&quot;…&quot;`: this server escaped the two quotes, which is
+    // allowed, and OpenCloud's WebDAV client does not decode property
+    // values. The same bytes go to every WebDAV client; the raw XML is
+    // what is pinned, since a parser would not tell the two apart.
+    #[test]
+    fn entries_emit_the_etags_quotes_literally() {
+        assert!(
+            render_file_entry(fixture_file())
+                .contains(r#"<D:getetag>"abcdef0123456789-1700086400"</D:getetag>"#)
+        );
+        let folder = render_folder_entry(fixture_folder());
+        assert!(
+            folder.contains(
+                r#"<D:getetag>"22222222222222222222222222222222-1700086400"</D:getetag>"#
+            ),
+            "{folder}"
+        );
     }
 
     #[test]

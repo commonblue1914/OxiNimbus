@@ -54,6 +54,7 @@ use crate::domain::services::authorization::{
 use crate::infrastructure::repositories::pg::SubjectGroupPgRepository;
 use crate::infrastructure::repositories::pg::file_blob_read_repository::FileBlobReadRepository;
 use crate::infrastructure::repositories::pg::folder_db_repository::FolderDbRepository;
+use crate::infrastructure::repositories::pg::ocm_pg_repository::grant_to_partner;
 
 /// Per-call counters surfaced through `tracing::debug!` for performance
 /// observability: cache hit-rate, SQL traffic, transitive expansion size.
@@ -65,6 +66,31 @@ struct QueryCounters {
     cache_hit: AtomicU32,
     sql_queries: AtomicU32,
     expanded_groups: AtomicU32,
+}
+
+/// A whole grant as every statement here that answers one reads it, in the
+/// order of [`grant_columns`].
+type GrantRow = (
+    Uuid,
+    String,
+    Uuid,
+    String,
+    Uuid,
+    String,
+    Uuid,
+    chrono::DateTime<chrono::Utc>,
+    Option<chrono::DateTime<chrono::Utc>>,
+    bool,
+);
+
+/// The columns of a [`GrantRow`], from a `storage.role_grants` the
+/// statement calls `g`.
+fn grant_columns() -> String {
+    format!(
+        "g.id, g.subject_type, g.subject_id, g.resource_type, g.resource_id,
+         g.role::text, g.granted_by, g.granted_at, g.expires_at, {}",
+        grant_to_partner("g")
+    )
 }
 
 /// Defensive upper bound on the number of grant rows the *unbounded* list
@@ -1683,28 +1709,12 @@ impl PgAclEngine {
         Ok(Some((subject, resource, granter)))
     }
 
-    /// Row type for `storage.role_grants` SELECTs:
-    /// (id, subject_type, subject_id, resource_type, resource_id, role, granted_by, granted_at, expires_at).
-    ///
-    /// Builds a single role-keyed `Grant` per row. `Grant` is role-keyed
+    /// Builds a single role-keyed `Grant` per [`GrantRow`]. `Grant` is role-keyed
     /// since the D-Prep cleanup PR — every listing method returns role
     /// rows directly; bundle expansion to per-permission Grants no longer
     /// happens here. Callers that need the permission set use
     /// `grant.role.expand()` at the call site.
-    #[allow(clippy::type_complexity)]
-    fn row_to_grant(
-        row: (
-            Uuid,
-            String,
-            Uuid,
-            String,
-            Uuid,
-            String,
-            Uuid,
-            chrono::DateTime<chrono::Utc>,
-            Option<chrono::DateTime<chrono::Utc>>,
-        ),
-    ) -> Result<Grant, DomainError> {
+    fn row_to_grant(row: GrantRow) -> Result<Grant, DomainError> {
         let subject = Subject::from_parts(&row.1, row.2)
             .ok_or_else(|| DomainError::internal_error("PgAcl", "unknown subject_type"))?;
         let resource = Resource::from_parts(&row.3, row.4)
@@ -1719,6 +1729,7 @@ impl PgAclEngine {
             granted_by: row.6,
             granted_at: row.7,
             expires_at: row.8,
+            is_partner: row.9,
         })
     }
 
@@ -2051,30 +2062,17 @@ impl AuthorizationEngine for PgAclEngine {
         // declared as `(owner, editor, contributor, commenter, viewer)`,
         // so the sort order matches the UX requirement ("Owner > Editor
         // > Contributor > Commenter > Viewer") without a per-row CASE.
-        let rows = sqlx::query_as::<
-            _,
-            (
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                chrono::DateTime<chrono::Utc>,
-                Option<chrono::DateTime<chrono::Utc>>,
-            ),
-        >(
+        let rows = sqlx::query_as::<_, GrantRow>(&format!(
             r#"
-            SELECT id, subject_type, subject_id, resource_type, resource_id,
-                   role::text, granted_by, granted_at, expires_at
-              FROM storage.role_grants
+            SELECT {}
+              FROM storage.role_grants g
              WHERE subject_type = ANY($1)
                AND subject_id   = ANY($2)
              ORDER BY role ASC, granted_at DESC
              LIMIT $3
             "#,
-        )
+            grant_columns(),
+        ))
         .bind(&subject_types)
         .bind(&subject_ids)
         .bind(MAX_GRANT_ROWS + 1)
@@ -2409,30 +2407,17 @@ impl AuthorizationEngine for PgAclEngine {
         // `ORDER BY role ASC` exploits the `storage.grant_role` ENUM's
         // declaration order (owner first → viewer last) so the share
         // dialog's "who has access" list shows strongest grants on top.
-        let rows = sqlx::query_as::<
-            _,
-            (
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                chrono::DateTime<chrono::Utc>,
-                Option<chrono::DateTime<chrono::Utc>>,
-            ),
-        >(
+        let rows = sqlx::query_as::<_, GrantRow>(&format!(
             r#"
-            SELECT id, subject_type, subject_id, resource_type, resource_id,
-                   role::text, granted_by, granted_at, expires_at
-              FROM storage.role_grants
+            SELECT {}
+              FROM storage.role_grants g
              WHERE resource_type = $1
                AND resource_id   = $2
              ORDER BY role ASC, granted_at DESC
              LIMIT $3
             "#,
-        )
+            grant_columns(),
+        ))
         .bind(resource.type_str())
         .bind(resource.id())
         .bind(MAX_GRANT_ROWS + 1)
@@ -2474,6 +2459,7 @@ impl AuthorizationEngine for PgAclEngine {
         //  12  has_password    bool            — token: shares.password_hash IS NOT NULL
         //  13  is_external     bool            — user: auth.users.is_external (PR N2);
         //                                       FALSE for token/group subjects.
+        //  14  is_partner      bool            — see `grant_to_partner`
         type Row = (
             String,
             Uuid,
@@ -2489,7 +2475,9 @@ impl AuthorizationEngine for PgAclEngine {
             Option<i64>,
             bool,
             bool,
+            bool,
         );
+        let is_partner = grant_to_partner("ag");
 
         let cursor_str = cursor.as_ref().and_then(|c| c.resource_name.clone());
         let cursor_int = cursor.as_ref().and_then(|c| c.sort_int);
@@ -2573,7 +2561,8 @@ impl AuthorizationEngine for PgAclEngine {
                            ag.id AS grant_id, ag.granted_at, ag.expires_at, ag.role::text AS role,
                            rp.sort_str, rp.sort_int,
                            (sh.password_hash IS NOT NULL) AS has_password,
-                           COALESCE(u.is_external, FALSE) AS is_external
+                           COALESCE(u.is_external, FALSE) AS is_external,
+                           {is_partner}
                     FROM rp
                     JOIN storage.role_grants ag
                       ON ag.resource_type = rp.resource_type AND ag.resource_id = rp.resource_id
@@ -2679,7 +2668,8 @@ impl AuthorizationEngine for PgAclEngine {
                         LOWER(rp.subject_display) AS sort_str,
                         rp.sort_int,
                         rp.has_password,
-                        rp.is_external
+                        rp.is_external,
+                        {is_partner}
                     FROM rp
                     JOIN storage.role_grants ag
                       ON ag.resource_type = rp.resource_type
@@ -2775,7 +2765,8 @@ impl AuthorizationEngine for PgAclEngine {
                         LOWER(rp.subject_display) AS sort_str,
                         rp.sort_int,
                         rp.has_password,
-                        rp.is_external
+                        rp.is_external,
+                        {is_partner}
                     FROM rp
                     JOIN storage.role_grants ag
                       ON ag.resource_type = rp.resource_type
@@ -2825,7 +2816,8 @@ impl AuthorizationEngine for PgAclEngine {
                            ag.id AS grant_id, ag.granted_at, ag.expires_at, ag.role::text AS role,
                            NULL::text AS sort_str, NULL::bigint AS sort_int,
                            (sh.password_hash IS NOT NULL) AS has_password,
-                           COALESCE(u.is_external, FALSE) AS is_external
+                           COALESCE(u.is_external, FALSE) AS is_external,
+                           {is_partner}
                     FROM rp
                     JOIN storage.role_grants ag
                       ON ag.resource_type = rp.resource_type AND ag.resource_id = rp.resource_id
@@ -2910,6 +2902,7 @@ impl AuthorizationEngine for PgAclEngine {
                     _,
                     has_password,
                     is_external,
+                    is_partner,
                 ) = r;
                 let Some(resource_type) = ResourceKind::parse(&rt_str) else {
                     continue;
@@ -2931,6 +2924,7 @@ impl AuthorizationEngine for PgAclEngine {
                             expires_at,
                             has_password,
                             is_external,
+                            is_partner,
                         },
                     )
                 });
@@ -3030,6 +3024,7 @@ impl AuthorizationEngine for PgAclEngine {
                 _,
                 has_password,
                 is_external,
+                is_partner,
             ) = r;
             let Some(resource_type) = ResourceKind::parse(&rt_str) else {
                 continue;
@@ -3057,6 +3052,7 @@ impl AuthorizationEngine for PgAclEngine {
                     expires_at,
                     has_password,
                     is_external,
+                    is_partner,
                 });
             for &perm in role.expand() {
                 if !entry.permissions.contains(&perm) {
@@ -3112,28 +3108,15 @@ impl AuthorizationEngine for PgAclEngine {
         // filter by `granted_by` directly. Bundle expansion still
         // happens at read time via `role_row_to_grants` until the
         // public `Grant` shape becomes role-keyed.
-        let rows = sqlx::query_as::<
-            _,
-            (
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                chrono::DateTime<chrono::Utc>,
-                Option<chrono::DateTime<chrono::Utc>>,
-            ),
-        >(
+        let rows = sqlx::query_as::<_, GrantRow>(&format!(
             r#"
-            SELECT id, subject_type, subject_id, resource_type, resource_id,
-                   role::text, granted_by, granted_at, expires_at
-              FROM storage.role_grants
+            SELECT {}
+              FROM storage.role_grants g
              WHERE granted_by = $1
              ORDER BY role ASC, granted_at DESC
             "#,
-        )
+            grant_columns(),
+        ))
         .bind(granted_by)
         .fetch_all(self.pool.as_ref())
         .await
@@ -3244,22 +3227,9 @@ impl AuthorizationEngine for PgAclEngine {
             self.require_secure_viewer_grant(granted_by, subject, resource)
                 .await?;
         }
-        let row = sqlx::query_as::<
-            _,
-            (
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                String,
-                Uuid,
-                chrono::DateTime<chrono::Utc>,
-                Option<chrono::DateTime<chrono::Utc>>,
-            ),
-        >(
+        let row = sqlx::query_as::<_, GrantRow>(&format!(
             r#"
-            INSERT INTO storage.role_grants
+            INSERT INTO storage.role_grants AS g
                 (subject_type, subject_id, resource_type, resource_id,
                  role, granted_by, expires_at)
             VALUES ($1, $2, $3, $4, $5::storage.grant_role, $6, $7)
@@ -3267,10 +3237,10 @@ impl AuthorizationEngine for PgAclEngine {
             DO UPDATE SET role       = EXCLUDED.role,
                           expires_at = EXCLUDED.expires_at,
                           granted_by = EXCLUDED.granted_by
-            RETURNING id, subject_type, subject_id, resource_type, resource_id,
-                      role::text, granted_by, granted_at, expires_at
+            RETURNING {}
             "#,
-        )
+            grant_columns(),
+        ))
         .bind(subject.type_str())
         .bind(subject.id())
         .bind(resource.type_str())
@@ -3299,6 +3269,46 @@ impl AuthorizationEngine for PgAclEngine {
                     "👮🏻‍♂️ grant refused: subject or resource is not in the caller's tenant",
                 );
                 return DomainError::not_found("Grant subject", subject.id().to_string());
+            }
+            // `trg_role_grants_partner` (23514): the subject is a partner
+            // organization's person, who can hold only what a share
+            // record backs (`PartnerShareService::send` writes both).
+            // Reaching the trigger means some other path tried the grant
+            // (drive membership, an owner role, partner sharing switched
+            // off): a refusal the caller can read, not a server error.
+            if let sqlx::Error::Database(db) = &e
+                && let Some(
+                    constraint @ ("role_grants_partner_shape" | "role_grants_partner_share"),
+                ) = db.constraint()
+            {
+                let (reason, message) = if constraint == "role_grants_partner_shape" {
+                    (
+                        "partner_grant_shape",
+                        "A person at a partner organization can be a viewer or an editor of a \
+                         file or a folder, nothing else.",
+                    )
+                } else {
+                    (
+                        "partner_grant_without_share",
+                        "Sharing with partner organizations is not available here at the moment.",
+                    )
+                };
+                tracing::info!(
+                    target: "audit",
+                    event = "grant.rejected",
+                    reason,
+                    subject_id = %subject.id(),
+                    resource_type = resource.type_str(),
+                    resource_id = %resource.id(),
+                    role = role.as_str(),
+                    granted_by = %granted_by,
+                    "👮🏻‍♂️ grant to a partner organization's person refused: {reason}",
+                );
+                return DomainError::new(
+                    crate::common::errors::ErrorKind::AccessDenied,
+                    "Grant",
+                    message.to_string(),
+                );
             }
             DomainError::internal_error("PgAcl", format!("set_role: {e}"))
         })?;

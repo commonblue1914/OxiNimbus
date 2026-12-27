@@ -17,12 +17,22 @@ use axum::{
 };
 use moka::sync::Cache;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 /// A simple sliding-window counter keyed by IP address.
 ///
 /// Each key lives for `window` seconds; every request increments the counter.
 /// Once the counter reaches `max_requests` the request is rejected.
+///
+/// **The window restarts with every request, refused ones included**, so
+/// the count only ever starts again after `window` seconds with no
+/// request at all: "N a minute" here means "N since the last quiet
+/// minute". That is what a limiter on sign-in attempts wants (a guesser
+/// that keeps guessing stays out) and wrong for a caller that is
+/// SUPPOSED to keep calling: a healthy one that never pauses for a whole
+/// window is shut out for good once its total reaches the limit, and its
+/// own retries keep it out. For those, use [`WindowLimiter`].
 #[derive(Clone)]
 pub struct RateLimiter {
     /// Maps `IP -> request_count` with automatic TTL expiration.
@@ -77,6 +87,63 @@ impl RateLimiter {
     }
 
     /// Seconds the client should wait before retrying.
+    pub fn retry_after(&self) -> u64 {
+        self.window_secs
+    }
+}
+
+/// A budget of `max_requests` per key in each window of `window_secs`,
+/// for callers that call steadily and legitimately (another server, a
+/// member's own repeated action).
+///
+/// The window is FIXED: it starts with a key's first request and ends
+/// `window_secs` later whatever happens in between, and the next request
+/// after that starts a new one. A caller over its budget is answered
+/// again at the latest `window_secs` after the window began, without
+/// having to go quiet first; see [`RateLimiter`] for the other kind.
+#[derive(Clone)]
+pub struct WindowLimiter {
+    /// `key -> requests in its current window`. The entry is inserted
+    /// once per window and counted in place: moka restarts an entry's
+    /// time to live on insert, never on read.
+    cache: Cache<String, Arc<AtomicU64>>,
+    max_requests: u32,
+    window_secs: u64,
+}
+
+impl WindowLimiter {
+    /// * `max_entries`: upper bound on tracked keys (evicts when exceeded)
+    pub fn new(max_requests: u32, window_secs: u64, max_entries: u64) -> Self {
+        Self {
+            cache: Cache::builder()
+                .time_to_live(Duration::from_secs(window_secs))
+                .max_capacity(max_entries)
+                .build(),
+            max_requests,
+            window_secs,
+        }
+    }
+
+    /// Count one request for `key`. `Ok(count so far)` while it is within
+    /// the budget of its window, `Err(())` past it.
+    #[allow(clippy::result_unit_err)]
+    pub fn check_and_increment(&self, key: &str) -> Result<u32, ()> {
+        let counter = match self.cache.get(key) {
+            Some(counter) => counter,
+            None => self
+                .cache
+                .get_with_by_ref(key, || Arc::new(AtomicU64::new(0))),
+        };
+        // 64 bits, so that no number of requests in one window wraps the
+        // count back under the limit.
+        let count = counter.fetch_add(1, Ordering::Relaxed).saturating_add(1);
+        match u32::try_from(count) {
+            Ok(count) if count <= self.max_requests => Ok(count),
+            _ => Err(()),
+        }
+    }
+
+    /// The longest a refused caller has to wait: the whole window.
     pub fn retry_after(&self) -> u64 {
         self.window_secs
     }
@@ -315,6 +382,54 @@ impl AuthFailureBackoff {
         self.recent_success
             .insert(backoff_key(ip, user_agent), ())
             .await;
+    }
+}
+
+#[cfg(test)]
+mod window_limiter_tests {
+    use super::*;
+
+    #[test]
+    fn each_key_has_its_own_budget() {
+        let limiter = WindowLimiter::new(2, 60, 100);
+        assert_eq!(limiter.check_and_increment("a"), Ok(1));
+        assert_eq!(limiter.check_and_increment("a"), Ok(2));
+        assert_eq!(limiter.check_and_increment("a"), Err(()));
+        assert_eq!(limiter.check_and_increment("b"), Ok(1));
+        assert_eq!(limiter.retry_after(), 60);
+    }
+
+    // The budget of the partner doors was kept by `RateLimiter`, whose
+    // window restarts on every request: a server that called more often
+    // than once a minute, as a busy partner does all day, was refused
+    // for good once it had made 300 calls IN TOTAL, and each retry kept
+    // it refused. "300 a minute" has to mean that a caller over its
+    // budget is answered again a window later while it keeps calling.
+    #[test]
+    fn a_caller_that_never_pauses_gets_a_new_budget_each_window() {
+        let window = Duration::from_millis(400);
+        let limiter = WindowLimiter {
+            cache: Cache::builder().time_to_live(window).build(),
+            max_requests: 2,
+            window_secs: 1,
+        };
+        let began = std::time::Instant::now();
+        let mut refused = 0;
+        let mut answered_after_a_refusal = false;
+        // A call every 50 ms, for three windows: never a quiet one.
+        while began.elapsed() < window * 3 {
+            match limiter.check_and_increment("partner") {
+                Ok(_) if refused > 0 => answered_after_a_refusal = true,
+                Ok(_) => {}
+                Err(()) => refused += 1,
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(refused > 0, "the budget is enforced");
+        assert!(
+            answered_after_a_refusal,
+            "a steady caller is answered again in the next window"
+        );
     }
 }
 

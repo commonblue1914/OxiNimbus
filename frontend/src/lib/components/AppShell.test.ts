@@ -136,7 +136,8 @@ function resetFeatures() {
 		nextcloud: false,
 		markdown_collab: false,
 		shared_worker_bus: true,
-		recent_changes: true
+		recent_changes: true,
+		partner_sharing: false
 	};
 }
 

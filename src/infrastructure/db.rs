@@ -186,7 +186,7 @@ pub async fn create_database_pools(config: &AppConfig) -> Result<DbPools> {
 /// their tables and nothing else: no ownership, so no DDL and no exemption
 /// from row-level security.
 const APP_SCHEMAS: &[&str] = &[
-    "auth", "storage", "caldav", "carddav", "audio", "faces", "notif", "collab", "jobs",
+    "auth", "storage", "caldav", "carddav", "audio", "faces", "notif", "collab", "jobs", "ocm",
 ];
 
 /// Give the runtime role (the primary pool's user) what the server needs,
@@ -256,7 +256,7 @@ async fn verify_multi_tenant_database(pool: &PgPool) -> Result<()> {
                   JOIN pg_namespace n ON n.oid = c.relnamespace
                  WHERE c.relowner = r.oid
                    AND c.relrowsecurity
-                   AND n.nspname IN ('auth', 'storage'))
+                   AND n.nspname IN ('auth', 'storage', 'ocm'))
           FROM pg_roles r
          WHERE r.rolname = current_user
         "#,

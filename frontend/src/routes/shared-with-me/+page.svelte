@@ -23,6 +23,10 @@
 	} from '$lib/components/ResourceList.svelte';
 	import PersonBucketLabel from '$lib/components/PersonBucketLabel.svelte';
 	import AvatarOverlayChip from '$lib/components/AvatarOverlayChip.svelte';
+	import PartnerSharesPanel, {
+		type PartnerSharesReport
+	} from '$lib/components/partners/PartnerSharesPanel.svelte';
+	import { partnerSharingAvailable } from '$lib/utils/partnerSharing';
 	import {
 		openParentContextAction,
 		prepareParentAccess,
@@ -47,6 +51,25 @@
 	// since the domain allowlist is deliberately not published to
 	// clients.
 	const showUpgradeBanner = $derived(session.canUpgradeAccount);
+
+	// What people at partner organizations shared is a card of its own
+	// (`PartnerSharesPanel`), above the list. It reports how many shares it
+	// shows, and two things on this page follow from that number:
+	//
+	// - the page title leaves the toolbar and heads the page, so the card's
+	//   "Shared by partner organizations" (an h2) comes after the h1 and not
+	//   before it, which is the order a screen reader meets them in;
+	// - the list below, when empty, does not claim that nothing was shared.
+	//
+	// Zero for whoever does not get the feature, so the page is then exactly
+	// as it was: title in the toolbar, the usual empty text.
+	//
+	// It also reports that its list could not be read. It then shows one line
+	// saying so and no shares, and this page does not know whether a partner
+	// shared anything: the empty list below must not say that nothing was.
+	let partnerReport = $state<PartnerSharesReport>({ rows: 0, failed: false });
+	const partnerShares = $derived(partnerSharingAvailable() ? partnerReport.rows : 0);
+	const partnerSharesUnknown = $derived(partnerSharingAvailable() && partnerReport.failed);
 
 	let raw = $state<IncomingGrantItem[]>([]);
 	let cursor = $state<string | undefined>(undefined);
@@ -352,9 +375,26 @@
 	</div>
 {/if}
 
+<!-- What people at partner organizations shared: kept on the partner's
+     server, so a card of its own rather than rows of the list below. Only
+     when the operator switched partner sharing on, and never for a guest;
+     with nothing received it draws nothing and the page is as it was.
+
+     In `ResourceList`'s `heading` slot, which sits where its own title would
+     (above the sticky toolbar, scrolling away with the page): the card is
+     then inside the list's frame, and once it has shares the page title is
+     drawn here, before it, instead of in the toolbar after it. -->
+{#snippet titleAndPartnerShares()}
+	{#if partnerShares > 0}
+		<h1 class="page-title">{t('nav.shared_with_me', 'Shared with me')}</h1>
+	{/if}
+	<PartnerSharesPanel onreport={(report) => (partnerReport = report)} />
+{/snippet}
+
 <ResourceList
 	title={t('nav.shared_with_me', 'Shared with me')}
-	titleInToolbar
+	titleInToolbar={partnerShares === 0}
+	heading={partnerSharingAvailable() ? titleAndPartnerShares : undefined}
 	{items}
 	{contextMap}
 	resolveOwnerName={(id) => sharers.name(id)}
@@ -363,7 +403,9 @@
 	menuPrepare={prepareParentAccess}
 	{loading}
 	{error}
-	emptyText={t('shared_with_me.empty', 'Nothing has been shared with you yet.')}
+	emptyText={partnerShares > 0 || partnerSharesUnknown
+		? t('shared_with_me.empty_besides_partners', 'Nothing else has been shared with you yet.')
+		: t('shared_with_me.empty', 'Nothing has been shared with you yet.')}
 	emptyIcon="oxiimport"
 	hasMore={!!cursor}
 	showOwner={true}

@@ -480,6 +480,32 @@ async fn handle_options(_path: String) -> Result<Response<Body>, AppError> {
         .unwrap())
 }
 
+/// The `Depth` of a PROPFIND: `1` when the header is absent, and anything
+/// that is neither `0` nor `1` counts as `0`. `None` is `infinity`, which
+/// the caller answers with [`infinite_depth_refused`]. Shared with the
+/// partner door, so that both list the same amount for the same request.
+pub(crate) fn finite_depth(headers: &axum::http::HeaderMap) -> Option<&'static str> {
+    match headers.get("Depth").and_then(|v| v.to_str().ok()) {
+        Some("infinity") => None,
+        None | Some("1") => Some("1"),
+        Some(_) => Some("0"),
+    }
+}
+
+/// The refusal of `Depth: infinity`: RFC 4918 §9.1 lets a server answer
+/// 403 with this precondition instead of listing a whole tree.
+pub(crate) fn infinite_depth_refused() -> Response<Body> {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:error xmlns:D="DAV:">
+  <D:propfind-finite-depth/>
+</D:error>"#;
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
+        .body(Body::from(body))
+        .unwrap()
+}
+
 /**
  * Handles PROPFIND requests to retrieve resource properties.
  *
@@ -506,29 +532,8 @@ async fn handle_propfind(
     path: String,
 ) -> Result<Response<Body>, AppError> {
     // ── 1. Extract and validate Depth header ─────────────────────
-    let depth = req
-        .headers()
-        .get("Depth")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("1");
-
-    // RFC 4918 §9.1: servers MAY reject Depth:infinity with 403
-    if depth == "infinity" {
-        let body = r#"<?xml version="1.0" encoding="utf-8"?>
-<D:error xmlns:D="DAV:">
-  <D:propfind-finite-depth/>
-</D:error>"#;
-        return Ok(Response::builder()
-            .status(StatusCode::FORBIDDEN)
-            .header(header::CONTENT_TYPE, "application/xml; charset=utf-8")
-            .body(Body::from(body))
-            .unwrap());
-    }
-
-    // Normalize: anything other than "0" or "1" is treated as "0"
-    let depth = match depth {
-        "0" | "1" => depth,
-        _ => "0",
+    let Some(depth) = finite_depth(req.headers()) else {
+        return Ok(infinite_depth_refused());
     };
     let depth_owned = depth.to_string();
 
@@ -618,6 +623,7 @@ async fn handle_propfind(
                 user.id,
                 state.webdav_dead_props.clone(),
                 quota,
+                Vec::new(),
             )
             .await;
         }
@@ -666,6 +672,7 @@ async fn handle_propfind(
                 user.id,
                 state.webdav_dead_props.clone(),
                 quota,
+                Vec::new(),
             )
             .await
         }
@@ -711,8 +718,13 @@ async fn handle_propfind(
 /// (sub-folders and files) are fetched in batches of `PROPFIND_BATCH_SIZE`.
 /// Each batch is serialised to XML and sent as a chunk, so memory stays
 /// constant at O(batch_size) regardless of the total number of children.
+///
+/// `root_props` are properties the calling door worked out for the listed
+/// folder itself (the `/ocm/dav` door says there what the share allows).
+/// They are written with that one entry, whatever the request names, and
+/// with none of its children. `/webdav` has none.
 #[allow(clippy::too_many_arguments)]
-async fn build_streaming_propfind_response(
+pub(crate) async fn build_streaming_propfind_response(
     folder: FolderDto,
     folder_id: Option<String>,
     depth: &str,
@@ -723,6 +735,7 @@ async fn build_streaming_propfind_response(
     user_id: Uuid,
     dead_props_store: Arc<DeadPropertyStore>,
     quota: Option<(i64, Option<i64>)>,
+    root_props: Vec<(QualifiedName, Option<String>)>,
 ) -> Result<Response<Body>, AppError> {
     let depth = depth.to_string();
     let base_href = base_href.to_string();
@@ -737,14 +750,25 @@ async fn build_streaming_propfind_response(
         // The synthetic root folder (id = "root") fails to parse and
         // the helper returns an empty list — correct, since the root
         // has no DB row to anchor properties on.
-        let folder_dead = folder_dead_props(&dead_props_store, &folder).await;
+        let mut folder_dead = folder_dead_props(&dead_props_store, &folder).await;
         let mut buf = Vec::with_capacity(4096);
         {
             let mut w = Writer::new(&mut buf);
             WebDavAdapter::write_multistatus_start(&mut w)
                 .map_err(|e| std::io::Error::other(e.to_string()))?;
-            WebDavAdapter::write_folder_entry_with_dead_props(&mut w, &folder, &propfind_request, &base_href, &folder_dead, quota)
-                .map_err(|e| std::io::Error::other(e.to_string()))?;
+            if root_props.is_empty() {
+                WebDavAdapter::write_folder_entry_with_dead_props(&mut w, &folder, &propfind_request, &base_href, &folder_dead, quota)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+            } else {
+                // The door's own properties for this entry: asked for by
+                // name on its behalf, for this entry only. The door's word
+                // stands over a stored property of the same name.
+                let asked = propfind_request.also_naming(root_props.iter().map(|(name, _)| name));
+                folder_dead.retain(|(name, _)| root_props.iter().all(|(own, _)| own != name));
+                folder_dead.extend(root_props);
+                WebDavAdapter::write_folder_entry_with_dead_props(&mut w, &folder, &asked, &base_href, &folder_dead, quota)
+                    .map_err(|e| std::io::Error::other(e.to_string()))?;
+            }
         }
         yield Bytes::from(buf);
 
@@ -1216,9 +1240,6 @@ async fn handle_get(
 ) -> Result<Response<Body>, AppError> {
     let user = extract_user(&req)?;
 
-    // Get file service from state
-    let file_retrieval_service = &state.applications.file_retrieval_service;
-
     // Check if path is empty (root folder)
     if path.is_empty() || path == "/" {
         return Err(AppError::bad_request("Cannot GET a directory"));
@@ -1265,11 +1286,27 @@ async fn handle_get(
         }
     };
 
+    file_get_response(&state, &file, user.id, req.headers()).await
+}
+
+/// The answer to a GET for `file`, once the door has resolved it and
+/// checked that the caller may read it: conditional, ranged, from an
+/// external mount or from the blob store.
+///
+/// Shared with the partner door (`ocm_dav_handler`), which resolves a path
+/// below a share instead of below a drive and must answer the same way.
+pub(crate) async fn file_get_response(
+    state: &Arc<AppState>,
+    file: &FileDto,
+    caller_id: Uuid,
+    headers: &axum::http::HeaderMap,
+) -> Result<Response<Body>, AppError> {
+    let file_retrieval_service = &state.applications.file_retrieval_service;
     let etag = format!("\"{}\"", file.etag);
 
     // Conditional GET — clients revalidating a cached copy get a 304
     // instead of the full body.
-    if let Some(resp) = not_modified_response(req.headers(), &etag) {
+    if let Some(resp) = not_modified_response(headers, &etag) {
         return Ok(resp);
     }
 
@@ -1283,16 +1320,14 @@ async fn handle_get(
 
     // External mount: the bytes live on the provider, not in the blob store
     // — stream (optionally ranged) through it. Native files continue below.
-    if let Some(resp) =
-        mount_file_get_response(&state, &file, user.id, req.headers(), &etag).await?
-    {
+    if let Some(resp) = mount_file_get_response(state, file, caller_id, headers, &etag).await? {
         return Ok(resp);
     }
 
     // Range Requests — mount-style clients (rclone, davfs2, Finder) read
     // by ranges; serve 206/416 instead of re-sending the whole file on
     // every seek or resume.
-    if let Some(resp) = range_response(req.headers(), &file, &etag, file_retrieval_service).await {
+    if let Some(resp) = range_response(headers, file, &etag, file_retrieval_service).await {
         return Ok(resp);
     }
 
@@ -1323,6 +1358,20 @@ async fn handle_get(
         .unwrap())
 }
 
+/// The answer to a HEAD for a folder. `etag` is without its quotes; the
+/// root of `/webdav` is no stored folder and has none. Shared with the
+/// partner door.
+pub(crate) fn folder_head_response(etag: Option<&str>) -> Response<Body> {
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "httpd/unix-directory")
+        .header(header::CONTENT_LENGTH, 0);
+    if let Some(etag) = etag {
+        builder = builder.header(header::ETAG, format!("\"{etag}\""));
+    }
+    builder.body(Body::empty()).unwrap()
+}
+
 /**
  * Handles HEAD requests — same as GET but returns only headers, no body.
  */
@@ -1335,12 +1384,7 @@ async fn handle_head(
 
     if path.is_empty() || path == "/" {
         // Root folder — return collection headers
-        return Ok(Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "httpd/unix-directory")
-            .header(header::CONTENT_LENGTH, 0)
-            .body(Body::empty())
-            .unwrap());
+        return Ok(folder_head_response(None));
     }
 
     // `drive_id` is the path-lookup scope post-D0 — derive once and
@@ -1365,13 +1409,7 @@ async fn handle_head(
                 .authorization
                 .require(Subject::User(user.id), Permission::Read, resource)
                 .await?;
-            return Ok(Response::builder()
-                .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, "httpd/unix-directory")
-                .header(header::CONTENT_LENGTH, 0)
-                .header(header::ETAG, format!("\"{}\"", folder.etag))
-                .body(Body::empty())
-                .unwrap());
+            return Ok(folder_head_response(Some(&folder.etag)));
         }
         ResolvedResource::File(file) => {
             let resource = state
@@ -1386,6 +1424,13 @@ async fn handle_head(
         }
     };
 
+    Ok(file_head_response(&file))
+}
+
+/// The answer to a HEAD for a file the door has resolved and checked: the
+/// headers of [`file_get_response`] without a body. Shared with the
+/// partner door.
+pub(crate) fn file_head_response(file: &FileDto) -> Response<Body> {
     let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, &*file.mime_type)
@@ -1398,7 +1443,7 @@ async fn handle_head(
     if let Some(d) = crate::interfaces::user_content::dav_disposition(&file.mime_type) {
         builder = builder.header(header::CONTENT_DISPOSITION, d);
     }
-    Ok(builder.body(Body::empty()).unwrap())
+    builder.body(Body::empty()).unwrap()
 }
 
 /// Resolve `path` to a user-owned resource using the optimized
@@ -1913,55 +1958,120 @@ async fn handle_put(
     req: Request<Body>,
     path: String,
 ) -> Result<Response<Body>, AppError> {
-    use crate::interfaces::upload_ingest;
-
     let user = extract_user(&req)?;
-
-    let file_upload_service = &state.applications.file_upload_service;
 
     if path.is_empty() || path == "/" {
         return Err(AppError::bad_request("Cannot PUT to root folder"));
     }
 
-    // RFC 4918 §9.7.1: a server MUST NOT partially CREATE or UPDATE a resource
-    // based on a PUT request containing a Content-Range header.
-    if req.headers().contains_key(header::CONTENT_RANGE) {
-        return Err(AppError::bad_request(
-            "PUT with Content-Range is not allowed (RFC 4918 §9.7.1)",
-        ));
-    }
-
-    // Extract all headers before consuming `req` into the body stream.
-    let if_header_owned = req
-        .headers()
-        .get("If")
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
-    let if_none_match = req
-        .headers()
-        .get(header::IF_NONE_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string());
-    let if_match = req
-        .headers()
-        .get(header::IF_MATCH)
-        .and_then(|v| v.to_str().ok())
-        .map(|s| s.trim().to_string());
-    let content_type = req
-        .headers()
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream")
-        .to_string();
-    let on_stale = upload_ingest::on_stale_from_headers(req.headers())?;
-    let max_upload = state.core.config.storage.direct_put_limit();
+    let put = PutHeaders::read(req.headers())?;
 
     // `drive_id` is the path-lookup scope post-D0 — resolve once from
-    // the caller's default drive, reused by the resolver checks below
-    // and by the atomic-store call further down.
+    // the caller's default drive, reused by the resolver checks and by
+    // the atomic-store call in [`put_at`].
     let scope = resolve_webdav_scope_or_405(&state, user.id, &path).await?;
-    let drive_id = scope.drive_id;
-    let path = scope.db_path;
+    put_at(
+        &state,
+        put,
+        req.into_body(),
+        PutCaller {
+            id: user.id,
+            actor: &user.username,
+            door: UploadDoor::WebDav,
+        },
+        scope.drive_id,
+        &scope.db_path,
+    )
+    .await
+}
+
+/// What a PUT's headers ask for, read before the body is consumed.
+pub(crate) struct PutHeaders {
+    if_header: Option<String>,
+    if_none_match: Option<String>,
+    if_match: Option<String>,
+    content_type: String,
+    on_stale: StalePolicy,
+}
+
+impl PutHeaders {
+    pub(crate) fn read(headers: &axum::http::HeaderMap) -> Result<Self, AppError> {
+        // RFC 4918 §9.7.1: a server MUST NOT partially CREATE or UPDATE a resource
+        // based on a PUT request containing a Content-Range header.
+        if headers.contains_key(header::CONTENT_RANGE) {
+            return Err(AppError::bad_request(
+                "PUT with Content-Range is not allowed (RFC 4918 §9.7.1)",
+            ));
+        }
+
+        let if_header = headers
+            .get("If")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string());
+        let if_none_match = headers
+            .get(header::IF_NONE_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string());
+        let if_match = headers
+            .get(header::IF_MATCH)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string());
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("application/octet-stream")
+            .to_string();
+        let on_stale = crate::interfaces::upload_ingest::on_stale_from_headers(headers)?;
+        Ok(Self {
+            if_header,
+            if_none_match,
+            if_match,
+            content_type,
+            on_stale,
+        })
+    }
+
+    /// A partner's server may not ask for a conflicted copy in someone
+    /// else's folder: a stale write is refused there.
+    pub(crate) fn refusing_stale_writes(mut self) -> Self {
+        self.on_stale = StalePolicy::default();
+        self
+    }
+}
+
+/// Who a PUT is stored for, and through which door it came.
+pub(crate) struct PutCaller<'a> {
+    pub id: Uuid,
+    /// The name a conflicted copy is labelled with.
+    pub actor: &'a str,
+    pub door: UploadDoor,
+}
+
+/// Store a PUT body at `path` in `drive_id`: existence and parent checks,
+/// locks, preconditions, ingest, virus scan, atomic store.
+///
+/// Everything a door does once it knows where the URL points. Shared by
+/// `/webdav` and the partner door (`ocm_dav_handler`), so the two cannot
+/// drift apart on what a PUT may overwrite.
+pub(crate) async fn put_at(
+    state: &Arc<AppState>,
+    put: PutHeaders,
+    body: Body,
+    caller: PutCaller<'_>,
+    drive_id: Uuid,
+    path: &str,
+) -> Result<Response<Body>, AppError> {
+    use crate::interfaces::upload_ingest;
+
+    let PutHeaders {
+        if_header: if_header_owned,
+        if_none_match,
+        if_match,
+        content_type,
+        on_stale,
+    } = put;
+    let file_upload_service = &state.applications.file_upload_service;
+    let max_upload = state.core.config.storage.direct_put_limit();
 
     // ── Existence check ───────────────────────────────────────────────
     // Resolves to: File(existing), Folder(wrong), or Err(new file).
@@ -1977,14 +2087,14 @@ async fn handle_put(
     // quarantined content delivers it (M3 phase C).
     let mut parent_folder: Option<Uuid> = None;
     if let Some(resolver) = &state.path_resolver {
-        match resolver.resolve_path_in_drive(&path, drive_id).await {
+        match resolver.resolve_path_in_drive(path, drive_id).await {
             Ok(ResolvedResource::File(f)) => {
                 let file_uuid = Uuid::parse_str(&f.id)
                     .map_err(|_| AppError::not_found(format!("File not found: {}", path)))?;
                 state
                     .authorization
                     .require(
-                        Subject::User(user.id),
+                        Subject::User(caller.id),
                         Permission::Read,
                         Resource::File(file_uuid),
                     )
@@ -2012,7 +2122,7 @@ async fn handle_put(
                         state
                             .authorization
                             .require(
-                                Subject::User(user.id),
+                                Subject::User(caller.id),
                                 Permission::Read,
                                 Resource::Folder(folder_uuid),
                             )
@@ -2046,7 +2156,7 @@ async fn handle_put(
         &state.webdav_lock_store,
         drive_id,
         if_header_owned.as_deref(),
-        &path,
+        path,
         current_etag,
     ) {
         return Ok(resp);
@@ -2076,9 +2186,9 @@ async fn handle_put(
     };
 
     // ── Streaming ingest ──────────────────────────────────────────────
-    let filename = crate::common::mime_detect::filename_from_path(&path).to_string();
+    let filename = crate::common::mime_detect::filename_from_path(path).to_string();
     let ingested = upload_ingest::ingest_body_to_cas(
-        req.into_body(),
+        body,
         &state.core.blob_handler,
         &filename,
         &content_type,
@@ -2092,8 +2202,8 @@ async fn handle_put(
         &state.core.upload_scan,
         ingested,
         UploadOrigin::user(
-            UploadDoor::WebDav,
-            user.id,
+            caller.door,
+            caller.id,
             put_scan_target(existing.as_ref(), parent_folder),
         ),
     )
@@ -2108,13 +2218,13 @@ async fn handle_put(
     let result = store_put(
         file_upload_service,
         target,
-        &path,
+        path,
         drive_id,
         admitted.stored(),
         &content_type,
         None,
-        user.id,
-        &user.username,
+        caller.id,
+        caller.actor,
     )
     .await;
 
@@ -2691,7 +2801,6 @@ async fn handle_mkcol(
     path: String,
 ) -> Result<Response<Body>, AppError> {
     let user = extract_user(&req)?;
-    let folder_service = &state.applications.folder_service;
 
     // Bare `/webdav/` handling: routed through `resolve_webdav_scope_or_405`
     // below. In the empty-drive-path config that resolves to the
@@ -2723,6 +2832,37 @@ async fn handle_mkcol(
     let target: DavTarget = resolve_webdav_scope_or_405(&state, user.id, &path)
         .await?
         .into();
+    let (new_segment, normalized_segment) = mkcol_at(&state, user.id, &target).await?;
+
+    // If the client sent an NFD name (macOS Finder, some Android sync
+    // clients) and we canonicalised it, tell them the authoritative URL
+    // via `Content-Location` (RFC 7231 §3.1.4.2). Well-behaved clients
+    // (NextCloud desktop, rclone) update their local index; naive
+    // clients ignore the header (safely — status stays 201). Emitting
+    // only when the segment actually changed keeps the wire clean on
+    // the common ASCII / already-NFC path.
+    let mut response = Response::builder().status(StatusCode::CREATED);
+    if normalized_segment != new_segment {
+        response = response.header(
+            "Content-Location",
+            canonical_collection_url(&request_url_segments, &normalized_segment),
+        );
+    }
+    Ok(response.body(Body::empty()).unwrap())
+}
+
+/// Create the collection `target` names: 405 when something is already
+/// there, 409 when its parent is not a readable folder. Returns the name
+/// the client asked for and the name it was stored under (NFC), which a
+/// door compares to decide whether to send `Content-Location`.
+///
+/// Shared by `/webdav` and the partner door (`ocm_dav_handler`).
+pub(crate) async fn mkcol_at(
+    state: &Arc<AppState>,
+    caller_id: Uuid,
+    target: &DavTarget,
+) -> Result<(String, String), AppError> {
+    let folder_service = &state.applications.folder_service;
     let drive_id = target.drive_id;
     let segments: Vec<&str> = target.path.split('/').filter(|s| !s.is_empty()).collect();
 
@@ -2732,7 +2872,7 @@ async fn handle_mkcol(
 
     // Existence only, so no per-resource authz applies here: the create
     // call below is authorised via `Permission::Create` on the parent.
-    if target_exists(&state, &target).await {
+    if target_exists(state, target).await {
         return Err(mkcol_target_exists());
     }
 
@@ -2760,7 +2900,7 @@ async fn handle_mkcol(
                     state
                         .authorization
                         .require(
-                            Subject::User(user.id),
+                            Subject::User(caller_id),
                             Permission::Read,
                             Resource::Folder(folder_uuid),
                         )
@@ -2811,25 +2951,11 @@ async fn handle_mkcol(
         on_conflict: Default::default(),
     };
     folder_service
-        .create_folder_with_perms(create_dto, user.id)
+        .create_folder_with_perms(create_dto, caller_id)
         .await
         .map_err(AppError::from)?;
 
-    // If the client sent an NFD name (macOS Finder, some Android sync
-    // clients) and we canonicalised it, tell them the authoritative URL
-    // via `Content-Location` (RFC 7231 §3.1.4.2). Well-behaved clients
-    // (NextCloud desktop, rclone) update their local index; naive
-    // clients ignore the header (safely — status stays 201). Emitting
-    // only when the segment actually changed keeps the wire clean on
-    // the common ASCII / already-NFC path.
-    let mut response = Response::builder().status(StatusCode::CREATED);
-    if normalized_segment != new_segment {
-        response = response.header(
-            "Content-Location",
-            canonical_collection_url(&request_url_segments, &normalized_segment),
-        );
-    }
-    Ok(response.body(Body::empty()).unwrap())
+    Ok((new_segment.to_owned(), normalized_segment))
 }
 
 /// Reconstruct the canonical `Content-Location` value for a WebDAV
@@ -3248,6 +3374,57 @@ mod tests {
         }
         let uri: axum::http::Uri = "/webdav/My%20Folder/caf%C3%A9.txt".parse().unwrap();
         assert_eq!(extract_webdav_path(&uri).unwrap(), "My Folder/café.txt");
+    }
+
+    // Two answers `/webdav` and the partner door (`/ocm/dav`) used to
+    // write out separately, and had begun to differ in: the refusal's
+    // body was not the same text. One function each now, so what ordinary
+    // WebDAV clients have always been sent is pinned here to the byte.
+    #[tokio::test]
+    async fn both_dav_doors_read_a_depth_and_refuse_infinity_alike() {
+        let depth = |value: Option<&'static str>| {
+            let mut headers = axum::http::HeaderMap::new();
+            if let Some(value) = value {
+                headers.insert("Depth", value.parse().unwrap());
+            }
+            finite_depth(&headers)
+        };
+        assert_eq!(depth(None), Some("1"));
+        assert_eq!(depth(Some("1")), Some("1"));
+        assert_eq!(depth(Some("0")), Some("0"));
+        assert_eq!(depth(Some("2")), Some("0"), "listed as the item alone");
+        assert_eq!(depth(Some("infinity")), None);
+
+        let refused = infinite_depth_refused();
+        assert_eq!(refused.status(), StatusCode::FORBIDDEN);
+        assert_eq!(
+            refused.headers()[header::CONTENT_TYPE],
+            "application/xml; charset=utf-8"
+        );
+        let body = body::to_bytes(refused.into_body(), 1024).await.unwrap();
+        assert_eq!(
+            std::str::from_utf8(&body).unwrap(),
+            "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n\
+             <D:error xmlns:D=\"DAV:\">\n  <D:propfind-finite-depth/>\n</D:error>"
+        );
+    }
+
+    #[test]
+    fn a_folder_s_head_answer_has_an_etag_when_the_folder_does() {
+        let folder = folder_head_response(Some("abc"));
+        assert_eq!(folder.status(), StatusCode::OK);
+        assert_eq!(
+            folder.headers()[header::CONTENT_TYPE],
+            "httpd/unix-directory"
+        );
+        assert_eq!(folder.headers()[header::CONTENT_LENGTH], "0");
+        assert_eq!(folder.headers()[header::ETAG], "\"abc\"");
+        // The root of `/webdav` is no stored folder.
+        assert!(
+            !folder_head_response(None)
+                .headers()
+                .contains_key(header::ETAG)
+        );
     }
 
     // ── RFC 4918 §10.4 If: header parser + evaluator ────────────────

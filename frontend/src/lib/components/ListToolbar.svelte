@@ -109,7 +109,10 @@
 						<span class="group-by-label">{active?.label ?? ''}</span>
 					</button>
 					{#if menuOpen}
-						<div class="group-by-menu">
+						<div
+							class="group-by-menu"
+							class:group-by-menu--end={!showViewToggle && !showDotfileToggle}
+						>
 							{#each groups as g (g.key)}
 								<button
 									class="group-by-option"

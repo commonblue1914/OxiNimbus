@@ -306,7 +306,7 @@ async fn runtime_role_with_reused_pool_exposes_nothing_without_the_right_tenant(
            JOIN pg_namespace n ON n.oid = c.relnamespace
           WHERE c.relkind IN ('r', 'p')
             AND n.nspname IN ('auth', 'storage', 'caldav', 'carddav', 'audio',
-                              'faces', 'jobs', 'notif', 'collab')
+                              'faces', 'jobs', 'notif', 'collab', 'ocm')
             AND NOT (n.nspname || '.' || c.relname = ANY($1))
             AND NOT (
                 EXISTS (SELECT 1 FROM pg_attribute a

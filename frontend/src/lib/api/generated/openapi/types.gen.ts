@@ -5,6 +5,16 @@ export type ClientOptions = {
 };
 
 /**
+ * An invitation received from a person at a partner: either the code as
+ * they sent it, or the two parts of an acceptance link.
+ */
+export type AcceptPartnerInviteDto = {
+    invite_code?: string | null;
+    provider_domain?: string | null;
+    token?: string | null;
+};
+
+/**
  * Drive info for `AccessSourceKind::Drive`. Split out so serde can drop
  * it (`skip_serializing_if = "Option::is_none"`) when the kind isn't drive.
  */
@@ -86,6 +96,22 @@ export type AddDriveMemberDto = {
 
 export type AddOrgUnitAdminDto = {
     user_id: string;
+};
+
+export type AddPartnerDto = {
+    /**
+     * What members see. Defaults to what the server calls itself.
+     */
+    display_name?: string | null;
+    /**
+     * When the approval ends on its own. In the future, if given.
+     */
+    expires_at?: string | null;
+    /**
+     * `host` or `host:port` of the partner's server. A pasted
+     * `https://host/` is accepted.
+     */
+    host: string;
 };
 
 export type AddSubjectGroupMemberRequest = {
@@ -1308,6 +1334,22 @@ export type CreateOrgUnitUserDto = {
     quota_bytes?: number | null;
     sso_pending?: boolean;
     username: string;
+};
+
+export type CreatePartnerInviteDto = {
+    /**
+     * Who it is for, for the caller's own list. Not sent anywhere. Cut at
+     * 200 characters.
+     */
+    note?: string | null;
+    partner_id: string;
+};
+
+export type CreatePartnerShareFolderDto = {
+    /**
+     * Where to create it, the new name last.
+     */
+    path: string;
 };
 
 export type CreatePlaylistDto = {
@@ -3107,6 +3149,16 @@ export type FeaturesDto = {
      */
     nextcloud: boolean;
     /**
+     * Sharing with partner organizations (Open Cloud Mesh): the partner
+     * list in the organization's settings, a member's contacts and
+     * invitations, and shares to and from partners' people. OFF by
+     * default, as in OpenCloud. When `false` every partner route answers
+     * 404 and the web app shows none of it. See
+     * `FeaturesConfig::enable_ocm` and
+     * `docs/architecture/partner-sharing.md`.
+     */
+    partner_sharing: boolean;
+    /**
      * Photo library (`/api/photos`, `/photos` SPA route). The SPA hides
      * the top-nav "Photos" entry when this is false; sub-flags
      * `places` + `faces` are then moot. See
@@ -3941,6 +3993,14 @@ export type GrantDto = {
     granted_at: string;
     granted_by: string;
     id: string;
+    /**
+     * The subject is a person at a partner organization: they use the
+     * item through their own server, can be a viewer or an editor of it
+     * and nothing else, and cannot be sent an email from here. Stays
+     * `true` when no member has that person as a contact any more.
+     * Always `false` for groups and tokens.
+     */
+    is_partner: boolean;
     resource: ResourceDto;
     /**
      * Role-keyed since D-Prep cleanup — one row in `storage.role_grants`
@@ -4807,6 +4867,25 @@ export type NetworkRulesDto = {
 };
 
 /**
+ * A new invitation. The code is shown once: only its fingerprint is kept.
+ */
+export type NewPartnerInviteDto = {
+    /**
+     * A link that opens the partner's acceptance page with the code
+     * filled in (`null`: the partner published none).
+     */
+    accept_link?: string | null;
+    expires_at: string;
+    id: string;
+    /**
+     * What the caller sends to the person, who pastes it into their own
+     * server's "accept invitation" box.
+     */
+    invite_code: string;
+    partner_host: string;
+};
+
+/**
  * Wire shape for one notification row. `payload` stays a raw JSON
  * value — per-kind decoding happens on the FE using the `kind`
  * discriminant.
@@ -5477,6 +5556,12 @@ export type OutgoingResourceGrantDto = {
      */
     is_external?: boolean;
     /**
+     * The subject is a person at a partner organization, see
+     * `GrantDto.is_partner`. Such a subject is `is_external` as well;
+     * this is the one to ask first.
+     */
+    is_partner: boolean;
+    /**
      * Role label: `"viewer"` | `"commenter"` | `"contributor"` | `"editor"`
      * | `"owner"`. Emitted by `role_from_permissions()` during the dual-write
      * window; once D-Prep cleanup lands this is read directly from
@@ -5573,6 +5658,253 @@ export type PartlyScannedFileDto = {
     scanned_bytes: number;
     scanner: string;
     size: number;
+};
+
+/**
+ * A partner a member can invite people of.
+ */
+export type PartnerChoiceDto = {
+    display_name: string;
+    host: string;
+    id: string;
+};
+
+/**
+ * A person at a partner the caller can share with.
+ */
+export type PartnerContactDto = {
+    created_at: string;
+    /**
+     * As the partner gave it; may be empty.
+     */
+    email: string;
+    /**
+     * The id to share with: the subject of a grant, like a user id.
+     */
+    id: string;
+    name: string;
+    partner_host: string;
+    partner_id: string;
+    partner_name: string;
+    /**
+     * Sharing with this person works now: the partner is approved and the
+     * person has not been switched off.
+     */
+    usable: boolean;
+};
+
+/**
+ * An organization an administrator approved for sharing.
+ */
+export type PartnerDto = {
+    api_version: string;
+    /**
+     * When the partner's server was last asked to describe itself.
+     */
+    checked_at?: string | null;
+    /**
+     * People of this partner that members have as contacts.
+     */
+    contact_count: number;
+    created_at: string;
+    display_name: string;
+    /**
+     * When the approval ends on its own (`null`: it does not).
+     */
+    expires_at?: string | null;
+    /**
+     * The partner server's address, `host` or `host:port`. People there
+     * are addressed as `id@host`.
+     */
+    host: string;
+    id: string;
+    /**
+     * Why the last check failed: `unreachable`, `not_ocm`,
+     * `old_protocol` or `no_invites` (`null`: it did not).
+     */
+    last_error?: string | null;
+    last_ok_at?: string | null;
+    /**
+     * Shares received from this partner's people.
+     */
+    received_count: number;
+    /**
+     * Files and folders shared with this partner's people right now. A
+     * share that was taken back or has run out is not counted.
+     */
+    sent_count: number;
+    /**
+     * What the partner's server calls itself (for example `OpenCloud`).
+     */
+    software: string;
+    /**
+     * `active` or `suspended`.
+     */
+    status: string;
+    /**
+     * People there can be invited by a link (all supported servers).
+     */
+    supports_invites: boolean;
+    /**
+     * Active and not past `expires_at`: sharing works in both directions.
+     */
+    usable: boolean;
+};
+
+/**
+ * An invitation the caller made and nobody has accepted yet.
+ */
+export type PartnerInviteDto = {
+    created_at: string;
+    expires_at: string;
+    id: string;
+    /**
+     * The caller's own note on who it is for.
+     */
+    note: string;
+    partner_host: string;
+    partner_id: string;
+    partner_name: string;
+};
+
+/**
+ * The caller's open invitations, with the limit.
+ */
+export type PartnerInviteListDto = {
+    invites: Array<PartnerInviteDto>;
+    max_open: number;
+};
+
+/**
+ * The partner list with this organization's own address.
+ */
+export type PartnerListDto = {
+    max_partners: number;
+    /**
+     * The entry an OpenCloud administrator adds to `ocmproviders.json` to
+     * approve this organization, as JSON text (`null` until `own_host` is
+     * set).
+     */
+    opencloud_entry?: string | null;
+    /**
+     * The address partners know this organization by (`null`: not chosen
+     * yet; nothing can be shared until it is). A partner's administrator
+     * enters exactly this.
+     */
+    own_host?: string | null;
+    /**
+     * The hostnames the address can be chosen from. Empty where it is not
+     * a choice: one organization per server, address from the server's
+     * base URL.
+     */
+    own_host_choices: Array<string>;
+    partners: Array<PartnerDto>;
+};
+
+/**
+ * A file or folder a person at a partner shared with the caller. It stays
+ * on the partner's server and is read from there.
+ */
+export type PartnerShareDto = {
+    /**
+     * Whether the share takes changes, as the partner's server last said.
+     * For display: the partner decides on every write.
+     */
+    can_write: boolean;
+    created_at: string;
+    /**
+     * The end date the sender gave when it was first shared (`null`:
+     * none). For display: the sender may have moved it since, and only
+     * the partner's server ends the share.
+     */
+    expires_at?: string | null;
+    id: string;
+    is_folder: boolean;
+    /**
+     * What the partner's server last said about the share as a whole
+     * (`null`: nothing wrong): `withdrawn` (it no longer gives access),
+     * `unreachable` (no answer, or an error) or `unreadable` (a listing
+     * this server could not use). Cleared by the next successful use.
+     */
+    last_error?: string | null;
+    name: string;
+    partner_host: string;
+    partner_id: string;
+    partner_name: string;
+    sender_name: string;
+    /**
+     * `pending` (not accepted yet) or `accepted`.
+     */
+    state: string;
+    /**
+     * The partner is approved now. When not, the share is listed and
+     * cannot be opened.
+     */
+    usable: boolean;
+};
+
+/**
+ * One item on the partner's server.
+ */
+export type PartnerShareItemDto = {
+    /**
+     * As the partner's server says. Never used to decide how a download
+     * is shown.
+     */
+    content_type?: string | null;
+    is_folder: boolean;
+    modified_at?: string | null;
+    /**
+     * Empty for the listed item itself when it is the share's top.
+     */
+    name: string;
+    size?: number | null;
+};
+
+/**
+ * What is at a path inside a share, read from the partner just now.
+ */
+export type PartnerShareListingDto = {
+    /**
+     * What is directly inside `item` when it is a folder.
+     */
+    children: Array<PartnerShareItemDto>;
+    item: PartnerShareItemDto;
+    /**
+     * The path that was asked for, `/`-separated, empty for the top.
+     */
+    path: string;
+    share: PartnerShareDto;
+};
+
+/**
+ * Payload for `kind = partner_share_received`.
+ *
+ * Names are snapshots from when the share arrived. The link opens the
+ * member's list of shares from partners, which reads the share again
+ * (it may have been withdrawn since).
+ */
+export type PartnerSharePayload = {
+    /**
+     * The shared item's name, as the partner gave it.
+     */
+    name: string;
+    /**
+     * Their organization, as this organization's administrator named it.
+     */
+    partner_name: string;
+    /**
+     * `file` or `folder`.
+     */
+    resource_type: string;
+    /**
+     * The contact who shared it.
+     */
+    sender_name: string;
+    /**
+     * The received share, as `/api/partner-shares/{id}` names it.
+     */
+    share_id: string;
 };
 
 /**
@@ -6116,7 +6448,7 @@ export type QuarantineItemDto = {
     /**
      * The way it came in: `rest_upload`, `rest_replace`, `rest_chunked`,
      * `tus`, `webdav`, `nextcloud`, `nextcloud_chunked`, `drop`, `wopi`,
-     * `delta`, `collab`, `external_mount` or `suggestion`.
+     * `delta`, `collab`, `external_mount`, `suggestion` or `partner`.
      */
     door: string;
     /**
@@ -7471,6 +7803,13 @@ export type SetOrgUnitUserQuotaDto = {
     quota_bytes: number;
 };
 
+export type SetPartnerAddressDto = {
+    /**
+     * One of `own_host_choices`.
+     */
+    hostname: string;
+};
+
 /**
  * Body of `PUT /api/admin/tenant/secure-view`.
  */
@@ -8015,6 +8354,10 @@ export type SuggestionDto = {
     updated_at: string;
 };
 
+export type SuspendPartnerDto = {
+    suspended: boolean;
+};
+
 /**
  * A tenant as the platform operator sees it.
  */
@@ -8452,6 +8795,15 @@ export type UpdateOrgUnitDto = {
      */
     max_quota_bytes?: number | null;
     name?: string | null;
+};
+
+/**
+ * Replaces both fields: an absent `expires_at` removes the end date, and
+ * one in the past ends the approval now.
+ */
+export type UpdatePartnerDto = {
+    display_name: string;
+    expires_at?: string | null;
 };
 
 export type UpdatePlaylistDto = {
@@ -11590,6 +11942,281 @@ export type SetOcrSettingResponses = {
 };
 
 export type SetOcrSettingResponse = SetOcrSettingResponses[keyof SetOcrSettingResponses];
+
+export type ListPartnersData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/partners';
+};
+
+export type ListPartnersErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListPartnersError = ListPartnersErrors[keyof ListPartnersErrors];
+
+export type ListPartnersResponses = {
+    /**
+     * The organization's address for partners and its partner list
+     */
+    200: PartnerListDto;
+};
+
+export type ListPartnersResponse = ListPartnersResponses[keyof ListPartnersResponses];
+
+export type AddPartnerData = {
+    body: AddPartnerDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/partners';
+};
+
+export type AddPartnerErrors = {
+    /**
+     * Not an address, the organization's own address, an end date in the past, a server that could not be reached, or one that does not support sharing between organizations in the form this server uses or offers no invitations
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * Already on the list
+     */
+    409: ApiErrorBody;
+    /**
+     * The list is full
+     */
+    507: ApiErrorBody;
+};
+
+export type AddPartnerError = AddPartnerErrors[keyof AddPartnerErrors];
+
+export type AddPartnerResponses = {
+    /**
+     * The partner's server answered and the organization is approved
+     */
+    201: PartnerDto;
+};
+
+export type AddPartnerResponse = AddPartnerResponses[keyof AddPartnerResponses];
+
+export type SetPartnerAddressData = {
+    body: SetPartnerAddressDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/partners/address';
+};
+
+export type SetPartnerAddressErrors = {
+    /**
+     * Not one of the organization's hostnames
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * The address comes from the server's base URL here and cannot be chosen
+     */
+    405: ApiErrorBody;
+};
+
+export type SetPartnerAddressError = SetPartnerAddressErrors[keyof SetPartnerAddressErrors];
+
+export type SetPartnerAddressResponses = {
+    /**
+     * The address was saved. Partners must use it from now on
+     */
+    200: PartnerListDto;
+};
+
+export type SetPartnerAddressResponse = SetPartnerAddressResponses[keyof SetPartnerAddressResponses];
+
+export type RemovePartnerData = {
+    body?: never;
+    path: {
+        /**
+         * Partner id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/admin/tenant/partners/{id}';
+};
+
+export type RemovePartnerErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * No such partner
+     */
+    404: ApiErrorBody;
+};
+
+export type RemovePartnerError = RemovePartnerErrors[keyof RemovePartnerErrors];
+
+export type RemovePartnerResponses = {
+    /**
+     * Removed, with every share to and from its people. Cannot be undone
+     */
+    204: void;
+};
+
+export type RemovePartnerResponse = RemovePartnerResponses[keyof RemovePartnerResponses];
+
+export type UpdatePartnerData = {
+    body: UpdatePartnerDto;
+    path: {
+        /**
+         * Partner id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/admin/tenant/partners/{id}';
+};
+
+export type UpdatePartnerErrors = {
+    /**
+     * The name is empty
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * No such partner
+     */
+    404: ApiErrorBody;
+};
+
+export type UpdatePartnerError = UpdatePartnerErrors[keyof UpdatePartnerErrors];
+
+export type UpdatePartnerResponses = {
+    /**
+     * Name and end date replaced. An end date in the past is taken: the approval has then ended, and nothing is shared in either direction until it is moved or removed
+     */
+    200: PartnerDto;
+};
+
+export type UpdatePartnerResponse = UpdatePartnerResponses[keyof UpdatePartnerResponses];
+
+export type CheckPartnerData = {
+    body?: never;
+    path: {
+        /**
+         * Partner id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/admin/tenant/partners/{id}/check';
+};
+
+export type CheckPartnerErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * No such partner on the list; a removed one is not on it, and its server is not called
+     */
+    404: ApiErrorBody;
+};
+
+export type CheckPartnerError = CheckPartnerErrors[keyof CheckPartnerErrors];
+
+export type CheckPartnerResponses = {
+    /**
+     * The partner's server was asked to describe itself; `last_error` says how that went (`unreachable`, `not_ocm`, `old_protocol`, `no_invites`)
+     */
+    200: PartnerDto;
+};
+
+export type CheckPartnerResponse = CheckPartnerResponses[keyof CheckPartnerResponses];
+
+export type SuspendPartnerData = {
+    body: SuspendPartnerDto;
+    path: {
+        /**
+         * Partner id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/admin/tenant/partners/{id}/suspended';
+};
+
+export type SuspendPartnerErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Tenant administrators only
+     */
+    403: ApiErrorBody;
+    /**
+     * No such partner
+     */
+    404: ApiErrorBody;
+};
+
+export type SuspendPartnerError = SuspendPartnerErrors[keyof SuspendPartnerErrors];
+
+export type SuspendPartnerResponses = {
+    /**
+     * Suspended: nothing is shared in either direction until resumed; shares and contacts are kept
+     */
+    200: PartnerDto;
+};
+
+export type SuspendPartnerResponse = SuspendPartnerResponses[keyof SuspendPartnerResponses];
 
 export type ListQuarantineData = {
     body?: never;
@@ -16992,13 +17619,29 @@ export type CreateGrantErrors = {
      */
     400: ApiErrorBody;
     /**
+     * The organization's data protection keeps the item inside. A person at a partner organization: not one of the caller's contacts, a role other than viewer or editor, not a file or folder, the partner or the person is switched off, or the partner's server refused
+     */
+    403: ApiErrorBody;
+    /**
      * Resource not found OR caller lacks Share permission
      */
     404: ApiErrorBody;
     /**
-     * Drive resource: personal drives have immutable membership
+     * Drive resource: personal drives have immutable membership. File or folder: its drive forbids sharing single items, public links, or sharing outside the organization
      */
     405: ApiErrorBody;
+    /**
+     * A person at a partner organization: the item is being shared with them at this moment, or the partner's server did not accept the share
+     */
+    409: ApiErrorBody;
+    /**
+     * Too many email invitations by this caller within an hour
+     */
+    429: unknown;
+    /**
+     * A person at a partner organization: the partner's server could not be reached, and nothing was shared. An email address: this server sends no mail
+     */
+    503: ApiErrorBody;
 };
 
 export type CreateGrantError = CreateGrantErrors[keyof CreateGrantErrors];
@@ -17139,13 +17782,25 @@ export type SetRoleErrors = {
      */
     400: ApiErrorBody;
     /**
+     * The organization's data protection keeps the item inside. A person at a partner organization: not one of the caller's contacts, a role other than viewer or editor, not a file or folder, the partner or the person is switched off, or the partner's server refused
+     */
+    403: ApiErrorBody;
+    /**
      * Resource not found or caller lacks Share
      */
     404: ApiErrorBody;
     /**
-     * Drive resource: personal drives have immutable membership
+     * Drive resource: personal drives have immutable membership. A person at a partner organization: the item's drive forbids sharing single items, or sharing outside the organization
      */
     405: ApiErrorBody;
+    /**
+     * A person at a partner organization: the item is being shared with them at this moment, or the partner's server did not accept the share
+     */
+    409: ApiErrorBody;
+    /**
+     * A person at a partner organization: the partner's server could not be reached, and nothing was shared
+     */
+    503: ApiErrorBody;
 };
 
 export type SetRoleError = SetRoleErrors[keyof SetRoleErrors];
@@ -18551,6 +19206,623 @@ export type CreateUser2Responses = {
 
 export type CreateUser2Response = CreateUser2Responses[keyof CreateUser2Responses];
 
+export type ListSharesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/partner-shares';
+};
+
+export type ListSharesErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListSharesError = ListSharesErrors[keyof ListSharesErrors];
+
+export type ListSharesResponses = {
+    /**
+     * What people at partners shared with the caller, newest first
+     */
+    200: Array<PartnerShareDto>;
+};
+
+export type ListSharesResponse = ListSharesResponses[keyof ListSharesResponses];
+
+export type RemoveShareData = {
+    body?: never;
+    path: {
+        /**
+         * Share id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/partner-shares/{id}';
+};
+
+export type RemoveShareErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Not a share the caller received
+     */
+    404: ApiErrorBody;
+};
+
+export type RemoveShareError = RemoveShareErrors[keyof RemoveShareErrors];
+
+export type RemoveShareResponses = {
+    /**
+     * Declined or removed from the caller's list. The item itself is untouched on the partner's server
+     */
+    204: void;
+};
+
+export type RemoveShareResponse = RemoveShareResponses[keyof RemoveShareResponses];
+
+export type AcceptShareData = {
+    body?: never;
+    path: {
+        /**
+         * Share id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/partner-shares/{id}/accept';
+};
+
+export type AcceptShareErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Not a share the caller received
+     */
+    404: ApiErrorBody;
+};
+
+export type AcceptShareError = AcceptShareErrors[keyof AcceptShareErrors];
+
+export type AcceptShareResponses = {
+    /**
+     * Accepted: it can be opened now
+     */
+    200: PartnerShareDto;
+};
+
+export type AcceptShareResponse = AcceptShareResponses[keyof AcceptShareResponses];
+
+export type DownloadFromShareData = {
+    body?: never;
+    headers?: {
+        /**
+         * One byte range, passed on to the partner's server
+         */
+        Range?: string | null;
+    };
+    path: {
+        /**
+         * Share id
+         */
+        id: string;
+    };
+    query?: {
+        path?: string;
+    };
+    url: '/api/partner-shares/{id}/content';
+};
+
+export type DownloadFromShareErrors = {
+    /**
+     * Not a path inside the share; or a folder, or a range outside the file, when the partner's server says so (OpenCloud sends an empty file for a folder)
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing; or the partner is not approved now; or its server no longer gives access to the share
+     */
+    403: ApiErrorBody;
+    /**
+     * Not a share the caller received, or nothing at that path
+     */
+    404: ApiErrorBody;
+    /**
+     * The share is not accepted yet
+     */
+    412: ApiErrorBody;
+    /**
+     * The partner's server could not be reached, or gave an answer this server cannot use
+     */
+    503: ApiErrorBody;
+};
+
+export type DownloadFromShareError = DownloadFromShareErrors[keyof DownloadFromShareErrors];
+
+export type DownloadFromShareResponses = {
+    /**
+     * The file, always as a download: content from another organization is never shown from this address
+     */
+    200: Array<number>;
+    /**
+     * The requested range
+     */
+    206: Array<number>;
+};
+
+export type DownloadFromShareResponse = DownloadFromShareResponses[keyof DownloadFromShareResponses];
+
+export type UploadToShareData = {
+    /**
+     * The file. It is passed straight to the partner's server and not kept or scanned here
+     */
+    body: Array<number>;
+    headers: {
+        /**
+         * Size of the file. Required
+         */
+        'Content-Length': number;
+    };
+    path: {
+        /**
+         * Share id
+         */
+        id: string;
+    };
+    query?: {
+        path?: string;
+    };
+    url: '/api/partner-shares/{id}/content';
+};
+
+export type UploadToShareErrors = {
+    /**
+     * Not a path inside the share, or no name to write to
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing; or the partner is not approved now; or its server refused the change, usually because the share is view-only
+     */
+    403: ApiErrorBody;
+    /**
+     * Not a share the caller received, or no such folder
+     */
+    404: ApiErrorBody;
+    /**
+     * The file is in use at the partner
+     */
+    409: ApiErrorBody;
+    /**
+     * No Content-Length
+     */
+    411: ApiErrorBody;
+    /**
+     * The share is not accepted yet
+     */
+    412: ApiErrorBody;
+    /**
+     * Larger than this server passes on in one upload
+     */
+    413: ApiErrorBody;
+    /**
+     * The partner's server could not be reached, or gave an answer this server cannot use
+     */
+    503: ApiErrorBody;
+    /**
+     * The partner's server has no room for it, or does not take files this large
+     */
+    507: ApiErrorBody;
+};
+
+export type UploadToShareError = UploadToShareErrors[keyof UploadToShareErrors];
+
+export type UploadToShareResponses = {
+    /**
+     * Stored on the partner's server at `path`, replacing a file of that name
+     */
+    204: void;
+};
+
+export type UploadToShareResponse = UploadToShareResponses[keyof UploadToShareResponses];
+
+export type CreateFolderInShareData = {
+    body: CreatePartnerShareFolderDto;
+    path: {
+        /**
+         * Share id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/partner-shares/{id}/folders';
+};
+
+export type CreateFolderInShareErrors = {
+    /**
+     * Not a path inside the share, or no name to create
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing; or the partner is not approved now; or its server refused the change, usually because the share is view-only
+     */
+    403: ApiErrorBody;
+    /**
+     * Not a share the caller received, or no such parent folder
+     */
+    404: ApiErrorBody;
+    /**
+     * Something of that name is already there, or the place is in use at the partner
+     */
+    409: ApiErrorBody;
+    /**
+     * The share is not accepted yet
+     */
+    412: ApiErrorBody;
+    /**
+     * The partner's server could not be reached, or gave an answer this server cannot use
+     */
+    503: ApiErrorBody;
+};
+
+export type CreateFolderInShareError = CreateFolderInShareErrors[keyof CreateFolderInShareErrors];
+
+export type CreateFolderInShareResponses = {
+    /**
+     * Created on the partner's server
+     */
+    201: unknown;
+};
+
+export type BrowseShareData = {
+    body?: never;
+    path: {
+        /**
+         * Share id
+         */
+        id: string;
+    };
+    query?: {
+        path?: string;
+    };
+    url: '/api/partner-shares/{id}/items';
+};
+
+export type BrowseShareErrors = {
+    /**
+     * Not a path inside the share
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing; or the partner is not approved now; or its server no longer gives access to the share
+     */
+    403: ApiErrorBody;
+    /**
+     * Not a share the caller received, or nothing at that path
+     */
+    404: ApiErrorBody;
+    /**
+     * The share is not accepted yet
+     */
+    412: ApiErrorBody;
+    /**
+     * The partner's server could not be reached, or gave an answer this server cannot use
+     */
+    503: ApiErrorBody;
+};
+
+export type BrowseShareError = BrowseShareErrors[keyof BrowseShareErrors];
+
+export type BrowseShareResponses = {
+    /**
+     * The item at `path` and, for a folder, what is directly inside it, read from the partner's server now
+     */
+    200: PartnerShareListingDto;
+};
+
+export type BrowseShareResponse = BrowseShareResponses[keyof BrowseShareResponses];
+
+export type ListPartnerChoicesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/partners';
+};
+
+export type ListPartnerChoicesErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListPartnerChoicesError = ListPartnerChoicesErrors[keyof ListPartnerChoicesErrors];
+
+export type ListPartnerChoicesResponses = {
+    /**
+     * The partners whose people can be invited now
+     */
+    200: Array<PartnerChoiceDto>;
+};
+
+export type ListPartnerChoicesResponse = ListPartnerChoicesResponses[keyof ListPartnerChoicesResponses];
+
+export type ListContacts2Data = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/partners/contacts';
+};
+
+export type ListContacts2Errors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListContacts2Error = ListContacts2Errors[keyof ListContacts2Errors];
+
+export type ListContacts2Responses = {
+    /**
+     * The people at partners the caller can share with
+     */
+    200: Array<PartnerContactDto>;
+};
+
+export type ListContacts2Response = ListContacts2Responses[keyof ListContacts2Responses];
+
+export type RemoveContactData = {
+    body?: never;
+    path: {
+        /**
+         * Contact id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/partners/contacts/{id}';
+};
+
+export type RemoveContactErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Not one of the caller's contacts
+     */
+    404: ApiErrorBody;
+};
+
+export type RemoveContactError = RemoveContactErrors[keyof RemoveContactErrors];
+
+export type RemoveContactResponses = {
+    /**
+     * No longer a contact. What was already shared with the person stays shared until taken back
+     */
+    204: void;
+};
+
+export type RemoveContactResponse = RemoveContactResponses[keyof RemoveContactResponses];
+
+export type ListInvitesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/partners/invites';
+};
+
+export type ListInvitesErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListInvitesError = ListInvitesErrors[keyof ListInvitesErrors];
+
+export type ListInvitesResponses = {
+    /**
+     * The caller's invitations nobody has accepted yet
+     */
+    200: PartnerInviteListDto;
+};
+
+export type ListInvitesResponse = ListInvitesResponses[keyof ListInvitesResponses];
+
+export type CreateInviteData = {
+    body: CreatePartnerInviteDto;
+    path?: never;
+    query?: never;
+    url: '/api/partners/invites';
+};
+
+export type CreateInviteErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * No such partner, or one that may not be used now (suspended, or its approval has ended)
+     */
+    404: ApiErrorBody;
+    /**
+     * The organization has no address for partners yet
+     */
+    412: ApiErrorBody;
+    /**
+     * Too many open invitations
+     */
+    507: ApiErrorBody;
+};
+
+export type CreateInviteError = CreateInviteErrors[keyof CreateInviteErrors];
+
+export type CreateInviteResponses = {
+    /**
+     * An invitation for one person at the partner, good for 24 hours. The code is shown this once. A note longer than 200 characters is cut
+     */
+    201: NewPartnerInviteDto;
+};
+
+export type CreateInviteResponse = CreateInviteResponses[keyof CreateInviteResponses];
+
+export type AcceptInviteData = {
+    body: AcceptPartnerInviteDto;
+    path?: never;
+    query?: never;
+    url: '/api/partners/invites/accept';
+};
+
+export type AcceptInviteErrors = {
+    /**
+     * Not an invitation, or one that is not valid any more
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing; or the invitation is not from a partner on this organization's list; or the partner's server refused, usually because its administrator has not approved this organization; or an administrator here switched off the person who sent the invitation
+     */
+    403: ApiErrorBody;
+    /**
+     * Partner sharing is switched off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * The organization has no address for partners yet
+     */
+    412: ApiErrorBody;
+    /**
+     * Too many invitations accepted by this member within a minute
+     */
+    429: ApiErrorBody;
+    /**
+     * The partner's server could not be reached, or gave an answer this server cannot use
+     */
+    503: ApiErrorBody;
+};
+
+export type AcceptInviteError = AcceptInviteErrors[keyof AcceptInviteErrors];
+
+export type AcceptInviteResponses = {
+    /**
+     * The person who sent the invitation is now a contact, and the caller is one of theirs
+     */
+    200: PartnerContactDto;
+};
+
+export type AcceptInviteResponse = AcceptInviteResponses[keyof AcceptInviteResponses];
+
+export type DeleteInviteData = {
+    body?: never;
+    path: {
+        /**
+         * Invitation id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/partners/invites/{id}';
+};
+
+export type DeleteInviteErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Guests cannot use partner sharing
+     */
+    403: ApiErrorBody;
+    /**
+     * Not one of the caller's open invitations
+     */
+    404: ApiErrorBody;
+};
+
+export type DeleteInviteError = DeleteInviteErrors[keyof DeleteInviteErrors];
+
+export type DeleteInviteResponses = {
+    /**
+     * Withdrawn: the code no longer works
+     */
+    204: void;
+};
+
+export type DeleteInviteResponse = DeleteInviteResponses[keyof DeleteInviteResponses];
+
 export type ListPeopleData = {
     body?: never;
     path?: never;
@@ -19331,7 +20603,7 @@ export type SharePlaylistResponses = {
 
 export type SharePlaylistResponse = SharePlaylistResponses[keyof SharePlaylistResponses];
 
-export type RemoveShareData = {
+export type RemoveShare2Data = {
     body?: never;
     path: {
         /**
@@ -19347,7 +20619,7 @@ export type RemoveShareData = {
     url: '/api/playlists/{playlist_id}/share/{user_id}';
 };
 
-export type RemoveShareErrors = {
+export type RemoveShare2Errors = {
     /**
      * Unauthorized
      */
@@ -19358,16 +20630,16 @@ export type RemoveShareErrors = {
     404: ApiErrorBody;
 };
 
-export type RemoveShareError = RemoveShareErrors[keyof RemoveShareErrors];
+export type RemoveShare2Error = RemoveShare2Errors[keyof RemoveShare2Errors];
 
-export type RemoveShareResponses = {
+export type RemoveShare2Responses = {
     /**
      * Share removed
      */
     204: void;
 };
 
-export type RemoveShareResponse = RemoveShareResponses[keyof RemoveShareResponses];
+export type RemoveShare2Response = RemoveShare2Responses[keyof RemoveShare2Responses];
 
 export type GetPlaylistSharesData = {
     body?: never;

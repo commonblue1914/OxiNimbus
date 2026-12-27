@@ -300,6 +300,10 @@ pub struct Grant {
     pub granted_by: Uuid,
     pub granted_at: chrono::DateTime<chrono::Utc>,
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The subject is a person at a partner organization (a stand-in
+    /// account, `User::is_ocm_user`). Read with the row, for whoever
+    /// shows the grant; nothing is decided on it.
+    pub is_partner: bool,
 }
 
 // ════════════════════════════════════════════════════════════════════════════
@@ -537,6 +541,9 @@ pub struct OutgoingGrantEntry {
     /// notify item "Resend invitation email" (external) vs "Notify by
     /// email" (internal).
     pub is_external: bool,
+    /// As [`Grant::is_partner`]. Such a subject is `is_external` too, and
+    /// is no guest of ours: there is nobody to send an invitation to.
+    pub is_partner: bool,
 }
 
 /// All subjects that the current user has shared a single resource with,

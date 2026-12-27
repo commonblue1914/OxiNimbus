@@ -491,40 +491,25 @@ impl FileHandler {
                 };
 
                 // ── Quota enforcement (exact size now known) ─────────
+                // The one gate every upload door asks: the uploader's
+                // envelope, the envelope of the drive's owner when that
+                // is somebody else, the drive's own cap (D4), the
+                // tenant's quota. Without a folder_id (root-level upload —
+                // no drive to charge; folder service refuses these
+                // independently) only the first.
+                let target_folder = folder_id
+                    .as_deref()
+                    .and_then(|fid| uuid::Uuid::parse_str(fid).ok());
                 if let Some(storage_svc) = state.storage_usage_service.as_ref()
                     && let Err(err) = storage_svc
-                        .check_storage_quota(auth_user.id, ingested.size)
+                        .check_upload_quotas_into(auth_user.id, target_folder, ingested.size)
                         .await
                 {
                     upload_ingest::discard_ingested(dedup, &ingested).await;
                     tracing::warn!(
-                        "⛔ UPLOAD REJECTED (user quota): user={}, file={}, size={}",
+                        "⛔ UPLOAD REJECTED (quota): user={}, folder={:?}, file={}, size={}",
                         auth_user.username,
-                        filename,
-                        ingested.size
-                    );
-                    return Err(Self::quota_error_response(err));
-                }
-
-                // ── Per-drive quota enforcement (D4) ─────────────────
-                // Sibling to the per-user check above: same read-only
-                // SELECT shape, same discard-then-507 outcome. Skipped
-                // when there's no folder_id (root-level upload — no
-                // drive to charge; folder service refuses these
-                // independently). Unlimited-quota drives (`NULL`)
-                // short-circuit inside the service.
-                if let Some(storage_svc) = state.storage_usage_service.as_ref()
-                    && let Some(fid_str) = folder_id.as_deref()
-                    && let Ok(fid) = uuid::Uuid::parse_str(fid_str)
-                    && let Err(err) = storage_svc
-                        .check_drive_quota_by_folder(fid, ingested.size)
-                        .await
-                {
-                    upload_ingest::discard_ingested(dedup, &ingested).await;
-                    tracing::warn!(
-                        "⛔ UPLOAD REJECTED (drive quota): user={}, folder={}, file={}, size={}",
-                        auth_user.username,
-                        fid,
+                        target_folder,
                         filename,
                         ingested.size
                     );
@@ -810,22 +795,18 @@ impl FileHandler {
                 };
 
                 let growth = ingested.size.saturating_sub(existing.size);
+                let folder = existing
+                    .folder_id
+                    .as_deref()
+                    .and_then(|s| uuid::Uuid::parse_str(s).ok());
                 if growth > 0
                     && let Some(storage_svc) = state.storage_usage_service.as_ref()
+                    && let Err(err) = storage_svc
+                        .check_upload_quotas_into(auth_user.id, folder, growth)
+                        .await
                 {
-                    if let Err(err) = storage_svc.check_storage_quota(auth_user.id, growth).await {
-                        upload_ingest::discard_ingested(dedup, &ingested).await;
-                        return Self::quota_error_response(err);
-                    }
-                    if let Some(fid) = existing
-                        .folder_id
-                        .as_deref()
-                        .and_then(|s| uuid::Uuid::parse_str(s).ok())
-                        && let Err(err) = storage_svc.check_drive_quota_by_folder(fid, growth).await
-                    {
-                        upload_ingest::discard_ingested(dedup, &ingested).await;
-                        return Self::quota_error_response(err);
-                    }
+                    upload_ingest::discard_ingested(dedup, &ingested).await;
+                    return Self::quota_error_response(err);
                 }
 
                 // ── Virus scan (M3 phase C) ──────────────────────────

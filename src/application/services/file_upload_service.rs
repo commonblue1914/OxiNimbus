@@ -7,7 +7,7 @@ use crate::application::ports::file_lifecycle::{FileLifecycleHook, WriteSource};
 use crate::application::ports::file_ports::{FileUploadUseCase, StoredBlob};
 use crate::application::ports::resource_access_hook::ResourceAccessHook;
 use crate::application::ports::resumable_upload_ports::{SaveKind, StalePolicy};
-use crate::application::ports::storage_ports::{FileReadPort, FileWritePort, StorageUsagePort};
+use crate::application::ports::storage_ports::{FileReadPort, FileWritePort};
 use crate::application::services::external_mount_router::{MountRouter, ResolvedId};
 use crate::application::services::mount_dto::audit_mount_refusal;
 use crate::application::services::storage_usage_service::StorageUsageService;
@@ -301,25 +301,13 @@ impl FileUploadService {
 
         // ── Quota on the logical size, before taking any reference ──
         //
-        // Two caps apply, same order and same comparison as every other
-        // upload path:
-        //   1. User envelope (`auth.users.storage_quota_bytes`) — caps
-        //      the SUM across the caller's personal drives.
-        //   2. Per-drive (`storage.drives.quota_bytes`) — caps the drive
-        //      the target folder lives in. Pre-fix the instant path ran
-        //      only step 1, which admitted dedup-hit uploads past a
-        //      shared/explicit drive quota: the user envelope is
-        //      typically far looser than a per-drive cap (or NULL for
-        //      admins), so a tenant well under envelope could still blow
-        //      the drive's budget and `drives.used_bytes` would compound
-        //      past `quota_bytes`. Sibling paths that already enforce
-        //      step 2: `file_handler.rs::upload_file_impl` line 462,
-        //      `chunked_upload_handler.rs::finish_upload` line 236,
-        //      `delta_upload_service.rs::commit_delta_upload` line 393,
-        //      `nextcloud/webdav_handler.rs::put_file` line ~1000.
-        quota.check_storage_quota(caller_id, metadata.size).await?;
+        // The one gate every upload path asks: the caller's envelope, the
+        // envelope of the drive's owner when that is somebody else, the
+        // drive's own cap, the tenant's quota. The instant path used to
+        // ask for the first alone, which admitted dedup-hit uploads past
+        // a drive's cap.
         quota
-            .check_drive_quota_by_folder(folder_uuid, metadata.size)
+            .check_upload_quotas_by_folder(caller_id, folder_uuid, metadata.size)
             .await?;
 
         // The manifest knows the original content type; fall back to the
@@ -491,19 +479,15 @@ impl FileUploadService {
         };
         let old_size = file.size();
         let growth = blob.size.saturating_sub(old_size);
+        let folder_uuid = file.folder_id().and_then(|s| Uuid::parse_str(s).ok());
         if growth > 0
             && let Some(quota) = self.quota_service()
+            && let Err(e) = quota
+                .check_upload_quotas_into(caller_id, folder_uuid, growth)
+                .await
         {
-            if let Err(e) = quota.check_storage_quota(caller_id, growth).await {
-                self.file_write.release_uncommitted_blob(&blob.hash).await;
-                return Err(e);
-            }
-            if let Some(folder_uuid) = file.folder_id().and_then(|s| Uuid::parse_str(s).ok())
-                && let Err(e) = quota.check_drive_quota_by_folder(folder_uuid, growth).await
-            {
-                self.file_write.release_uncommitted_blob(&blob.hash).await;
-                return Err(e);
-            }
+            self.file_write.release_uncommitted_blob(&blob.hash).await;
+            return Err(e);
         }
 
         let (new_hash, updated_at) = self
@@ -538,11 +522,7 @@ impl FileUploadService {
         )
         .map_err(|e| DomainError::internal_error("FileUpload", format!("rebuild entity: {e}")))?;
         let dto = FileDto::from(updated);
-        self.apply_storage_usage_delta(
-            blob.size as i64 - old_size as i64,
-            &dto.folder_id,
-            caller_id,
-        );
+        self.apply_storage_usage_delta(blob.size as i64 - old_size as i64, &dto.folder_id);
         if let Some(hook) = &self.file_lifecycle_hook {
             hook.on_file_updated(
                 file_id,
@@ -565,7 +545,8 @@ impl FileUploadService {
             .or_else(|| self.instant_upload.as_ref().map(|d| &d.quota))
     }
 
-    /// Bump the owner's cached storage usage after a successful upload.
+    /// Bump the cached storage usage of the drive, and of the drive's owner,
+    /// after a successful upload.
     ///
     /// Incremental (`+size`, O(1)) and fire-and-forget on a background task, so
     /// it adds neither latency nor a `SUM(size)` over the user's whole library
@@ -573,14 +554,13 @@ impl FileUploadService {
     /// O(N²) for a bulk upload). Drift — e.g. deletes, which don't decrement —
     /// is reconciled by the periodic sweep.
     ///
-    /// Post-D7: `file.owner_id` is now nullable and unpopulated on new
-    /// rows, so the envelope owner comes from `caller_id` (the user who
-    /// just did the upload). The user-side delta is guarded by
-    /// `add_user_storage_usage_delta_if_personal` — it only fires when
+    /// Who uploaded does not matter here: the envelope charged is the one
+    /// of the drive's owner, found from the folder by
+    /// `add_user_storage_usage_delta_if_personal`. That only fires when
     /// the target drive is `kind='personal'`, so a shared-drive upload
     /// still doesn't touch any user envelope.
-    fn maybe_update_storage_usage(&self, file: &FileDto, caller_id: Uuid) {
-        self.apply_storage_usage_delta(file.size as i64, &file.folder_id, caller_id);
+    fn maybe_update_storage_usage(&self, file: &FileDto) {
+        self.apply_storage_usage_delta(file.size as i64, &file.folder_id);
     }
 
     /// Same as [`Self::maybe_update_storage_usage`] but takes an explicit
@@ -588,7 +568,7 @@ impl FileUploadService {
     /// (`update_file_streaming_with_perms`) needs `new_size - old_size`,
     /// not the new size added a second time on top of what the old
     /// content already contributed.
-    fn apply_storage_usage_delta(&self, delta: i64, folder_id: &Option<String>, caller_id: Uuid) {
+    fn apply_storage_usage_delta(&self, delta: i64, folder_id: &Option<String>) {
         let Some(storage_service) = &self.storage_usage_service else {
             return;
         };
@@ -596,29 +576,28 @@ impl FileUploadService {
             return;
         }
 
-        let owner = Some(caller_id);
         let folder = folder_id.as_deref().and_then(|s| Uuid::parse_str(s).ok());
 
-        // Per-user delta — only when the target drive is `kind='personal'`.
+        // Per-user delta, for the drive's owner, and only when the target
+        // drive is `kind='personal'`.
         // The user envelope (`auth.users.storage_quota_bytes`) caps the SUM
         // of `used_bytes` across the user's personal drives; shared-drive
         // uploads do NOT count against any user. See
         // `docs/plan/drive.md` §7.
         //
-        // The discrimination happens in one SQL statement via an EXISTS
-        // subquery on the folder's drive kind — no extra round-trip vs
-        // the unconditional delta. Without a folder id (root-level
+        // Drive kind and owner are looked up inside the one UPDATE — no
+        // extra round-trip vs the unconditional delta. Without a folder id (root-level
         // upload — folder service refuses these) the user-side delta is
         // simply skipped; the sweep reconciles regardless.
-        if let (Some(owner), Some(folder)) = (owner, folder) {
+        if let Some(folder) = folder {
             let service_clone = Arc::clone(storage_service);
             crate::common::tenant_context::spawn(
                 async move {
                     if let Err(e) = service_clone
-                        .add_user_storage_usage_delta_if_personal(owner, folder, delta)
+                        .add_user_storage_usage_delta_if_personal(folder, delta)
                         .await
                     {
-                        warn!("Failed to bump user storage for {owner} (folder {folder}): {e}");
+                        warn!("Failed to bump the drive owner's storage (folder {folder}): {e}");
                     }
                 }
                 .in_current_span(),
@@ -1160,7 +1139,7 @@ impl FileUploadService {
             "📡 STREAMING UPLOAD: {} ({} bytes, ID: {})",
             dto.name, blob.size, dto.id
         );
-        self.maybe_update_storage_usage(&dto, caller_id);
+        self.maybe_update_storage_usage(&dto);
         if let Some(hook) = &self.file_lifecycle_hook {
             hook.on_file_created(&dto.id, &dto.content_hash, &dto.mime_type, blob.is_new_blob);
         }
@@ -1319,7 +1298,8 @@ impl FileUploadUseCase for FileUploadService {
     ///
     /// Quota (M2 phase E): the bytes the write adds (the growth of an
     /// overwrite, the whole size of a new file) must fit the user
-    /// envelope, the drive cap and the tenant quota, or the answer is
+    /// envelope, the owner's when the drive is somebody else's personal
+    /// one, the drive cap and the tenant quota, or the answer is
     /// `QuotaExceeded` (507). Checked here rather than in the handlers:
     /// they asked for the user envelope alone, so a shared drive's own
     /// cap did not hold over WebDAV, and the NextCloud chunked MOVE
@@ -1401,11 +1381,7 @@ impl FileUploadUseCase for FileUploadService {
                     DomainError::internal_error("FileUpload", format!("rebuild entity: {e}"))
                 })?;
                 let dto = FileDto::from(updated);
-                self.apply_storage_usage_delta(
-                    blob.size as i64 - old_size as i64,
-                    &dto.folder_id,
-                    caller_id,
-                );
+                self.apply_storage_usage_delta(blob.size as i64 - old_size as i64, &dto.folder_id);
                 if let Some(hook) = &self.file_lifecycle_hook {
                     hook.on_file_updated(
                         &file_id,
@@ -1443,7 +1419,7 @@ impl FileUploadUseCase for FileUploadService {
             )
             .await?;
         let dto = FileDto::from(created);
-        self.maybe_update_storage_usage(&dto, caller_id);
+        self.maybe_update_storage_usage(&dto);
         if let Some(hook) = &self.file_lifecycle_hook {
             hook.on_file_created(&dto.id, &dto.content_hash, content_type, is_new_blob);
         }
@@ -1488,17 +1464,13 @@ impl crate::application::ports::antivirus_ports::QuarantineDeliveryPort for File
                 return Err(e);
             }
         }
-        if let Some(quota) = self.quota_service() {
-            let mut check = quota.check_storage_quota(as_user, size).await;
-            if check.is_ok()
-                && let Some(folder) = folder_id
-            {
-                check = quota.check_drive_quota_by_folder(folder, size).await;
-            }
-            if let Err(e) = check {
-                self.file_write.release_uncommitted_blob(&blob_hash).await;
-                return Err(e);
-            }
+        if let Some(quota) = self.quota_service()
+            && let Err(e) = quota
+                .check_upload_quotas_into(as_user, folder_id, size)
+                .await
+        {
+            self.file_write.release_uncommitted_blob(&blob_hash).await;
+            return Err(e);
         }
         // Rename on a name clash: a release never replaces a file that was
         // saved under the same name while the upload waited for review.

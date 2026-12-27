@@ -1,0 +1,32 @@
+# TLS in front of the two servers of tests/ocm/run.sh.
+#
+# Both names answer on port 443 with certificates from Caddy's own local
+# authority ("tls internal"), so an address looks like a real one
+# (someone@opencloud.test) and neither server is told to skip checks it
+# would do in production: both are given the authority's root through
+# SSL_CERT_FILE and verify the other's certificate.
+#
+# Each name listens on its own loopback address (for this machine: the
+# script, and OxiNimbus calling OpenCloud) and on the Docker bridge's
+# gateway address (for the OpenCloud container calling OxiNimbus). Behind
+# each is the recording tap (tap.mjs), which passes the request on to the
+# server itself.
+#
+# run.sh sets the variables. Nothing here listens on port 80 or 2019.
+{
+	admin off
+	auto_https disable_redirects
+	skip_install_trust
+}
+
+https://opencloud.test {
+	bind {$OCM_INTEROP_OPENCLOUD_IP} {$OCM_INTEROP_GATEWAY_IP}
+	tls internal
+	reverse_proxy {$OCM_INTEROP_OPENCLOUD_UPSTREAM}
+}
+
+https://nimbus.test {
+	bind {$OCM_INTEROP_NIMBUS_IP} {$OCM_INTEROP_GATEWAY_IP}
+	tls internal
+	reverse_proxy {$OCM_INTEROP_NIMBUS_UPSTREAM}
+}

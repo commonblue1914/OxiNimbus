@@ -1,5 +1,17 @@
 # Open Cloud Mesh (OCM) — Federated Sharing
 
+> **Status (OxiNimbus, M4).** A first version is built and described in
+> [`docs/architecture/partner-sharing.md`](../architecture/partner-sharing.md);
+> read that for what the code does. It kept this plan's identity model
+> (a partner's person is an external `auth.users` row with
+> `federation_kind = 'ocm'`) and departs from the rest where OpenCloud
+> 9.1, the parity target, does: an administrator's allow-list of partner
+> organizations instead of open federation, invitations instead of typed
+> addresses, the `protocol.webdav` object only (so no Nextcloud peers
+> yet), no notifications sent, and received shares read in place through
+> the web app rather than mounted. What follows is the original plan,
+> kept for its reasoning and for the Nextcloud work still to come.
+
 Federate file-sharing with Nextcloud, ownCloud, Reva/OCIS, Seafile, and any
 other OCM 1.1+ speaker. Track the design decisions here before code lands.
 

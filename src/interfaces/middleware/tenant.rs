@@ -284,6 +284,27 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         if path == "/remote.php/dav" || SYNC_DOORS.iter().any(|p| under(p)) {
             return true;
         }
+        // Open Cloud Mesh (M4): what a partner organization's server
+        // calls, on the hostname of the organization it addresses. Every
+        // table behind these is tenant-scoped under row-level security
+        // (`ocm.*`), a share's secret opens only a share of the
+        // organization the hostname names, and the caller is checked
+        // against that organization's own partner list. Listed leaf by
+        // leaf and verb by verb, so a route added under `/ocm` later is
+        // not open here by accident. See
+        // `docs/architecture/partner-sharing.md`.
+        if matches!(path, "/.well-known/ocm" | "/ocm-provider") {
+            return method == Method::GET || method == Method::HEAD;
+        }
+        if matches!(
+            path,
+            "/ocm/shares" | "/ocm/notifications" | "/ocm/invite-accepted"
+        ) {
+            return method == Method::POST;
+        }
+        if under("/ocm/dav") {
+            return true;
+        }
         // Otherwise only the SPA shell and its static assets: GET/HEAD,
         // and none of the protocol doors that share the origin.
         const PROTOCOL_DOORS: &[&str] = &[
@@ -386,6 +407,13 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         // security, and every statement also names the caller
         // (`notification_pg_repository.rs`).
         "/api/notifications",
+        // Sharing with partner organizations (M4): a member's contacts
+        // and invitations, and the shares partners' people sent them.
+        // `ocm.*` is tenant-scoped under row-level security with
+        // composite foreign keys; the partner list itself is the
+        // organization's own, under `/api/admin/tenant`.
+        "/api/partners",
+        "/api/partner-shares",
     ];
     if ALLOWED.iter().any(|p| under(p)) {
         // Content-hash lookups are an existence oracle; kept off.
@@ -572,12 +600,46 @@ mod tests {
             (Method::GET, "/api/something-added-later"),
             (Method::GET, "/.well-known/caldav"),
             (Method::POST, "/"),
+            // Open Cloud Mesh: only the listed leaves with their verb.
+            (Method::GET, "/ocm"),
+            (Method::GET, "/ocm/shares"),
+            (Method::POST, "/ocm/shares/extra"),
+            (Method::POST, "/ocm/added-later"),
+            (Method::POST, "/.well-known/ocm"),
+            (Method::POST, "/ocm-provider"),
+            (Method::GET, "/ocm-provider/added-later"),
+            (Method::GET, "/ocm/davious"),
         ] {
             assert!(!multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
             assert!(
                 !multi_tenant_route_allowed(&m, p, DEFAULT_TENANT_ID),
                 "{m} {p}"
             );
+        }
+    }
+
+    /// M4: a partner organization's server reaches every tenant on that
+    /// tenant's own hostname: discovery, the three control calls and the
+    /// file door. Members reach their contacts and received shares.
+    #[test]
+    fn partner_doors_are_open_to_every_tenant() {
+        let verb = |v: &str| Method::from_bytes(v.as_bytes()).unwrap();
+        for (m, p) in [
+            ("GET", "/.well-known/ocm"),
+            ("GET", "/ocm-provider"),
+            ("GET", "/ocm-provider/"),
+            ("POST", "/ocm/shares"),
+            ("POST", "/ocm/notifications"),
+            ("POST", "/ocm/invite-accepted"),
+            ("PROPFIND", "/ocm/dav/0190b6a4-0000-7000-8000-000000000001"),
+            ("PUT", "/ocm/dav/0190b6a4-0000-7000-8000-000000000001/a.txt"),
+            ("GET", "/api/partners"),
+            ("POST", "/api/partners/invites"),
+            ("GET", "/api/partner-shares"),
+            ("PUT", "/api/partner-shares/abc/content"),
+            ("POST", "/api/admin/tenant/partners"),
+        ] {
+            assert!(multi_tenant_route_allowed(&verb(m), p, other()), "{m} {p}");
         }
     }
 

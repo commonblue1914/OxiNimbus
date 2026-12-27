@@ -272,6 +272,13 @@
     gap: var(--space-0-5);
 }
 
+/* Under a button at the right end of a toolbar: opened from its left edge
+   the menu ran into the edge of the window. */
+.group-by-menu--end {
+    left: auto;
+    right: 0;
+}
+
 .group-by-menu.hidden {
     display: none;
 }

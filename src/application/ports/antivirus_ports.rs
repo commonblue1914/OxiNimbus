@@ -124,6 +124,9 @@ pub enum UploadDoor {
     ExternalMount,
     /// A reviewer accepting a suggested edit (M4).
     Suggestion,
+    /// A partner organization's server writing into a shared folder
+    /// (`/ocm/dav`, M4).
+    Partner,
 }
 
 impl UploadDoor {
@@ -142,6 +145,7 @@ impl UploadDoor {
             Self::Collab => "collab",
             Self::ExternalMount => "external_mount",
             Self::Suggestion => "suggestion",
+            Self::Partner => "partner",
         }
     }
 }

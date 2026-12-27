@@ -253,6 +253,32 @@ pub trait DriveRepository: Send + Sync + 'static {
         folder_id: Uuid,
     ) -> Result<crate::domain::entities::drive::DrivePolicies, DriveRepositoryError>;
 
+    /// The policies of the drive a grantable resource sits in, whatever
+    /// its kind. Calendars, address books and playlists live outside the
+    /// drive hierarchy (top-level per user), so no drive policy applies
+    /// to them and they get the default, permissive bag.
+    ///
+    /// Every place that gates a grant by drive policy loads the bag
+    /// here, so "which drive answers for this resource" is one rule
+    /// (`grant_handler::create_grant`, `PartnerShareService::send`).
+    async fn policies_for_resource(
+        &self,
+        resource: crate::domain::services::authorization::Resource,
+    ) -> Result<crate::domain::entities::drive::DrivePolicies, DriveRepositoryError> {
+        use crate::domain::services::authorization::Resource;
+        match resource {
+            Resource::File(id) => self.get_policies_for_file(id).await,
+            Resource::Folder(id) => self.get_policies_for_folder(id).await,
+            Resource::Drive(id) => self
+                .get_by_id(id)
+                .await
+                .map(|found| found.drive.typed_policies()),
+            Resource::Calendar(_) | Resource::AddressBook(_) | Resource::Playlist(_) => {
+                Ok(crate::domain::entities::drive::DrivePolicies::default())
+            }
+        }
+    }
+
     /// Resolve a file's owning drive id + its drive's policies in one
     /// round-trip. Used by D5 `forbid_cross_drive_move` enforcement —
     /// the move-file service needs both pieces (drive id to compare

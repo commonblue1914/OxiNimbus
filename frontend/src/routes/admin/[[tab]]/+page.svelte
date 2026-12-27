@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { page } from '$app/state';
 	import { resolve } from '$app/paths';
+	import { copyText } from '$lib/utils/clipboard';
 	import { errorMessage, errorToast } from '$lib/utils/errors';
 	import { isAtLeastAdmin, isOwner } from '$lib/utils/roles';
 	import {
@@ -104,6 +105,8 @@
 	import AdminDrivePoliciesPanel from '$lib/components/AdminDrivePoliciesPanel.svelte';
 	import SecureViewSettingsCard from '$lib/components/admin/SecureViewSettingsCard.svelte';
 	import CommentSettingsCard from '$lib/components/admin/CommentSettingsCard.svelte';
+	import PartnerOrganizationsCard from '$lib/components/admin/PartnerOrganizationsCard.svelte';
+	import PartnerBadge from '$lib/components/partners/share/PartnerBadge.svelte';
 	import Icon from '$lib/icons/Icon.svelte';
 	import {
 		setCacheRecommended,
@@ -179,7 +182,7 @@
 	function openDeleteUser(u: FullUser) {
 		deleteUserModal = {
 			userId: u.user.id,
-			username: u.user.username || u.user.email,
+			username: accountName(u),
 			email: u.user.email
 		};
 		deleteUserEmailInput = '';
@@ -280,7 +283,8 @@
 		carddav: 'CardDAV',
 		nextcloud: 'NextCloud compatibility',
 		markdown_collab: 'Markdown collaborative editing',
-		shared_worker_bus: 'Shared-worker message bus'
+		shared_worker_bus: 'Shared-worker message bus',
+		partner_sharing: 'Sharing with partner organizations'
 	};
 	const featureRows = $derived.by<FeatureRow[]>(() => {
 		const raw = serverConfig.features as unknown as Record<string, boolean>;
@@ -1410,15 +1414,6 @@
 		}
 	}
 
-	async function copyText(text: string) {
-		try {
-			await navigator.clipboard.writeText(text);
-			ui.notify(t('common.copied', 'Copied to clipboard'), 'success');
-		} catch {
-			ui.notify(t('common.copy_failed', 'Copy failed'), 'error');
-		}
-	}
-
 	/** True when a settings field is locked by an OXICLOUD_* env var. */
 	function isEnvLocked(overrides: string[] | undefined, field: string): boolean {
 		return Array.isArray(overrides) && overrides.includes(field);
@@ -1431,6 +1426,20 @@
 	/** OIDC/SSO-provisioned account (no local password to reset). */
 	function isOidcUser(u: FullUser): boolean {
 		return u.federation_kind === 'oidc';
+	}
+	/** The account that stands for a person at a partner organization, so that
+	 *  a share can point at them. Nobody signs in to it, and the server refuses
+	 *  to make a member of it. */
+	function isPartnerPerson(u: FullUser): boolean {
+		return u.federation_kind === 'ocm';
+	}
+	/** What a row's menu and the delete dialog call the account: as its row
+	 *  does. A partner's person has no username and a made-up address. */
+	function accountName(u: FullUser): string {
+		const person = isPartnerPerson(u)
+			? [u.user.given_name, u.user.family_name].filter(Boolean).join(' ')
+			: '';
+		return person || u.user.username || u.user.email;
 	}
 	/** Used-quota percentage (0 when unlimited) for the per-user progress bar. */
 	function quotaPct(u: FullUser): number {
@@ -1586,12 +1595,14 @@
 		const ownerRow = isOwner(u.user.role);
 
 		if (u.user.is_external) {
-			actions.push({
-				key: 'promote-internal',
-				label: t('admin.promote_to_internal_title', 'Promote to internal user'),
-				icon: 'user-plus',
-				run: () => void promoteExternal(u)
-			});
+			if (!isPartnerPerson(u)) {
+				actions.push({
+					key: 'promote-internal',
+					label: t('admin.promote_to_internal_title', 'Promote to internal user'),
+					icon: 'user-plus',
+					run: () => void promoteExternal(u)
+				});
+			}
 		} else {
 			actions.push({
 				key: 'quota',
@@ -4076,8 +4087,8 @@
 				<div class="user-vignette-cell">
 					<UserVignette
 						userId={u.user.id}
-						fallbackLabel={u.user.username || u.user.email}
-						fallbackSublabel={u.user.email}
+						fallbackLabel={accountName(u)}
+						fallbackSublabel={isPartnerPerson(u) ? undefined : u.user.email}
 					/>
 					{#if isSelf(u)}
 						<span class="section-chip section-chip--self">{t('admin.you_badge', 'you')}</span>
@@ -4194,7 +4205,10 @@
 						<span class="section-chip__label">{t('admin.opaque_envelope', 'envelope')}</span>
 					</span>
 				{/if}
-				{#if !isOidcUser(u) && !u.has_password && !u.opaque_registered}
+				{#if isPartnerPerson(u)}
+					<!-- No way in at all: "mail" below would be false. -->
+					<PartnerBadge organization={u.federation_issuer ?? undefined} />
+				{:else if !isOidcUser(u) && !u.has_password && !u.opaque_registered}
 					<!--
 						`mail` chip — user's only login path is a
 						magic-link to their mailbox. Renamed from
@@ -4297,11 +4311,7 @@
 				<div class="actions actions--user">
 					<ActionMenu
 						items={userActions(u)}
-						label={t(
-							'admin.user_actions',
-							{ name: u.user.username ?? u.user.email },
-							'Actions for {{name}}'
-						)}
+						label={t('admin.user_actions', { name: accountName(u) }, 'Actions for {{name}}')}
 						testId={`admin-user-actions-${u.user.id}`}
 					/>
 				</div>
@@ -4714,6 +4724,9 @@
 		     `loaded[tab]` dispatch entry for this tab. -->
 		<SecureViewSettingsCard />
 		<CommentSettingsCard />
+		{#if serverConfig.features.partner_sharing}
+			<PartnerOrganizationsCard />
+		{/if}
 		<AdminDrivePoliciesPanel />
 	{:else if tab === 'jobs'}
 		<AdminJobsPanel />

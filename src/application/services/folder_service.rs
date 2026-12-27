@@ -1553,6 +1553,7 @@ impl FolderService {
                         granted_by: g.granted_by,
                         granted_at: g.granted_at,
                         expires_at: g.expires_at,
+                        is_partner: g.is_partner,
                     }))
                 })
                 .collect();

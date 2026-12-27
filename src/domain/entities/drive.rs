@@ -691,6 +691,53 @@ impl DrivePolicies {
             "This drive does not allow external sharing.",
         ))
     }
+
+    /// Everything this drive's policies say about giving ONE subject a
+    /// role on ONE file or folder in it: [`Self::refuse_sharing`], then
+    /// [`Self::refuse_external_sharing`]. Drive membership is a
+    /// different act and does not come here.
+    ///
+    /// One function because there are two callers, and they must not
+    /// drift: `grant_handler::create_grant` once its subject is
+    /// resolved, and `PartnerShareService::send` for a share with a
+    /// partner organization's person — which is reached by every door
+    /// that can write such a grant (`POST /api/grants` and
+    /// `PUT /api/grants/role`). The second door used to reach the
+    /// partner's server with no policy read at all.
+    pub fn refuse_item_grant(&self, ctx: ItemGrantGateContext) -> Result<(), DomainError> {
+        self.refuse_sharing(SharingGateContext {
+            caller_id: ctx.caller_id,
+            resource_type: ctx.resource_type,
+            resource_id: ctx.resource_id,
+        })?;
+        self.refuse_external_sharing(
+            ctx.subject,
+            ctx.subject_is_external,
+            ExternalSharingGateContext {
+                caller_id: ctx.caller_id,
+                stage: ctx.stage,
+                drive_id: None,
+                resource_type: Some(ctx.resource_type),
+                resource_id: Some(ctx.resource_id),
+            },
+        )
+    }
+}
+
+/// Audit / identity context for [`DrivePolicies::refuse_item_grant`].
+#[derive(Debug, Clone, Copy)]
+pub struct ItemGrantGateContext {
+    pub caller_id: Uuid,
+    pub subject: Subject,
+    /// Whether the subject is a user from outside the organization. A
+    /// partner's person always is (`users_ocm_shape`).
+    pub subject_is_external: bool,
+    /// The `stage` of the `forbid_external_sharing` audit line:
+    /// `"late_user"` (create_grant) or `"partner_share"`.
+    pub stage: &'static str,
+    /// `"file"` or `"folder"`.
+    pub resource_type: &'static str,
+    pub resource_id: Uuid,
 }
 
 /// Audit / identity context for [`DrivePolicies::refuse_owner_role_change`].
@@ -767,11 +814,56 @@ pub struct ExternalSharingGateContext {
     pub caller_id: Uuid,
     /// Distinguishes the call site for log aggregators. Known values
     /// today: `"late_user"` (grant_handler), `"drive_member"`
-    /// (set_member_role). New entry points pick a fresh string.
+    /// (set_member_role), `"partner_share"` (a share with a partner
+    /// organization's person). New entry points pick a fresh string.
     pub stage: &'static str,
     pub drive_id: Option<Uuid>,
     pub resource_type: Option<&'static str>,
     pub resource_id: Option<Uuid>,
+}
+
+#[cfg(test)]
+mod item_grant_gate_tests {
+    use super::*;
+
+    fn ctx(subject_is_external: bool) -> ItemGrantGateContext {
+        ItemGrantGateContext {
+            caller_id: Uuid::nil(),
+            subject: Subject::User(Uuid::nil()),
+            subject_is_external,
+            stage: "partner_share",
+            resource_type: "file",
+            resource_id: Uuid::nil(),
+        }
+    }
+
+    // The one function a share with a partner organization's person is
+    // checked by. `PUT /api/grants/role` reached the partner's server
+    // without either policy being read; if this stops applying one of
+    // them, that door is open again.
+    #[test]
+    fn an_item_grant_is_refused_by_either_sharing_policy() {
+        assert!(
+            DrivePolicies::default()
+                .refuse_item_grant(ctx(true))
+                .is_ok()
+        );
+
+        let no_sharing = DrivePolicies {
+            forbid_sharing: true,
+            ..Default::default()
+        };
+        assert!(no_sharing.refuse_item_grant(ctx(false)).is_err());
+        assert!(no_sharing.refuse_item_grant(ctx(true)).is_err());
+
+        let no_external = DrivePolicies {
+            forbid_external_sharing: true,
+            ..Default::default()
+        };
+        assert!(no_external.refuse_item_grant(ctx(true)).is_err());
+        // A colleague is still fine on such a drive.
+        assert!(no_external.refuse_item_grant(ctx(false)).is_ok());
+    }
 }
 
 #[cfg(test)]

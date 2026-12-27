@@ -6,10 +6,13 @@ vi.mock('$lib/stores/ui.svelte', () => ({ ui }));
 // `errorMessage` as well as `errorToast`: `useAsyncAction` renders the inline
 // error through it, so a mock without it throws "No export is defined" on the
 // FAILURE path only — invisible until a test exercises a refused grant.
-vi.mock('$lib/utils/errors', () => ({
-	errorToast: vi.fn(),
-	errorMessage: (e: unknown) => (e instanceof Error ? e.message : String(e))
-}));
+// The REAL `errorMessage`, not a stand-in that returns the message: the real
+// one swaps a typed server answer for a general sentence, and a stand-in hid
+// that this is what happened to every refusal about a partner contact.
+vi.mock('$lib/utils/errors', async (original) => {
+	const real = await original<typeof import('$lib/utils/errors')>();
+	return { errorToast: vi.fn(), errorMessage: real.errorMessage };
+});
 vi.mock('$lib/api/endpoints/shares', () => ({
 	copyShareLink: vi.fn(),
 	createShare: vi.fn(),
@@ -45,12 +48,29 @@ vi.mock('$lib/stores/drives.svelte', () => ({ drives: drivesStore }));
 // Whether the organization has secure view on: the dialog asks on open and
 // offers "Secure view" by it. Off unless a test says otherwise.
 vi.mock('$lib/api/endpoints/secureView', () => ({ fetchSecureViewStatus: vi.fn() }));
+// The caller's contacts at partner organizations. Only asked for where the
+// operator switched partner sharing on; see the section at the end.
+vi.mock('$lib/api/endpoints/partners', () => ({ listPartnerContacts: vi.fn() }));
+// The account behind a person's grant: where the name of a person at a
+// partner organization comes from once they are no contact of the caller's.
+vi.mock('$lib/api/endpoints/users', () => ({ resolveUser: vi.fn() }));
 
+import { ApiError } from '$lib/api/client';
 import { createShare, listSharesForItem } from '$lib/api/endpoints/shares';
-import { createGrant, fetchGrantsForResource } from '$lib/api/endpoints/grants';
+import {
+	createGrant,
+	fetchGrantsForResource,
+	revokeGrant,
+	updateGrantRole
+} from '$lib/api/endpoints/grants';
 import { getFolderAncestorsWithGrants } from '$lib/api/endpoints/folders';
+import { listPartnerContacts, type PartnerContactDto } from '$lib/api/endpoints/partners';
 import { searchRecipients } from '$lib/api/endpoints/recipients';
 import { fetchSecureViewStatus } from '$lib/api/endpoints/secureView';
+import { resolveUser } from '$lib/api/endpoints/users';
+import { errorToast } from '$lib/utils/errors';
+import { serverConfig } from '$lib/stores/serverConfig.svelte';
+import { session } from '$lib/stores/session.svelte';
 import ShareDialog from './ShareDialog.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -136,6 +156,19 @@ beforeEach(() => {
 		effective_links: []
 	});
 	drivesStore.drives = [];
+	// Partner sharing as the operator ships it: off, with a signed-out
+	// session. Every test above this file's last section runs like that, and
+	// the stores are real, so one test's switch must not reach the next.
+	serverConfig.features = { ...serverConfig.features, partner_sharing: false };
+	session.me = null;
+	m(listPartnerContacts).mockResolvedValue([]);
+	m(resolveUser).mockResolvedValue(null);
+	// `clearAllMocks` keeps a queued `…Once` answer that a failing test never
+	// used up, and the next test to share would get it in place of its own:
+	// one regression then reads as two. Every test that grants or changes a
+	// role sets its own answer, so starting each from none loses nothing.
+	m(createGrant).mockReset();
+	m(updateGrantRole).mockReset();
 });
 
 // ── Drive policy applied to the link form ──────────────────────────────
@@ -795,4 +828,636 @@ it('shows an existing secure viewer as one, with the switch off', async () => {
 	expect(select.value).toBe('secure_viewer');
 	expect([...select.options].map((o) => o.value)).toContain('secure_viewer');
 	expect(screen.getAllByText('Secure view').length).toBeGreaterThan(0);
+});
+
+// ── Sharing with a contact at a partner organization ───────────────────
+//
+// Where the operator switched partner sharing on, the picker also offers the
+// caller's contacts at partner organizations, and a contact is shared with
+// through the dialog's ordinary path: their id is a user subject and
+// `createGrant` writes the grant. What is pinned here is everything the
+// dialog adds around that path, because each piece fails quietly: a group
+// that shows where the feature is off, a role the server refuses, a toast
+// that claims an email nobody sent.
+//
+// The stores are real (`serverConfig`, `session`); only the request is
+// mocked. Made-up people at made-up organizations.
+
+function contact(over: Partial<PartnerContactDto> = {}): PartnerContactDto {
+	return {
+		id: 'c-ada',
+		name: 'Ada Lindqvist',
+		email: 'ada@aurora.example',
+		partner_id: 'p-aurora',
+		partner_host: 'cloud.aurora.example',
+		partner_name: 'Aurora GmbH',
+		usable: true,
+		created_at: '2026-12-01T09:00:00Z',
+		...over
+	};
+}
+const ada = contact();
+const bo = contact({
+	id: 'c-bo',
+	name: 'Bo Tanaka',
+	email: 'bo@borealis.example',
+	partner_id: 'p-borealis',
+	partner_host: 'files.borealis.example',
+	partner_name: 'Borealis Ltd'
+});
+/** Ada's access as the grants endpoint reports it: a user grant that says
+ *  its subject is a person at a partner organization. */
+const adaGrant = {
+	id: 'g-ada',
+	subject: { type: 'user', id: 'c-ada' },
+	role: 'viewer',
+	is_partner: true
+};
+
+function switchPartnerSharingOn() {
+	serverConfig.features = { ...serverConfig.features, partner_sharing: true };
+}
+
+/** Open the dialog with partner sharing on and these contacts loaded. */
+async function openWithContacts(
+	contacts: PartnerContactDto[] = [ada, bo],
+	target: { id: string; name: string; kind: 'file' | 'folder' } = item
+) {
+	switchPartnerSharingOn();
+	m(listPartnerContacts).mockResolvedValue(contacts);
+	// Earlier tests leave their own directory answer behind (`clearAllMocks`
+	// keeps implementations); these start from a directory that finds nobody.
+	m(searchRecipients).mockResolvedValue([]);
+	const view = render(ShareDialog, { props: { open: true, item: target } });
+	await screen.findByTestId('share-dialog-search-input');
+	await waitFor(() => expect(listPartnerContacts).toHaveBeenCalled());
+	return view;
+}
+
+async function typeQuery(text: string) {
+	await fireEvent.input(screen.getByTestId('share-dialog-search-input'), {
+		target: { value: text }
+	});
+}
+
+function findContactRow(id: string) {
+	return screen.findByTestId(`share-dialog-partner-result-${id}`, undefined, { timeout: 2_000 });
+}
+
+/** Search for a contact and queue them. */
+async function pickContact(typed: string, id: string) {
+	m(searchRecipients).mockResolvedValue([]);
+	await typeQuery(typed);
+	await fireEvent.click(await findContactRow(id));
+}
+
+function optionValues(select: HTMLElement): string[] {
+	return [...(select as HTMLSelectElement).options].map((o) => o.value);
+}
+
+// THE pin for "off means absent". Partner sharing is off unless the operator
+// turned it on, and then every partner route answers 404: a dialog that asked
+// anyway would log a failed request on every share, and one that drew the
+// group would offer people the server refuses. The contact list is stubbed
+// with a match on purpose, so this fails on the GATE and not on an empty
+// list; the colleague arriving proves the search ran to its end.
+it('asks for no contacts and offers none while partner sharing is off', async () => {
+	m(listPartnerContacts).mockResolvedValue([ada]);
+	m(searchRecipients).mockResolvedValue([{ type: 'user', id: 'u1', label: 'Adam' }]);
+	render(ShareDialog, { props: { open: true, item } });
+	await screen.findByTestId('share-dialog-search-input');
+
+	await typeQuery('ada');
+
+	await screen.findByTestId('share-dialog-result-user-u1', undefined, { timeout: 2_000 });
+	expect(listPartnerContacts).not.toHaveBeenCalled();
+	expect(screen.queryByTestId('share-dialog-partner-group')).toBeNull();
+	expect(screen.queryByTestId('share-dialog-partner-result-c-ada')).toBeNull();
+	expect(screen.queryByTestId('share-dialog-partner-manage-link')).toBeNull();
+});
+
+// A guest is refused by every partner route (403), feature on or not. Asking
+// on their behalf would be a refused request per opening, and a group in
+// their picker would be contacts they can never have.
+it('asks for no contacts on behalf of an external user', async () => {
+	switchPartnerSharingOn();
+	session.me = { full: { user: { id: 'guest-1', is_external: true } } } as never;
+	m(listPartnerContacts).mockResolvedValue([ada]);
+	m(searchRecipients).mockResolvedValue([{ type: 'user', id: 'u1', label: 'Adam' }]);
+	render(ShareDialog, { props: { open: true, item } });
+	await screen.findByTestId('share-dialog-search-input');
+
+	await typeQuery('ada');
+
+	await screen.findByTestId('share-dialog-result-user-u1', undefined, { timeout: 2_000 });
+	expect(listPartnerContacts).not.toHaveBeenCalled();
+	expect(screen.queryByTestId('share-dialog-partner-group')).toBeNull();
+});
+
+// Only a file or a folder can be shared with a partner; the server answers
+// 403 for a drive. The same dialog manages drive members, so without this
+// gate a contact would be offered as a drive member and refused on [Add].
+it('offers no contacts when the thing being shared is a drive', async () => {
+	switchPartnerSharingOn();
+	m(listPartnerContacts).mockResolvedValue([ada]);
+	m(searchRecipients).mockResolvedValue([{ type: 'user', id: 'u1', label: 'Adam' }]);
+	render(ShareDialog, {
+		props: {
+			open: true,
+			item: { id: 'd1', name: 'Team', kind: 'drive' as const },
+			allowLinks: false
+		}
+	});
+	await screen.findByTestId('share-dialog-search-input');
+
+	await typeQuery('ada');
+
+	await screen.findByTestId('share-dialog-result-user-u1', undefined, { timeout: 2_000 });
+	expect(listPartnerContacts).not.toHaveBeenCalled();
+	expect(screen.queryByTestId('share-dialog-partner-group')).toBeNull();
+});
+
+// The contacts are an addition to this dialog. If their request fails (the
+// switch went off under an open tab, the network dropped) the dialog must
+// still open, list who has access and find colleagues: no toast, no group.
+it('still opens and searches when the contacts cannot be loaded', async () => {
+	switchPartnerSharingOn();
+	m(listPartnerContacts).mockRejectedValue(new Error('Not found'));
+	m(searchRecipients).mockResolvedValue([{ type: 'user', id: 'u1', label: 'Adam' }]);
+	render(ShareDialog, { props: { open: true, item } });
+	await screen.findByTestId('share-dialog-search-input');
+	await waitFor(() => expect(listPartnerContacts).toHaveBeenCalled());
+
+	await typeQuery('ada');
+
+	await screen.findByTestId('share-dialog-result-user-u1', undefined, { timeout: 2_000 });
+	expect(screen.queryByTestId('share-dialog-partner-group')).toBeNull();
+	expect(fetchGrantsForResource).toHaveBeenCalledWith('file', 'f1');
+	expect(errorToast).not.toHaveBeenCalled();
+});
+
+// The contact list belongs to the person, not to the item. Clicking through
+// to the folder an inherited grant lives on re-points the dialog without
+// closing it; loading the contacts again each time would be a request per
+// click for a list that cannot have changed.
+it('loads the contacts once for an opening, however often it is re-pointed', async () => {
+	const view = await openWithContacts([ada], folderItem);
+
+	await view.rerender({ item: { id: 'fold2', name: 'Other', kind: 'folder' as const } });
+
+	await waitFor(() => expect(fetchGrantsForResource).toHaveBeenCalledWith('folder', 'fold2'));
+	expect(listPartnerContacts).toHaveBeenCalledTimes(1);
+});
+
+// A contact is found by their organization as well as by their name (here in
+// another letter case), and is set apart from colleagues: own group, the
+// organization beside the name, the "Partner" mark. Without the mark a person
+// outside the organization is one more name in a list read at typing speed.
+it('offers a contact found by their organization, in a group of their own', async () => {
+	await openWithContacts();
+
+	await typeQuery('AURORA');
+
+	const row = await findContactRow('c-ada');
+	expect(screen.getByTestId('share-dialog-partner-group').textContent).toContain(
+		'Partner contacts'
+	);
+	expect(row.textContent).toContain('Ada Lindqvist');
+	expect(row.textContent).toContain('Aurora GmbH');
+	expect(row.querySelector('.partner-badge')?.textContent).toBe('Partner');
+	// Bo is at Borealis: the query is a filter, not a switch that lists everyone.
+	expect(screen.queryByTestId('share-dialog-partner-result-c-bo')).toBeNull();
+	// The way to the page where contacts are invited and removed.
+	expect(screen.getByTestId('share-dialog-partner-manage-link').getAttribute('href')).toContain(
+		'/partners'
+	);
+});
+
+// While a partner is paused the server refuses every share with its people.
+// Their contacts stay listed (hidden, they would look deleted) but cannot be
+// queued, and the row says why. A pickable row here would end in a refusal
+// after [Add], for a reason the dialog knew all along.
+it('lists a paused partner’s contact, disabled, and does not queue it', async () => {
+	await openWithContacts([contact({ ...bo, usable: false })]);
+
+	await typeQuery('bo');
+
+	const row = (await findContactRow('c-bo')) as HTMLButtonElement;
+	expect(row.disabled).toBe(true);
+	expect(row.textContent).toContain('Borealis Ltd');
+	expect(row.textContent).toContain('Sharing with this person is paused');
+
+	await fireEvent.click(row);
+
+	expect(screen.queryByTestId('share-dialog-selected')).toBeNull();
+	expect(screen.queryByTestId('share-dialog-add-btn')).toBeNull();
+});
+
+// Someone who already has a grant here is not offered again, colleague or
+// contact: the row to change their role is on screen, and a second pick would
+// look like it did nothing. The partner group goes through the same filter
+// as the directory's results; this pins that it was not left out of it.
+it('does not offer a contact who already has access here', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([adaGrant]);
+	await openWithContacts();
+	await screen.findByTestId('share-dialog-member-partner-c-ada');
+	m(searchRecipients).mockResolvedValue([{ type: 'user', id: 'u1', label: 'Adam' }]);
+
+	await typeQuery('ada');
+
+	await screen.findByTestId('share-dialog-result-user-u1', undefined, { timeout: 2_000 });
+	expect(screen.queryByTestId('share-dialog-partner-result-c-ada')).toBeNull();
+});
+
+// THE path: a contact's id goes to `createGrant` as a user subject, exactly
+// like a colleague's, and the server does the rest. Three things ride on it.
+// The roles: the server refuses all but view and edit, so "Can manage" and
+// "Secure view" (switched on here, so it WOULD be offered for a colleague)
+// must not be choices. The message: it says where the person will find the
+// item. And the email: this server sends them none, so the answer's mail
+// outcome (planted here; the real server sends an empty list) must not become
+// "1 notified by email".
+it('shares with a contact as with anyone, at view or edit, and claims no email', async () => {
+	m(fetchSecureViewStatus).mockResolvedValue(true);
+	m(createGrant).mockResolvedValueOnce({
+		grants: [],
+		notification: { total_recipients: 1, outcomes: [{ kind: 'sent' }] }
+	});
+	await openWithContacts();
+	await waitFor(() => expect(fetchSecureViewStatus).toHaveBeenCalled());
+	await pickContact('lindq', 'c-ada');
+
+	const editor = await screen.findByTestId('share-dialog-role-editor-btn');
+	expect(screen.getByTestId('share-dialog-role-viewer-btn')).toBeTruthy();
+	expect(screen.queryByTestId('share-dialog-role-owner-btn')).toBeNull();
+	expect(screen.queryByTestId('share-dialog-role-commenter-btn')).toBeNull();
+	expect(screen.queryByTestId('share-dialog-role-secure_viewer-btn')).toBeNull();
+	// The queue marks them too: the last look before [Add].
+	expect(
+		screen.getByTestId('share-dialog-pick-user-c-ada').querySelector('.partner-badge')
+	).not.toBeNull();
+
+	await fireEvent.click(editor);
+	await fireEvent.click(screen.getByTestId('share-dialog-add-btn'));
+
+	await waitFor(() =>
+		expect(createGrant).toHaveBeenCalledWith(
+			{ type: 'user', id: 'c-ada' },
+			{ type: 'file', id: 'f1' },
+			'editor',
+			null
+		)
+	);
+	await waitFor(() =>
+		expect(ui.notify).toHaveBeenCalledWith(
+			'Shared. Ada Lindqvist will see it in their own cloud at Aurora GmbH.',
+			'success'
+		)
+	);
+	expect(ui.notify).toHaveBeenCalledTimes(1);
+});
+
+// One role serves the whole queue. A colleague queued at "Can manage" and a
+// contact added after them would otherwise go out together at a role the
+// server refuses for the contact, so half the queue fails for a reason that
+// was knowable. The choice narrows for everyone, falls back to the safest
+// role rather than keep one no longer on screen, and a line says why.
+it('narrows the role for the whole queue once a contact joins it', async () => {
+	m(createGrant).mockResolvedValue({ notification: { outcomes: [] } });
+	await openWithContacts();
+	await pickRecipient('u1', 'Alice');
+	const manage = await screen.findByTestId('share-dialog-role-owner-btn');
+	await fireEvent.click(manage);
+	await waitFor(() => expect(manage.getAttribute('aria-checked')).toBe('true'));
+	expect(screen.queryByTestId('share-dialog-partner-note')).toBeNull();
+
+	await pickContact('lindq', 'c-ada');
+
+	await waitFor(() => expect(screen.queryByTestId('share-dialog-role-owner-btn')).toBeNull());
+	expect(screen.getByTestId('share-dialog-role-viewer-btn').getAttribute('aria-checked')).toBe(
+		'true'
+	);
+	expect(screen.getByTestId('share-dialog-partner-note').textContent).toContain(
+		'can only view or edit'
+	);
+
+	await fireEvent.click(screen.getByTestId('share-dialog-add-btn'));
+
+	await waitFor(() => expect(createGrant).toHaveBeenCalledTimes(2));
+	expect(m(createGrant).mock.calls.map((call) => call[2])).toEqual(['viewer', 'viewer']);
+});
+
+// A refusal for a contact ("that organization is switched off", "invite them
+// first") is the server's own sentence and belongs where the dialog shows any
+// refused grant: inline, under the queue. Nothing else may move: the contact
+// stays queued for a retry and no success is announced.
+//
+// Typed as the server types it (403, AccessDenied). The app's general wording
+// for that type is "You don't have permission to do that", which is false
+// here (the person may share; the partner is switched off) and is what the
+// dialog showed until the contact's refusal was kept as written.
+it('shows a refusal for a contact in the server’s words and keeps them queued', async () => {
+	m(createGrant).mockRejectedValueOnce(
+		new ApiError(
+			403,
+			'Forbidden',
+			'/api/grants',
+			'AccessDenied',
+			'Sharing with that organization is switched off at the moment.'
+		)
+	);
+	await openWithContacts();
+	await pickContact('lindq', 'c-ada');
+
+	await fireEvent.click(await screen.findByTestId('share-dialog-add-btn'));
+
+	await waitFor(() =>
+		expect(screen.getByRole('alert').textContent?.trim()).toBe(
+			'Sharing with that organization is switched off at the moment.'
+		)
+	);
+	expect(screen.getByTestId('share-dialog-pick-user-c-ada')).toBeTruthy();
+	expect(ui.notify).not.toHaveBeenCalled();
+});
+
+// The control for the pin above: a colleague's refusal is worded as it always
+// was. Keeping the server's sentence is for partner contacts only, where the
+// server writes it for the person; for everyone else the general wording
+// stays, so this change cannot alter what the dialog says about a colleague.
+it('words a refusal for a colleague as before', async () => {
+	m(createGrant).mockRejectedValueOnce(
+		new ApiError(403, 'Forbidden', '/api/grants', 'AccessDenied', 'role_grants: caller lacks Share')
+	);
+	await openWithContacts();
+	await pickRecipient('u1', 'Alice');
+
+	await fireEvent.click(await screen.findByTestId('share-dialog-add-btn'));
+
+	await waitFor(() =>
+		expect(screen.getByRole('alert').textContent?.trim()).toBe(
+			"You don't have permission to do that."
+		)
+	);
+});
+
+// In the list of people with access, a person at a partner organization is
+// marked, with the organization, offered view and edit only, and without
+// "Notify by email" (this server has no mailbox for them). The colleague
+// beside them is the control: they stay exactly as they were, with every role
+// and the notify button.
+it('marks a contact among the people with access and leaves the others as they were', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([
+		adaGrant,
+		{ id: 'g-col', subject: { type: 'user', id: 'u-colleague' }, role: 'viewer' }
+	]);
+	await openWithContacts();
+
+	const name = await screen.findByTestId('share-dialog-member-partner-c-ada');
+	const row = name.closest('li') as HTMLElement;
+	await waitFor(() => expect(row.textContent).toContain('Aurora GmbH'));
+	expect(row.textContent).toContain('Ada Lindqvist');
+	expect(row.querySelector('.partner-badge')?.textContent).toBe('Partner');
+	expect(optionValues(screen.getByTestId('share-dialog-member-role-user-c-ada'))).toEqual([
+		'editor',
+		'viewer'
+	]);
+	expect(screen.queryByTestId('share-dialog-member-notify-user-c-ada')).toBeNull();
+
+	expect(screen.queryByTestId('share-dialog-member-partner-u-colleague')).toBeNull();
+	expect(optionValues(screen.getByTestId('share-dialog-member-role-user-u-colleague'))).toContain(
+		'owner'
+	);
+	expect(screen.getByTestId('share-dialog-member-notify-user-u-colleague')).toBeTruthy();
+});
+
+// Pin: a contact who was removed. The share stays, but the dialog knew a
+// partner's person only by finding them among the contacts: the row turned
+// into an ordinary guest's, named by a made-up address, with every role on
+// offer (all but two refused) and "Notify by email" to that address. The
+// grant's own `is_partner` decides now, for direct and for inherited access,
+// and the name comes from the account behind the grant.
+it('still marks someone whose contact was removed, direct or inherited', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([adaGrant]);
+	m(getFolderAncestorsWithGrants).mockResolvedValue({
+		...chainWithInherited,
+		effective_grants: [
+			{
+				id: 'g-bo',
+				subject: { type: 'user', id: 'c-bo' },
+				role: 'viewer',
+				resource: { type: 'folder', id: 'p1' },
+				is_partner: true
+			}
+		],
+		effective_links: []
+	});
+	m(resolveUser).mockImplementation(async (id: string) =>
+		id === 'c-ada'
+			? {
+					id,
+					name: 'Ada Lindqvist (cloud.aurora.example)',
+					email: '',
+					image: null,
+					isExternal: true,
+					isOnline: false,
+					partner: { name: 'Ada Lindqvist', host: 'cloud.aurora.example' }
+				}
+			: null
+	);
+	await openWithContacts([], folderItem);
+
+	const name = await screen.findByTestId('share-dialog-member-partner-c-ada');
+	await waitFor(() => expect(name.textContent).toBe('Ada Lindqvist'));
+	expect(screen.getByTestId('share-dialog-member-partner-c-ada-org').textContent).toBe(
+		'cloud.aurora.example'
+	);
+	const row = name.closest('li') as HTMLElement;
+	expect(row.querySelector('.partner-badge')?.textContent).toBe('Partner');
+	expect(optionValues(screen.getByTestId('share-dialog-member-role-user-c-ada'))).toEqual([
+		'editor',
+		'viewer'
+	]);
+	expect(screen.queryByTestId('share-dialog-member-notify-user-c-ada')).toBeNull();
+
+	// Shared by a colleague one folder up: no contact, no account to see.
+	const inherited = screen.getByTestId('share-dialog-member-partner-c-bo');
+	await waitFor(() => expect(inherited.textContent).toBe('Someone at a partner organization'));
+	expect(inherited.closest('li')?.querySelector('.partner-badge')).not.toBeNull();
+});
+
+// Changing a contact's role and removing them are the ordinary calls with the
+// ordinary subject: the server takes the share back from the partner itself.
+// A separate path for contacts would be a second place for either to break.
+it('changes and removes a contact’s access through the ordinary calls', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([adaGrant]);
+	m(updateGrantRole).mockResolvedValue(undefined);
+	m(revokeGrant).mockResolvedValue(undefined);
+	await openWithContacts();
+	await screen.findByTestId('share-dialog-member-partner-c-ada');
+
+	await fireEvent.change(screen.getByTestId('share-dialog-member-role-user-c-ada'), {
+		target: { value: 'editor' }
+	});
+
+	await waitFor(() =>
+		expect(updateGrantRole).toHaveBeenCalledWith(
+			{ type: 'user', id: 'c-ada' },
+			{ type: 'file', id: 'f1' },
+			'editor',
+			null
+		)
+	);
+
+	await fireEvent.click(await screen.findByTestId('share-dialog-member-remove-user-c-ada'));
+
+	await waitFor(() => expect(revokeGrant).toHaveBeenCalledWith('g-ada'));
+});
+
+// A refused change on a contact's row is said out loud, in the server's own
+// sentence. The server writes a contact's change of role the way it writes a
+// new share and refuses it the same way (403, AccessDenied); through the
+// general toast every such refusal read "You don't have permission to do
+// that", which is false when the partner is merely switched off. The earlier
+// pin rejected with a plain `Error` into a mocked `errorToast`, so it could
+// not see which words reached the person.
+it('reports a refused change on a contact’s row in the server’s words', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([adaGrant]);
+	m(updateGrantRole).mockRejectedValueOnce(
+		new ApiError(
+			403,
+			'Forbidden',
+			'/api/grants/role',
+			'AccessDenied',
+			'Sharing with that organization is switched off at the moment.'
+		)
+	);
+	await openWithContacts();
+	await screen.findByTestId('share-dialog-member-partner-c-ada');
+
+	await fireEvent.change(screen.getByTestId('share-dialog-member-role-user-c-ada'), {
+		target: { value: 'editor' }
+	});
+
+	await waitFor(() =>
+		expect(ui.notify).toHaveBeenCalledWith(
+			'Sharing with that organization is switched off at the moment.',
+			'error'
+		)
+	);
+	expect(errorToast).not.toHaveBeenCalled();
+});
+
+// Pin: what a refused change leaves behind. The picker kept the role that was
+// picked, so the list said "Can edit" of someone who still only views. And
+// the refusal here is the one a role change can get since the server asks the
+// drive's rules for it too (405): its sentence is shown as written.
+it('puts the picker back to the role they have when a change is refused', async () => {
+	m(fetchGrantsForResource).mockResolvedValue([adaGrant]);
+	m(updateGrantRole).mockRejectedValueOnce(
+		new ApiError(
+			405,
+			'Method Not Allowed',
+			'/api/grants/role',
+			'UnsupportedOperation',
+			'This drive does not allow per-resource sharing.'
+		)
+	);
+	await openWithContacts();
+	const picker = (await screen.findByTestId(
+		'share-dialog-member-role-user-c-ada'
+	)) as HTMLSelectElement;
+
+	await fireEvent.change(picker, { target: { value: 'editor' } });
+
+	await waitFor(() =>
+		expect(ui.notify).toHaveBeenCalledWith(
+			'This drive does not allow per-resource sharing.',
+			'error'
+		)
+	);
+	await waitFor(() => expect(picker.value).toBe('viewer'));
+});
+
+// The control for the wording of those two: a refused change on a colleague's row goes
+// through the general toast with the error as it came, exactly as before.
+// Without it, the contact's wording could leak onto every row and print the
+// server's internal reason for an ordinary refusal.
+it('reports a refused change on a colleague’s row through the general toast', async () => {
+	const refusal = new ApiError(
+		403,
+		'Forbidden',
+		'/api/grants/role',
+		'AccessDenied',
+		'role_grants: caller lacks Share'
+	);
+	m(fetchGrantsForResource).mockResolvedValue([
+		{ id: 'g-col', subject: { type: 'user', id: 'u-colleague' }, role: 'viewer' }
+	]);
+	m(updateGrantRole).mockRejectedValueOnce(refusal);
+	await openWithContacts();
+
+	await fireEvent.change(await screen.findByTestId('share-dialog-member-role-user-u-colleague'), {
+		target: { value: 'editor' }
+	});
+
+	await waitFor(() => expect(errorToast).toHaveBeenCalledWith(refusal));
+	expect(ui.notify).not.toHaveBeenCalled();
+});
+
+// Should the directory ever return the account behind a contact, the person
+// must not be listed twice, once as a colleague and once as a partner: the
+// plain row would let them be picked with nothing saying who they are.
+it('lists a contact once, as a partner, when the directory knows them too', async () => {
+	await openWithContacts();
+	m(searchRecipients).mockResolvedValue([
+		{ type: 'user', id: 'c-ada', label: 'Ada Lindqvist' },
+		{ type: 'user', id: 'u1', label: 'Adam' }
+	]);
+
+	await typeQuery('ada');
+
+	await findContactRow('c-ada');
+	expect(screen.getByTestId('share-dialog-result-user-u1')).toBeTruthy();
+	expect(screen.queryByTestId('share-dialog-result-user-c-ada')).toBeNull();
+});
+
+// Pin: a contact's address typed in full. The directory does not own it, so
+// the search adds its "Invite by email" row for it, and picking that row
+// makes a GUEST ACCOUNT here for someone who is already a contact: a second
+// account for one person, shared with by mail where their own organization
+// should carry the share. The contact is the offer and the invitation is
+// not, in whatever letter case the address was typed or pasted. The row is
+// stubbed as the real search answers it (the address in lower case).
+it('offers the contact, not "Invite by email", for a contact’s address typed in full', async () => {
+	await openWithContacts();
+	m(searchRecipients).mockResolvedValue([
+		{ type: 'email', id: 'ada@aurora.example', label: 'ada@aurora.example' }
+	]);
+
+	await typeQuery('Ada@Aurora.Example');
+
+	const row = await findContactRow('c-ada');
+	expect(row.textContent).toContain('Ada Lindqvist');
+	expect(screen.queryByTestId('share-dialog-result-email-ada@aurora.example')).toBeNull();
+	expect(screen.queryByText('Invite by email')).toBeNull();
+});
+
+// The other half: only a contact's own address loses the invitation. Somebody
+// else at the same organization is nobody's contact yet, and inviting them by
+// email is exactly what the dialog did before partner sharing existed.
+it('still offers "Invite by email" for an address that is no contact’s', async () => {
+	await openWithContacts();
+	m(searchRecipients).mockResolvedValue([
+		{ type: 'email', id: 'new@aurora.example', label: 'new@aurora.example' }
+	]);
+
+	await typeQuery('new@aurora.example');
+
+	const invite = await screen.findByTestId(
+		'share-dialog-result-email-new@aurora.example',
+		undefined,
+		{ timeout: 2_000 }
+	);
+	expect(invite.textContent).toContain('Invite by email');
+	expect(screen.queryByTestId('share-dialog-partner-group')).toBeNull();
 });

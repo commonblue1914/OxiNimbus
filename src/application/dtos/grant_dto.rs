@@ -287,6 +287,12 @@ pub struct GrantDto {
     pub granted_at: chrono::DateTime<chrono::Utc>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The subject is a person at a partner organization: they use the
+    /// item through their own server, can be a viewer or an editor of it
+    /// and nothing else, and cannot be sent an email from here. Stays
+    /// `true` when no member has that person as a contact any more.
+    /// Always `false` for groups and tokens.
+    pub is_partner: bool,
 }
 
 impl From<Grant> for GrantDto {
@@ -299,6 +305,7 @@ impl From<Grant> for GrantDto {
             granted_by: g.granted_by,
             granted_at: g.granted_at,
             expires_at: g.expires_at,
+            is_partner: g.is_partner,
         }
     }
 }
@@ -339,6 +346,10 @@ pub enum NotifyOutcomeDto {
     /// - `"recipient_opted_out"`  — user toggled `notify_on_share = false`
     /// - `"operator_disabled"`    — `OXICLOUD_NOTIFY_INTERNAL_USERS_ON_SHARE=false`
     /// - `"no_email"`             — user row has no email on file
+    /// - `"account_inactive"`     — the account is switched off
+    /// - `"partner_account"`      — a person at a partner organization: the
+    ///   account stands in for them here and has no mailbox. Their own
+    ///   server tells them
     /// - `"oidc_only_no_email"`   — OIDC-only user with no email claim
     /// - `"subject_is_token"`     — anonymous link share (the surface
     ///   that creates the grant or the `/notify` endpoint maps this to 409)
@@ -716,6 +727,10 @@ pub struct OutgoingResourceGrantDto {
     /// email" (internal).
     #[serde(default)]
     pub is_external: bool,
+    /// The subject is a person at a partner organization, see
+    /// `GrantDto.is_partner`. Such a subject is `is_external` as well;
+    /// this is the one to ask first.
+    pub is_partner: bool,
 }
 
 /// One item in the my-shares list.
@@ -757,6 +772,7 @@ mod wire_shape_tests {
             granted_by: Uuid::nil(),
             granted_at: epoch_to_datetime(1_700_000_000),
             expires_at: Some(epoch_to_datetime(1_700_086_400)),
+            is_partner: false,
         }
     }
 

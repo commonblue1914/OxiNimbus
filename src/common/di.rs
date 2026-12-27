@@ -1908,6 +1908,176 @@ impl AppServiceFactory {
         }
     }
 
+    /// The services behind sharing with partner organizations, or the
+    /// reason the server cannot offer it as configured.
+    ///
+    /// Three things have to hold, and each failure stops the boot with a
+    /// sentence an operator can act on, because a partner feature that
+    /// starts and then cannot reach or be reached fails where nobody looks:
+    ///
+    /// * `OXICLOUD_BASE_URL` is set. People here are known to partners as
+    ///   `id@<its host>` and partners call back to it, so a guessed
+    ///   address (`http://0.0.0.0:8086`) would be handed out as identity.
+    /// * It is `https://`, unless the operator listed this very host with
+    ///   `http://` in `OXICLOUD_OCM_INTERNAL_HOSTS` (a test rig, an
+    ///   intranet behind another layer). Share secrets travel on it.
+    /// * The key that seals partners' secrets can be read, or there is
+    ///   nothing sealed yet and one can be made. A server whose database
+    ///   holds sealed secrets never makes itself a new key: it could not
+    ///   open them, and the start would look clean
+    ///   (`ocm_secrets::OcmSecrets::load`).
+    ///
+    /// Every start says which key is in use, by its fingerprint, and says
+    /// so loudly when stored secrets were sealed with another.
+    #[allow(clippy::too_many_arguments)]
+    async fn build_partner_services(
+        &self,
+        pool: Arc<PgPool>,
+        maintenance_pool: Arc<PgPool>,
+        lifecycle: Arc<crate::application::services::user_lifecycle_service::UserLifecycleService>,
+        authz: Arc<crate::infrastructure::services::pg_acl_engine::PgAclEngine>,
+        // The instance `AppState` holds: a share with a partner's person
+        // is checked against the drive's policies in the service.
+        drive_repo: Arc<dyn DriveRepository>,
+        tenant_directory: Arc<dyn crate::application::ports::tenant_ports::TenantDirectoryPort>,
+        notifications: Option<
+            Arc<crate::application::services::notification_application_service::NotificationApplicationService>,
+        >,
+    ) -> Result<
+        (
+            Arc<crate::application::services::partner_service::PartnerService>,
+            Arc<crate::application::services::partner_share_service::PartnerShareService>,
+        ),
+        DomainError,
+    > {
+        use crate::infrastructure::services::ocm_http::{OcmHttp, OwnServer, parse_internal_hosts};
+        let refuse =
+            |message: String| DomainError::new(ErrorKind::InvalidInput, "Partners", message);
+
+        if std::env::var("OXICLOUD_BASE_URL").map_or(true, |v| v.trim().is_empty()) {
+            return Err(refuse(
+                "OXICLOUD_ENABLE_OCM needs OXICLOUD_BASE_URL: the address partner organizations \
+                 reach this server at, and the one its people are known by"
+                    .into(),
+            ));
+        }
+        let multi_tenant = crate::common::tenant_context::is_multi_tenant();
+        let internal_hosts = parse_internal_hosts(&self.config.ocm.internal_hosts, multi_tenant)
+            .map_err(|e| refuse(format!("OXICLOUD_OCM_INTERNAL_HOSTS: {e}")))?;
+
+        // Where another organization on this server is reached: the
+        // listener itself. `server_host` is an address literal (the
+        // listener refuses anything else); the port is the listener's.
+        let bind_ip = self
+            .config
+            .server_host
+            .trim()
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .unwrap_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
+        let own = OwnServer::new(
+            &self.config.base_url(),
+            &self.config.base_path,
+            std::net::SocketAddr::new(bind_ip, self.config.server_port),
+        )
+        .map_err(|e| refuse(format!("OXICLOUD_BASE_URL: {e}")))?;
+        own.require_secure(&internal_hosts).map_err(refuse)?;
+
+        let repo = Arc::new(
+            crate::infrastructure::repositories::pg::ocm_pg_repository::OcmPgRepository::new(
+                pool.clone(),
+                maintenance_pool,
+            ),
+        );
+        // Which keys the secrets already stored were sealed with, asked
+        // BEFORE the key is loaded: with anything sealed, a missing key is
+        // an error and not a reason to make one. Not being able to ask is
+        // an error too; "nothing sealed" must be known, not assumed.
+        let sealed_with =
+            crate::common::tenant_context::platform_scope(repo.sealed_key_fingerprints())
+                .await
+                .map_err(|e| {
+                    refuse(format!(
+                        "the key for partners' share secrets: could not read which key the \
+                         stored secrets were sealed with: {e}"
+                    ))
+                })?;
+        let (secrets, key_source) = crate::infrastructure::services::ocm_secrets::OcmSecrets::load(
+            self.config.ocm.secret_key.as_deref(),
+            &self.storage_path,
+            &sealed_with,
+        )
+        .map_err(|e| refuse(format!("the key for partners' share secrets: {e}")))?;
+        let key_fingerprint = secrets.fingerprint_text();
+        if key_source == crate::infrastructure::services::ocm_secrets::KeySource::Created {
+            // Once per install, and worth a line an operator sees at the
+            // default log level: this file is now the only copy of what
+            // opens every share a partner sends here.
+            tracing::warn!(
+                target: "oxicloud::ocm",
+                fingerprint = %key_fingerprint,
+                file = %crate::infrastructure::services::ocm_secrets::key_file(&self.storage_path)
+                    .display(),
+                "a key for partners' share secrets was created; back this file up with the \
+                 database, or set OXICLOUD_OCM_SECRET_KEY where the storage directory is not kept"
+            );
+        }
+        let cannot_open = secrets.cannot_open(&sealed_with);
+        if !cannot_open.is_empty() {
+            // The server starts: the shares sealed with this key, and
+            // everything else, work. But members who open one of the
+            // others get an error, and an operator must not learn that
+            // from them. Same event as the failure at the moment of use
+            // (`PartnerShareService::secret_of`).
+            tracing::error!(
+                target: "audit",
+                event = "ocm.secret_unreadable",
+                reason = "other_key",
+                key_fingerprint = %key_fingerprint,
+                sealed_with = %cannot_open.join(", "),
+                "partner key: shares received from partners are stored under another key than \
+                 the one in use and cannot be used; restore that key in OXICLOUD_OCM_SECRET_KEY \
+                 or the key file, or have the partners send those shares again"
+            );
+        }
+
+        // "Another organization on this server" exists only where there
+        // are several.
+        let directory = multi_tenant.then_some(tenant_directory);
+        let http = Arc::new(
+            OcmHttp::new(own, internal_hosts, directory.clone())
+                .map_err(|e| refuse(format!("HTTP client for partners: {e}")))?,
+        );
+        let users = Arc::new(crate::infrastructure::repositories::pg::UserPgRepository::new(pool));
+        let partners = Arc::new(
+            crate::application::services::partner_service::PartnerService::new(
+                repo,
+                http,
+                users.clone(),
+                lifecycle,
+                directory,
+            ),
+        );
+        let shares = Arc::new(
+            crate::application::services::partner_share_service::PartnerShareService::new(
+                partners.clone(),
+                Arc::new(secrets),
+                authz,
+                drive_repo,
+                users,
+                notifications,
+            ),
+        );
+        tracing::info!(
+            target: "oxicloud::ocm",
+            key_fingerprint = %key_fingerprint,
+            key_source = key_source.as_str(),
+            "sharing with partner organizations is on (Open Cloud Mesh)"
+        );
+        Ok((partners, shares))
+    }
+
     /// Builds the complete AppState using all factory services.
     ///
     /// This is the main entry point that replaces all manual logic in `main.rs`.
@@ -3199,6 +3369,9 @@ impl AppServiceFactory {
         let settings_repo_for_theme = Arc::new(
             crate::infrastructure::repositories::pg::SettingsPgRepository::new(pool.clone()),
         );
+        // Read before `bootstrap` is consumed below: the partner services
+        // are built for a serving process only.
+        let serving = matches!(bootstrap, Bootstrap::Serving);
         let theme = match bootstrap {
             Bootstrap::Serving => {
                 crate::application::services::theme_service::ThemeService::new(
@@ -3325,6 +3498,26 @@ impl AppServiceFactory {
                 ),
             )),
             org_unit_service: None,               // populated below (needs auth)
+            partner_service: None,                // populated below (needs auth)
+            partner_share_service: None,          // populated below (needs auth)
+            // 300 a minute for each caller of each organization: a
+            // partner's server sends one request per share or invitation.
+            // A caller is a client address, or another organization of
+            // this server (they all arrive from this machine's address;
+            // `ocm_handler::calling_party`). A fixed window: a partner
+            // calls all day, and must get a fresh budget each minute
+            // without first going quiet for one.
+            ocm_rate_limiter: Arc::new(
+                crate::interfaces::middleware::rate_limit::WindowLimiter::new(300, 60, 50_000),
+            ),
+            // 10 a minute for each member. Accepting an invitation is
+            // something a person does by hand, and each attempt is one
+            // call to the partner's server, counted there against this
+            // whole organization: far below that budget, so that one
+            // member cannot use it up for everyone else here.
+            partner_accept_rate_limiter: Arc::new(
+                crate::interfaces::middleware::rate_limit::WindowLimiter::new(10, 60, 50_000),
+            ),
             email_sender: None,                   // populated below
             mock_email_sender: None,              // populated below
             // Filled in below when a database path is configured.
@@ -3654,6 +3847,46 @@ impl AppServiceFactory {
         )
         .register(&app_state.core.job_registry)
         .await;
+        }
+
+        // Sharing with partner organizations (M4). Off unless the operator
+        // turns it on; then it must be able to work, or the server does
+        // not start (`build_partner_services` says what is missing).
+        // Built after the notification service: a share that arrives rings
+        // the recipient's bell, and a `None` here would drop that silently
+        // (tests/multitenant/83_partner_sharing.hurl reads the bell).
+        //
+        // Not for the spec generator, which turns every feature on: it has
+        // no public address to check and must not write a key file. The
+        // routes are mounted either way (they answer 404 without the
+        // services), so the published operations do not depend on this.
+        if self.config.features.enable_ocm && serving {
+            let (Some(lifecycle), Some(db_pool), Some(maintenance_pool)) = (
+                user_lifecycle_handle.clone(),
+                app_state.db_pool.clone(),
+                app_state.maintenance_pool.clone(),
+            ) else {
+                return Err(DomainError::new(
+                    ErrorKind::InvalidInput,
+                    "Partners",
+                    "OXICLOUD_ENABLE_OCM needs sign-in to be enabled (OXICLOUD_ENABLE_AUTH)",
+                ));
+            };
+            let (partners, shares) = self
+                .build_partner_services(
+                    db_pool,
+                    maintenance_pool,
+                    lifecycle,
+                    app_state.authorization.clone(),
+                    app_state.drive_repo.clone(),
+                    app_state.tenant_directory.clone(),
+                    app_state.notification_service.clone(),
+                )
+                .await?;
+            // Takes back what was never delivered, retries proofs.
+            shares.clone().spawn_housekeeping();
+            app_state.partner_service = Some(partners);
+            app_state.partner_share_service = Some(shares);
         }
 
         // Ops banner expiry sweep. Removes banners whose
@@ -5180,6 +5413,24 @@ pub struct AppState {
     /// administer. Wired post-DI because it needs the auth service.
     pub org_unit_service:
         Option<Arc<crate::application::services::org_unit_service::OrgUnitService>>,
+    /// Sharing with partner organizations (M4, Open Cloud Mesh): the
+    /// partner list, invitations and contacts. `None` while
+    /// `OXICLOUD_ENABLE_OCM` is off; every partner route then answers 404.
+    /// See `docs/architecture/partner-sharing.md`.
+    pub partner_service:
+        Option<Arc<crate::application::services::partner_service::PartnerService>>,
+    /// Shares sent to and received from partners' people, and the check
+    /// behind the `/ocm/dav` door. `None` together with `partner_service`.
+    pub partner_share_service:
+        Option<Arc<crate::application::services::partner_share_service::PartnerShareService>>,
+    /// One budget per organization and calling party (a client address,
+    /// or another organization of this server) for the addresses a
+    /// partner's server calls without a session (`/ocm/*`, discovery).
+    pub ocm_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
+    /// Per member: `POST /api/partners/invites/accept`, each of which
+    /// calls the partner's server.
+    pub partner_accept_rate_limiter:
+        Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
     /// Outbound transactional email — `None` when `OXICLOUD_SMTP_HOST` is
     /// empty. Endpoints that need email (magic-link invite, login-via-email)
     /// must return 503 when this is `None` rather than silently dropping

@@ -1492,7 +1492,8 @@ impl UserRepository for UserPgRepository {
                 given_name, family_name, email_verified_at, preferred_locale, notify_on_share,
                 ui_preferences
             FROM auth.users
-            WHERE federation_issuer = $1 AND federation_subject = $2
+            WHERE federation_kind = 'oidc'
+              AND federation_issuer = $1 AND federation_subject = $2
             "#,
         )
         .bind(provider)

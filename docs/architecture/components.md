@@ -141,6 +141,36 @@ work it out. Rules: `delegated-administration.md`.
 | `components/organization/OrgPersonPicker.svelte` | Search-and-pick one person among those the caller can see. Used for a new administrator and for the person who takes over files. |
 | `components/organization/orgFormat.ts` | `personLabel`, `storageLabel`, `usagePercent`, `unitOptions` (the indented unit list every unit `<select>` uses, here and on `/groups`). |
 
+## Sharing with partner organizations
+
+Four surfaces of one feature, all absent unless the operator switched it on
+(`serverConfig.features.partner_sharing`) and, for members, never shown to a
+guest: `utils/partnerSharing` is the one place that rule is written. Server
+refusals in this feature are sentences for the person, shown as written
+through `utils/partnerErrors` rather than `errorMessage`. Names of people,
+organizations and items come from another organization and are rendered as
+text only. Design: `partner-sharing.md`.
+
+| Component | What it is |
+| --- | --- |
+| `components/admin/PartnerOrganizationsCard.svelte` | The administrator's partner list on the Drive Policies tab: owns the list, loads it once, and renders nothing (and asks nothing) when the feature is off. |
+| `components/admin/partners/PartnerAddressSection.svelte` | The address partners know this organization by, with Copy, the "Change" form behind a warning, and the ready-made entry for a partner that runs OpenCloud. |
+| `components/admin/partners/PartnerAddForm.svelte` | Approve an organization. Stays visible but disabled, with the reason, when nothing can be added. |
+| `components/admin/partners/PartnerTable.svelte` | The partner list and its row menu: check now, suspend or resume, edit, remove. Suspend and remove ask in a dialog first. |
+| `components/admin/partners/PartnerDetailFields.svelte` | The name and end-date fields, shared by the add form and the edit dialog so the two cannot drift. |
+| `components/admin/partners/partnerFormat.ts` | `partnerState` (active / suspended / ended), `lastCheckProblem`, and the end-date helpers `endOfDayIso`, `endDayProblem`, `dayOf`. |
+| `components/partners/contacts/PartnerContactsCard.svelte` | A member's contacts at partner organizations on `/partners`, with removal on a confirming click. |
+| `components/partners/contacts/PartnerInvitesSection.svelte` | "Invite someone" and the invitations nobody has answered yet: two cards that share the count of open invitations. |
+| `components/partners/contacts/PartnerInviteResult.svelte` | A new invitation's code, shown this once, with the link as text to copy (never an anchor). |
+| `components/partners/contacts/PartnerInviteArrival.svelte` | The question an invitation link opens: Accept or Not now. Opening the link accepts nothing. |
+| `components/partners/contacts/PartnerAcceptCard.svelte` | Accept an invitation from a pasted code. |
+| `components/partners/contacts/PartnerPanel.svelte` | The highlighted panel for something that waits for the person and has buttons (`Banner` is text only). `focusOnMount` for a panel that takes the place of what was just pressed. |
+| `components/partners/contacts/partnerContactsFormat.ts` | `contactLabel`, `contactPartnerLabel` (how a contact and their organization are named, here and in the share dialog), `inviteExpiryLabel`, `isWebLink`, `hostToShow`, and reading an invitation out of an address. |
+| `components/partners/share/PartnerBadge.svelte` | The small "Partner" mark beside a person at a partner organization, in the share dialog's results, queue and access list, and on a share with such a person on "Shared by me" (`/shared`). |
+| `components/partners/PartnerSharesPanel.svelte` | "Shared by partner organizations", the card above the list on `/shared-with-me`: accept, decline, open, remove. Draws nothing when nothing was received. |
+| `components/partners/browser/PartnerBreadcrumb.svelte` | The trail inside a partner's share, drawn from the names in the address. Not `FolderBreadcrumb`, which asks this server for ancestors by id; it borrows the same `breadcrumb-*` styles. |
+| `components/partners/browser/partnerShares.ts` | What the card and the browser (`/partner-shares/{id}/…`) share: route parameters for a place inside a share, `sharedByLabel` (also the bell's wording), `accessLabel`, `folderNameProblem`, `sortedItems`. |
+
 ## Navigation helpers
 
 | Component | What it is |
@@ -162,7 +192,11 @@ work it out. Rules: `delegated-administration.md`.
   auto-scroll, shared by the files browser's drag-and-drop and
   `GestureList`'s pointer drag), `menuKeyboard`, `dragModifiers`, `errors`,
   `appPath`, `grantFormat` (`shareRoles()`: the one role list for every
-  sharing surface), `secureView` (which shares are view-only).
+  sharing surface), `secureView` (which shares are view-only), `clipboard`
+  (`copyText`: copy and say how it went), `partnerSharing` (who gets
+  sharing with partner organizations at all), `partnerErrors` (a refusal
+  of that feature, in the server's words), `partnerContacts` (partner
+  contacts as a sharing surface offers them: matching, the two roles).
 - **`icons/Icon.svelte`** — the only way to render an icon; names come from
   the generated Font Awesome registry.
 

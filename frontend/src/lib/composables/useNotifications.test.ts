@@ -7,7 +7,12 @@ vi.mock('$lib/api/endpoints/notifications', async (original) => ({
 	markAllNotificationsRead: vi.fn(async () => undefined)
 }));
 
-import { markEverythingRead, mergeById, notifications } from './useNotifications.svelte';
+import {
+	markEverythingRead,
+	mergeById,
+	notifications,
+	summaryFor
+} from './useNotifications.svelte';
 import { markAllNotificationsRead } from '$lib/api/endpoints/notifications';
 import { ui } from '$lib/stores/ui.svelte';
 import type { Notification } from '$lib/api/types';
@@ -86,5 +91,42 @@ describe('markEverythingRead', () => {
 		// The server has to be told, or the next fetch brings the rows back
 		// unread on every other device.
 		await vi.waitFor(() => expect(markAllNotificationsRead).toHaveBeenCalled());
+	});
+});
+
+describe('summaryFor: a share from a partner organization', () => {
+	const share = (payload: Record<string, unknown>): Notification => ({
+		id: 'n1',
+		kind: 'partner_share_received',
+		payload,
+		created_at: '2026-12-20T09:00:00Z',
+		read_at: null
+	});
+
+	// The toast that announces a new bell row is built from this string. A
+	// kind with no sentence of its own reads "Notification
+	// (partner_share_received).": an internal name shown to the person, at
+	// the one moment the share is brought to their attention.
+	it('says who shared what, like the bell row it announces', () => {
+		expect(
+			summaryFor(
+				share({
+					share_id: 's1',
+					name: 'Q3 plans',
+					resource_type: 'folder',
+					sender_name: 'Ada Lindqvist',
+					partner_name: 'Aurora GmbH'
+				})
+			)
+		).toBe('Ada Lindqvist at Aurora GmbH shared "Q3 plans" with you.');
+	});
+
+	// The names were written by another organization. A payload that lacks
+	// one keeps the general line: cast and interpolated as it came, the toast
+	// would read "undefined at undefined shared …".
+	it('keeps the general line for a payload it cannot read', () => {
+		const text = summaryFor(share({ share_id: 's1', name: 'Q3 plans' }));
+		expect(text).toBe('Notification (partner_share_received).');
+		expect(text).not.toContain('undefined');
 	});
 });

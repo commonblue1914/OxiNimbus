@@ -3,6 +3,7 @@
 	import Icon from '$lib/icons/Icon.svelte';
 	import SelfAvatar from '$lib/components/SelfAvatar.svelte';
 	import { isAtLeastAdmin } from '$lib/utils/roles';
+	import { partnerSharingAvailable } from '$lib/utils/partnerSharing';
 	import { i18n, LANGUAGES, setLocale, t, type Locale } from '$lib/i18n/index.svelte';
 	import { orgAccess } from '$lib/stores/orgAccess.svelte';
 	import { session } from '$lib/stores/session.svelte';
@@ -30,6 +31,11 @@
 		if (userId && !isAdmin && !session.isExternalUser) void orgAccess.refresh();
 	});
 	const managesOrganization = $derived(isAdmin || orgAccess.enabled);
+
+	// Contacts at partner organizations are every member's own, so the role
+	// does not matter. The entry exists only where the operator turned the
+	// feature on, and never for a guest: the server refuses them.
+	const hasPartnerContacts = $derived(partnerSharingAvailable());
 
 	const THEMES: { mode: Theme; icon: string; label: string }[] = [
 		{ mode: 'light', icon: 'sun', label: t('user_menu.theme.light', 'Light') },
@@ -139,6 +145,17 @@
 	>
 		<Icon name="user-group" />
 		<span>{t('user_menu.manage_groups', 'Manage groups')}</span>
+	</a>
+{/if}
+{#if hasPartnerContacts}
+	<a
+		class="user-menu-item"
+		href={resolve('/partners')}
+		data-testid="appshell-user-menu-partners-item"
+		onclick={onNavigate}
+	>
+		<Icon name="building-circle-check" />
+		<span>{t('user_menu.partner_contacts', 'Partner contacts')}</span>
 	</a>
 {/if}
 <a

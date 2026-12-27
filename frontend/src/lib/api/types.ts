@@ -768,7 +768,10 @@ export const NOTIFICATION_KIND = {
 	COMMENT_MENTIONED: 'comment_mentioned',
 	COMMENT_REPLIED: 'comment_replied',
 	SUGGESTION_CREATED: 'suggestion_created',
-	SUGGESTION_DECIDED: 'suggestion_decided'
+	SUGGESTION_DECIDED: 'suggestion_decided',
+	// A person at a partner organization shared something (payload:
+	// `PartnerSharePayload`).
+	PARTNER_SHARE_RECEIVED: 'partner_share_received'
 } as const;
 
 // `share_granted` notification payload. Authoritative on the

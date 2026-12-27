@@ -496,6 +496,49 @@ organization other than the default one could not manage its own groups.
 Details: [Organizational Units and Delegated Administration](/architecture/delegated-administration).
 Gate step 82 covers it.
 
+## Partner organizations (M4)
+
+Sharing with partner organizations (`OXICLOUD_ENABLE_OCM`, off by
+default) is not switched off in this mode: two organizations of one
+server become partners exactly as two servers do, each by the other's
+hostname. Nothing passes between them in memory. A call to a partner
+that is another organization here goes to this process's own listener
+with the partner's name in `Host`, and comes in through the tenant
+layer like any request for that organization.
+
+- Every `ocm.*` table is tenant-scoped under row-level security with
+  composite foreign keys: a partner, a contact, an invitation, a sent
+  and a received share are always one organization's. A stand-in
+  account for a partner's person is a user of the organization that
+  knows them, and of no other.
+- Each organization chooses its **address for partners** from its own
+  registered hostnames. It is stored, never taken from a later
+  request's `Host`.
+- The tenant layer opens `/.well-known/ocm`, `/ocm-provider`,
+  `/ocm/shares`, `/ocm/notifications`, `/ocm/invite-accepted` and
+  `/ocm/dav` on every tenant's hostname. A share id or secret of one
+  organization presented on another's hostname is an unknown share
+  (`401`), like one that does not exist.
+- An operator's `OXICLOUD_OCM_INTERNAL_HOSTS` entry names the
+  organization it applies to, so one organization's exception to the
+  public-address rule is not another's.
+- The key that seals received secrets is the server's, and each sealed
+  value is bound to its organization's id: copied into another
+  organization's row it does not open.
+- Such a call arrives from this machine's own address whichever
+  organization makes it. So that the budgets at a partner's door are
+  each caller's own, it carries the calling organization's id and a
+  token only this process has, and is counted as that organization
+  ([Partner sharing § Limits](partner-sharing.md#limits-and-housekeeping)).
+- The housekeeping pass runs once per organization that has partners,
+  in that organization's scope. The organizations are handled side by
+  side with a bound and a time limit each, so one organization's slow
+  partner does not hold up another organization's pass
+  ([Partner sharing § Limits](partner-sharing.md#limits-and-housekeeping)).
+
+Details: [Sharing with Partner Organizations](/architecture/partner-sharing).
+Gate steps 83 and 84 cover it.
+
 ## Last connection, SSO invitations, countries (upstream sync, 2026-12)
 
 What came in with OxiCloud main d6c1f821, and how it sits with tenants:

@@ -12,12 +12,45 @@ OXICLOUD_ENABLE_USER_STORAGE_QUOTAS=true
 
 1. Each user has a `storage_quota` field (in bytes, `0` = unlimited)
 2. On every file upload, the current usage is checked against the quota
-3. If the upload would exceed the quota, it's rejected with a `413 Payload Too Large` error
+3. If the upload would exceed the quota, it's rejected with `507 Insufficient Storage` (`QuotaExceeded`)
 4. Admins can view and set quotas via the admin panel or API
 
 ## Usage Calculation
 
 The storage usage service recalculates logical usage from the user's home folder tree and sums file sizes recursively. Directory entries are skipped and the final value is written back to `auth.users.storage_used`.
+
+Between two recalculations (the `usage_reconcile` job) an upload
+adds its size right away, to the drive and to **the user who owns the
+personal drive it lands in, whoever made the upload**: a colleague or an
+external editor writing into somebody else's folder, or a person at a
+partner organization writing through a share. A shared drive counts
+towards no user.
+
+## Whose limit an upload must fit
+
+Every upload, by whichever protocol, asks one gate
+(`StorageUsageService::check_upload_quotas` by drive,
+`check_upload_quotas_by_folder` by folder; one query). In this order:
+
+1. the limit of **whoever uploads**;
+2. the limit of **the drive's owner**, when the drive is somebody else's
+   personal one: that is who the bytes are charged to;
+3. the **drive's** own cap;
+4. the [organization's quota](#tenant-quota).
+
+The owner's limit was not asked for at first. A colleague with room to
+spare, or an account without a limit of its own (every external person,
+a partner's included), could take the owner past theirs by any amount,
+and the pruning that follows deleted every old version the owner had
+without making the file fit. The refusal names no figures ("The owner of
+this folder does not have enough storage space left for this file"):
+they are not the uploader's to read. As with the other limits, only
+current files count, so a write that fits beside them is taken and the
+owner's **oldest versions give way** to it, whoever wrote.
+
+Copies, moves and restores from the trash ask as before: copies and
+moves the drive's cap and the organization's quota, a restore the limit
+of whoever restores as well.
 
 ## API
 
@@ -79,7 +112,7 @@ migration `20261208000000_tenant_quotas.sql`.
   no figures, the totals are the organisation's) and audit
   `tenancy.quota_exceeded`, reason `tenant_quota`. A refusal by the
   narrower limits is audited as `storage.quota_exceeded`, reasons
-  `user_quota` and `drive_quota`.
+  `user_quota`, `owner_quota` (with `owner_id`) and `drive_quota`.
 - **History gives way, as for the other quotas:** once a write lands and
   the tenant stores more than its quota, `storage.tenant_quota_prune`
   deletes the tenant's **oldest versions across all its drives** until it

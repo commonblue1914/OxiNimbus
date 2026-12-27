@@ -747,6 +747,10 @@ HURL_FILES=( \
   # M4. Organizational units and delegated administration. Own users,
   # units and groups, deleted at the end; changes no tenant setting.
   "$API_DIR/org_units.hurl" \
+  # M4. Sharing with partner organizations is off on this server (the
+  # default): every door answers 404. Own user, deleted at the end. The
+  # feature switched on is tests/multitenant/83 and 84.
+  "$API_DIR/partners_off.hurl" \
   "$API_DIR/nc_second_user_setup.hurl" \
   "$API_DIR/nc_admin_views_other_user.hurl" \
   "$API_DIR/admin_user_ops.hurl" \

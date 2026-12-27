@@ -22,16 +22,24 @@
 	import { copyShareLink, deleteShare, getShareById, updateShare } from '$lib/api/endpoints/shares';
 	import { ensureResolvers, resolveLabel } from '$lib/api/endpoints/recipients';
 	import { fileInlineUrl } from '$lib/api/endpoints/files';
+	import type { PartnerContactDto } from '$lib/api/endpoints/partners';
 	import type { FileItem } from '$lib/api/types';
 	import type { GrantResourceType } from '$lib/api/endpoints/grants';
 	import Icon from '$lib/icons/Icon.svelte';
 	import ListToolbar from '$lib/components/ListToolbar.svelte';
 	import { lazyComponent } from '$lib/composables/lazyComponent.svelte';
 	import UserVignette from '$lib/components/UserVignette.svelte';
+	import PartnerIdentity from '$lib/components/partners/share/PartnerIdentity.svelte';
 	import type { OutgoingGrantOrderBy } from '$lib/api/generated/openapi/types.gen';
 	import { t } from '$lib/i18n/index.svelte';
 	import { ui } from '$lib/stores/ui.svelte';
 	import { fileIconKindClass, formatDate, iconNameFor } from '$lib/utils/display';
+	import {
+		loadPartnerContacts,
+		partnerContactFinder,
+		partnerRoleChoices
+	} from '$lib/utils/partnerContacts';
+	import { shareChangeRefused } from '$lib/utils/partnerErrors';
 	import { SharedLanesBuilder, type LaneGrouping } from '$lib/utils/sharedLanes';
 
 	type GroupBy = 'items' | 'sharedWith';
@@ -51,15 +59,37 @@
 		// viewer, by name (an index broke once "Can comment" was added).
 		return ROLES.find((x) => x.v === shown) ?? ROLES.find((x) => x.v === 'viewer') ?? ROLES[0];
 	}
+
+	// ── Shares with people at partner organizations ─────────────────────────
+	//
+	// A share with a person at a partner organization is an ordinary grant
+	// with a user subject, so it is listed here like any other. What differs
+	// is what can be done with it, as in the share dialog: the server takes
+	// only "view" and "edit" for such a person, and has no mailbox to notify
+	// them at.
+	//
+	// The grant says that its subject is one (`is_partner`). The caller's
+	// contacts only give the name and the organization. They used to decide
+	// both, and a contact who was removed keeps the shares made before: such a
+	// row lost its mark, offered every role, and offered an invitation email.
+	//
+	// Loaded once, in `onMount`, and only for someone who gets the feature
+	// (the loader asks). Empty otherwise, and after a failed load.
+	let partnerContacts = $state<PartnerContactDto[]>([]);
+	const findPartner = $derived(partnerContactFinder(partnerContacts));
+
 	/** One grant's role menu: "Secure view" where the server would accept
-	 *  it, and always for a grant that already holds it. */
+	 *  it, and always for a grant that already holds it. For a person at
+	 *  a partner organization, only what the server accepts for one. */
 	function roleChoicesFor(grant: OutgoingResourceGrant, item: OutgoingGrantItem) {
-		return offeredRoles(ROLES, {
+		const current = displayRole(grant.role);
+		const offered = offeredRoles(ROLES, {
 			kind: item.resource_type,
 			secureEnabled: secureView.enabled,
 			commentsEnabled: commentsFeature.enabled,
-			current: displayRole(grant.role)
+			current
 		});
+		return grant.is_partner ? partnerRoleChoices(offered, current) : offered;
 	}
 
 	let raw = $state<OutgoingGrantItem[]>([]);
@@ -189,7 +219,7 @@
 		key: string;
 		header:
 			| { kind: 'resource'; item: OutgoingGrantItem }
-			| { kind: 'user'; id: string }
+			| { kind: 'user'; id: string; isPartner: boolean }
 			| { kind: 'group'; id: string }
 			| { kind: 'linkPublic' }
 			| { kind: 'linkPassword' };
@@ -224,7 +254,7 @@
 								let header: Lane['header'];
 								if (grant.subject_type === 'user') {
 									key = `user:${grant.subject_id}`;
-									header = { kind: 'user', id: grant.subject_id };
+									header = { kind: 'user', id: grant.subject_id, isPartner: grant.is_partner };
 								} else if (grant.subject_type === 'group') {
 									key = `group:${grant.subject_id}`;
 									header = { kind: 'group', id: grant.subject_id };
@@ -367,6 +397,10 @@
 	}
 
 	// ── Per-grant actions ───────────────────────────────────────────────────
+	// A refused change of role or end date is worded by `shareChangeRefused`,
+	// the one function the share dialog's list uses too: the server's own
+	// sentence for a partner contact, the general toast for anyone else.
+
 	async function changeRole(g: OutgoingResourceGrant, item: OutgoingGrantItem, role: ShareRole) {
 		closeMenu();
 		if (g.role === role) return;
@@ -380,7 +414,7 @@
 			g.role = role;
 			raw = [...raw];
 		} catch (e) {
-			errorToast(e);
+			shareChangeRefused(e, g.is_partner);
 		}
 	}
 
@@ -396,7 +430,7 @@
 			g.expires_at = iso;
 			raw = [...raw];
 		} catch (e) {
-			errorToast(e);
+			shareChangeRefused(e, g.is_partner);
 		}
 	}
 
@@ -522,6 +556,8 @@
 		// Whether the role menus offer "Secure view".
 		void secureView.refresh();
 		void commentsFeature.refresh();
+		// Names for the people at partner organizations among them.
+		void loadPartnerContacts().then((list) => (partnerContacts = list));
 	});
 </script>
 
@@ -664,10 +700,21 @@
 						</button>
 					{:else if lane.header.kind === 'user'}
 						<span class="ms-lane__subject">
-							<UserVignette
-								userId={lane.header.id}
-								fallbackLabel={resolveLabel('user', lane.header.id)}
-							/>
+							{#if lane.header.isPartner}
+								<!-- The same component as on their row under "By files",
+								     so the mark and the organization are on the person
+								     in both groupings. -->
+								<PartnerIdentity
+									userId={lane.header.id}
+									contact={findPartner({ type: 'user', id: lane.header.id })}
+									testId={`shared-lane-partner-${lane.header.id}`}
+								/>
+							{:else}
+								<UserVignette
+									userId={lane.header.id}
+									fallbackLabel={resolveLabel('user', lane.header.id)}
+								/>
+							{/if}
 						</span>
 					{:else}
 						<span class="ms-lane__subject">
@@ -704,6 +751,12 @@
 										<Icon name={resourceIcon(item)} />
 										<span class="ms-row__name">{item.resource.name}</span>
 									</button>
+								{:else if grant.is_partner}
+									<PartnerIdentity
+										userId={grant.subject_id}
+										contact={findPartner({ type: 'user', id: grant.subject_id })}
+										testId={`shared-row-partner-${grant.grant_id}`}
+									/>
 								{:else if grant.subject_type === 'user'}
 									<UserVignette
 										userId={grant.subject_id}
@@ -778,20 +831,27 @@
 										onkeydown={(e) => e.key === 'Escape' && closeMenu()}
 									>
 										{#if grant.subject_type === 'user' || grant.subject_type === 'group'}
-											<button
-												class="ms-menu__item"
-												role="menuitem"
-												data-testid={`shared-notify-${grant.grant_id}`}
-												onclick={() => notify(grant)}
-											>
-												<Icon name="paper-plane" />
-												{grant.subject_type === 'group'
-													? t('myshares.notifyGroupMembers', 'Notify group members')
-													: grant.is_external
-														? t('myshares.resendInvitation', 'Resend invitation email')
-														: t('myshares.notifyByEmail', 'Notify by email')}
-											</button>
-											<div class="ms-menu__sep"></div>
+											<!-- No "Notify by email" or "Resend invitation email"
+											     for a partner's person, as in the share dialog:
+											     this server has no mailbox for them (their own
+											     server tells them), so the entry could only
+											     report that nobody was written to. -->
+											{#if !grant.is_partner}
+												<button
+													class="ms-menu__item"
+													role="menuitem"
+													data-testid={`shared-notify-${grant.grant_id}`}
+													onclick={() => notify(grant)}
+												>
+													<Icon name="paper-plane" />
+													{grant.subject_type === 'group'
+														? t('myshares.notifyGroupMembers', 'Notify group members')
+														: grant.is_external
+															? t('myshares.resendInvitation', 'Resend invitation email')
+															: t('myshares.notifyByEmail', 'Notify by email')}
+												</button>
+												<div class="ms-menu__sep"></div>
+											{/if}
 											{#each roleChoicesFor(grant, item) as r (r.v)}
 												<button
 													class="ms-menu__item"
@@ -1006,36 +1066,6 @@
 		gap: var(--space-2);
 		padding: var(--space-2) var(--space-3);
 		border-top: 1px solid var(--color-border-faint, var(--color-border));
-	}
-
-	/* Phones: identity + role pill + expiry chip + kebab in one line leaves
-	   the name with ~130px and wraps the chips off the row entirely on
-	   narrower screens. Give the identity the full first line. */
-	@media (width <= 640px) {
-		.ms-row {
-			flex-wrap: wrap;
-		}
-
-		/* No indent on a phone: the rows wrap here (identity takes a full
-		   line of its own), so 52px of leading whitespace would buy
-		   alignment with a header that is no longer beside it and cost the
-		   names the width they need. */
-		.ms-lane--resource .ms-row,
-		.ms-lane--subject .ms-row {
-			padding-left: var(--space-3);
-		}
-
-		.ms-row__identity {
-			flex: 1 1 100%;
-		}
-
-		.ms-kebab {
-			margin-left: auto;
-		}
-
-		.ms-lane__header {
-			flex-wrap: wrap;
-		}
 	}
 
 	.ms-row:first-child {
@@ -1282,5 +1312,39 @@
 		color: var(--color-text-light);
 		font-size: var(--text-xs);
 		font-weight: var(--weight-semibold, 600);
+	}
+
+	/* Phones: identity + role pill + expiry chip + kebab in one line leaves
+	   the name with ~130px and wraps the chips off the row entirely on
+	   narrower screens. Give the identity the full first line.
+
+	   Last in the sheet, and it has to stay last: a media query adds no
+	   weight to a rule, so a base rule for the same class further down wins.
+	   `.ms-row__identity` was one, and the names had no line of their own. */
+	@media (width <= 640px) {
+		.ms-row {
+			flex-wrap: wrap;
+		}
+
+		/* No indent on a phone: the rows wrap here (identity takes a full
+		   line of its own), so 52px of leading whitespace would buy
+		   alignment with a header that is no longer beside it and cost the
+		   names the width they need. */
+		.ms-lane--resource .ms-row,
+		.ms-lane--subject .ms-row {
+			padding-left: var(--space-3);
+		}
+
+		.ms-row__identity {
+			flex: 1 1 100%;
+		}
+
+		.ms-kebab {
+			margin-left: auto;
+		}
+
+		.ms-lane__header {
+			flex-wrap: wrap;
+		}
 	}
 </style>

@@ -3,8 +3,10 @@ import { apiErrorFromResponse, apiFetch, apiJson } from '$lib/api/client';
 import { getCsrfHeaders } from '$lib/api/csrf';
 import type { ItemType } from '$lib/api/types';
 import type {
+	GrantDto,
 	IncomingGrantOrderBy,
-	OutgoingGrantOrderBy
+	OutgoingGrantOrderBy,
+	OutgoingResourceGrantDto
 } from '$lib/api/generated/openapi/types.gen';
 import type { ResourceBody, ResourcePage } from './resources';
 
@@ -58,6 +60,10 @@ export interface Grant {
 	role: string;
 	resource: { type: GrantResourceType; id: string };
 	expires_at?: string | null;
+	/** The subject is a person at a partner organization. The server says so
+	 *  on the grant itself: it stays true once they are no longer one of the
+	 *  reader's contacts, or never were (somebody else shared with them). */
+	is_partner: GrantDto['is_partner'];
 }
 
 // ── Notification outcomes (PR N1/N2) ─────────────────────────────────────────
@@ -170,6 +176,9 @@ export interface OutgoingResourceGrant {
 	expires_at?: string | null;
 	has_password: boolean;
 	is_external: boolean;
+	/** The subject is a person at a partner organization (see `Grant`). Such
+	 *  a subject is `is_external` as well: ask this one first. */
+	is_partner: OutgoingResourceGrantDto['is_partner'];
 }
 
 export interface OutgoingGrantItem {

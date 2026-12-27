@@ -88,4 +88,20 @@ describe('useAsyncAction', () => {
 		});
 		expect(a.error).toBe('plain string');
 	});
+
+	// Pin: a caller's own wording is what lands in `error`. Partner sharing
+	// relies on it: its server refusals are sentences for the person, and
+	// through the default they came out as the general ones about files
+	// ("Not enough space…" for too many open invitations).
+	it('words the failure with the function it was given', async () => {
+		const refusal = new Error('raw');
+		const describe = vi.fn(() => 'In the feature’s own words.');
+		const a = useAsyncAction(describe);
+		const ok = await a.run(async () => {
+			throw refusal;
+		});
+		expect(ok).toBe(false);
+		expect(describe).toHaveBeenCalledWith(refusal);
+		expect(a.error).toBe('In the feature’s own words.');
+	});
 });
