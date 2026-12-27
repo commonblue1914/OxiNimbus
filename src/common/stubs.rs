@@ -191,7 +191,7 @@ impl FileWritePort for StubFileWritePort {
         _size: u64,
         _modified_at: Option<i64>,
         _caller_id: Uuid,
-        _expected_hash: Option<&str>,
+        _guard: crate::application::ports::storage_ports::ContentGuard<'_>,
     ) -> Result<(String, i64), DomainError> {
         Ok((String::new(), 0))
     }

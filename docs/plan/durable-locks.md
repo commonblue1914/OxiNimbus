@@ -1,6 +1,12 @@
 # Plan — Durable locks: surviving a restart without losing an edit
 
-**Status:** design captured 2026-10-17, **not started**. Found while reasoning
+**Status:** design captured 2026-10-17. **§1 done** in M4 (2026-12-27):
+Office editors' locks are rows in `storage.editor_locks` and also bind every
+other way of changing the file; see
+[Office Editors](../architecture/office-editors.md#locks). The table is not
+shared with WebDAV as sketched below, because the two have different keys
+(file id against path and depth). §2 is **not started**; what this page says
+about WOPI is how it was. Found while reasoning
 about whether a WOPI `Version` format change needed an interlock
 ([`normalize-file-dates.md`](normalize-file-dates.md) §2). It did not — because
 a deploy clears the lock table anyway. That answer is correct and the reason it
@@ -28,7 +34,7 @@ working hours while two people have the same document open.
 
 | phase | state |
 |---|---|
-| §1 persist WOPI locks | **NOT STARTED** |
+| §1 persist WOPI locks | **DONE** 2026-12-27, `storage.editor_locks` |
 | §2 persist WebDAV locks | **NOT STARTED** — same table, same wall-clock conversion |
 | §3 reclaim-on-boot and observability | **NOT STARTED** |
 
@@ -67,7 +73,7 @@ behave correctly; the *edit* is what is lost.
 
 ---
 
-## §1 — Persist WOPI locks **NOT STARTED**
+## §1 — Persist WOPI locks **DONE**
 
 ### `Instant` is the blocker, not the storage
 

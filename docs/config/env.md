@@ -433,19 +433,27 @@ See the [OIDC configuration guide](/config/oidc) for details.
 
 ## WOPI (Office Editing)
 
-See the [WOPI configuration guide](/config/wopi) for details.
+How to set up an editor, and what each of these means, is in the
+[Office editing guide](/config/wopi).
 
 | Variable | Default | Description |
 |---|---|---|
-| `OXICLOUD_WOPI_ENABLED` | `false` | Enable WOPI |
-| `OXICLOUD_WOPI_DISCOVERY_URL` | — | Collabora/OnlyOffice discovery URL |
-| `OXICLOUD_WOPI_BASE_URL` | `OXICLOUD_BASE_URL` | URL the editor uses to call OxiCloud's `/wopi/*` endpoints |
-| `OXICLOUD_WOPI_PUBLIC_BASE_URL` | `OXICLOUD_WOPI_BASE_URL` | URL the browser uses to open OxiCloud's WOPI host page |
-| `OXICLOUD_WOPI_SECRET` | (JWT secret) | WOPI token signing key |
+| `OXICLOUD_WOPI_ENABLED` | `false` | Office editing on this server |
+| `OXICLOUD_WOPI_EDITORS` | — | Names of the editors you approve, e.g. `collabora,onlyoffice`. The first is the default |
+| `OXICLOUD_WOPI_EDITOR_<name>_DISCOVERY_URL` | — | Required for each: its discovery document |
+| `OXICLOUD_WOPI_EDITOR_<name>_PUBLIC_URL` | what the discovery document says | The editor as browsers reach it |
+| `OXICLOUD_WOPI_EDITOR_<name>_CALLBACK_URL` | `OXICLOUD_WOPI_BASE_URL` | OxiNimbus as this editor reaches it |
+| `OXICLOUD_WOPI_EDITOR_<name>_NAME` | the product's name | What people see |
+| `OXICLOUD_WOPI_EDITOR_<name>_TYPE` | recognised by itself | `collabora`, `onlyoffice` or `other` |
+| `OXICLOUD_WOPI_EDITOR_<name>_PROOF` | `auto` | Check the editor's signatures: `auto` (when it signs), `required`, `off` |
+| `OXICLOUD_WOPI_DISCOVERY_URL` | — | One editor, without a name; instead of `OXICLOUD_WOPI_EDITORS` |
+| `OXICLOUD_WOPI_BASE_URL` | the address people use | OxiNimbus as editors reach it, e.g. `http://oxicloud:8086` |
+| `OXICLOUD_WOPI_PUBLIC_BASE_URL` | `OXICLOUD_BASE_URL` | OxiNimbus as browsers reach it, if that differs |
+| `OXICLOUD_WOPI_SECRET` | (JWT secret) | Key the access tokens are signed with |
 | `OXICLOUD_WOPI_TOKEN_TTL_SECS` | `86400` | Token lifetime (24 hours) |
 | `OXICLOUD_WOPI_LOCK_TTL_SECS` | `1800` | Lock expiration (30 minutes) |
 
-When Collabora or OnlyOffice runs on a different hostname, set `OXICLOUD_WOPI_PUBLIC_BASE_URL` to the public OxiCloud URL that the browser can reach. If the editor reaches OxiCloud through a different internal URL, also set `OXICLOUD_WOPI_BASE_URL` for those callbacks.
+A mistake in the editors' settings stops the server at start-up.
 
 ## Nextcloud Compatibility
 

@@ -864,36 +864,17 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
     // Build WOPI routes if enabled
     use oxicloud::interfaces::api::handlers::wopi_handler;
     let wopi_routes = if config.wopi.enabled {
-        if let (Some(token_svc), Some(lock_svc), Some(discovery_svc)) = (
-            &app_state.wopi_token_service,
-            &app_state.wopi_lock_service,
-            &app_state.wopi_discovery_service,
-        ) {
-            // WOPI_BASE_URL: the URL OnlyOffice/Collabora uses to call back into OxiCloud
-            // WOPI_PUBLIC_BASE_URL: the URL the browser uses to reach OxiCloud
-            // Both must be set for Docker/multi-host deployments. WOPI_BASE_URL takes
-            // precedence if both are set (supports the legacy single-URL pattern).
-            let wopi_base_url = config
-                .wopi
-                .base_url
-                .clone()
-                .or_else(|| config.wopi.public_base_url.clone())
-                .unwrap_or_else(|| config.base_url());
+        if let (Some(token_svc), Some(lock_svc)) =
+            (&app_state.wopi_token_service, &app_state.wopi_lock_service)
+        {
+            let urls = wopi_handler::WopiUrls::from_config(&config);
+            let public_base_url = &urls.public;
+            let wopi_base_url = urls.callback.as_ref().unwrap_or(public_base_url);
 
-            let public_base_url = config
-                .wopi
-                .public_base_url
-                .clone()
-                .or_else(|| config.wopi.base_url.clone())
-                .unwrap_or_else(|| config.base_url());
-
-            // The single-URL fallback above means an OXICLOUD_WOPI_BASE_URL
-            // set to an internal callback address (docker/cluster/loopback)
-            // silently becomes the BROWSER-facing host-page URL too. That
-            // is the documented legacy pattern when the value is public,
-            // and a broken editor when it is not — surface the resolution
-            // so the misconfiguration is one log line instead of a blank
-            // editor iframe.
+            // Without any public address, `from_config` lets the callback
+            // address stand in for it. That is right when it is public and
+            // a broken editor when it is internal (docker/cluster/loopback),
+            // so say what came out: one log line instead of a blank editor.
             if wopi_base_url == public_base_url {
                 tracing::info!(
                     url = %wopi_base_url,
@@ -906,22 +887,24 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
                     "WOPI URLs resolved"
                 );
             }
-            if config.wopi.public_base_url.is_none() && config.wopi.base_url.is_some() {
+            if config.wopi.public_base_url.is_none()
+                && common::config::AppConfig::named_base_url().is_none()
+                && !config.tenancy.multi_tenant
+            {
                 tracing::warn!(
-                    "OXICLOUD_WOPI_BASE_URL is set without OXICLOUD_WOPI_PUBLIC_BASE_URL — \
-                     the browser will open the WOPI host page on the callback URL ({wopi_base_url}). \
-                     If that address is internal, set OXICLOUD_WOPI_PUBLIC_BASE_URL to OxiCloud's \
-                     public URL."
+                    "OXICLOUD_BASE_URL is not set: Office editors will take {public_base_url} for \
+                     the address people use. If it is another one, renaming, \"Save as\" and \
+                     closing from inside the editor do not work, and the web app takes every \
+                     document for one that did not open. Set OXICLOUD_BASE_URL to that address."
                 );
             }
 
             let wopi_state = wopi_handler::WopiState {
                 token_service: token_svc.clone(),
                 lock_service: lock_svc.clone(),
-                discovery_service: discovery_svc.clone(),
+                editors: app_state.applications.office_editor_service.clone(),
                 app_state: app_state.clone(),
-                public_base_url,
-                wopi_base_url,
+                urls,
             };
 
             let (protocol, api) = wopi_handler::wopi_routes(wopi_state);
@@ -1582,6 +1565,16 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
         app = app.layer(axum::middleware::from_fn_with_state(
             oxicloud::interfaces::middleware::tenant::TenantLayerState {
                 directory: app_state.tenant_directory.clone(),
+                office_callbacks: app_state
+                    .wopi_token_service
+                    .clone()
+                    .and_then(|tokens| {
+                        oxicloud::interfaces::middleware::tenant::OfficeCallbacks::new(
+                            &config.wopi,
+                            tokens,
+                        )
+                    })
+                    .map(Arc::new),
             },
             oxicloud::interfaces::middleware::tenant::tenant_layer,
         ));

@@ -291,6 +291,27 @@ impl FolderDbRepository {
         Self { pool: None }
     }
 
+    /// A folder with everything in it to the trash, or for good with
+    /// `trashed_by: None`.
+    ///
+    /// One transaction: the files used to go in a commit of their own, so
+    /// a folder delete that then failed had already emptied the folder.
+    /// Retried on deadlock vs the tree-ETag flusher's id-ordered ancestor
+    /// bump (multi-row exclusive locks).
+    async fn remove_folder(&self, id: Uuid, trashed_by: Option<Uuid>) -> Result<(), DomainError> {
+        retry_on_deadlock("folders.remove", || async {
+            let mut tx = self.pool().begin().await?;
+            let removed = displacement::remove(&mut tx, NameKind::Folder, id, trashed_by).await?;
+            if removed.is_ok() {
+                tx.commit().await?;
+            }
+            Ok(removed)
+        })
+        .await
+        .map_err(|e| DomainError::internal_error("FolderDb", format!("remove: {e}")))?
+        .map_err(|why| why.into_error("Folder", &id.to_string()))
+    }
+
     /// Get the pool, panicking if stub.
     fn pool(&self) -> &PgPool {
         self.pool
@@ -646,8 +667,8 @@ impl FolderRepository for FolderDbRepository {
             let Some(drive_id) = displacement::lock_parent(&mut tx, parent).await? else {
                 return Ok(Placed::ParentGone(parent_id.to_string()));
             };
-            if !displacement::set_aside(&mut tx, displaced, caller_id).await? {
-                return Ok(Placed::SpotChanged);
+            if let Err(why) = displacement::set_aside(&mut tx, displaced, caller_id).await? {
+                return Ok(why.into());
             }
             // Nothing is read from the source, so nothing else would notice
             // that it was the replaced folder itself, or inside it: the
@@ -1138,9 +1159,9 @@ impl FolderRepository for FolderDbRepository {
                 .await?;
             }
             if let Some(item) = displaced
-                && !displacement::set_aside(&mut tx, item, caller_id).await?
+                && let Err(why) = displacement::set_aside(&mut tx, item, caller_id).await?
             {
-                return Ok(Placed::SpotChanged);
+                return Ok(why.into());
             }
             let mut new_drive_id = None;
             if let Some(parent_id) = new_parent {
@@ -1223,23 +1244,7 @@ impl FolderRepository for FolderDbRepository {
 
     async fn delete_folder(&self, id: &str) -> Result<(), DomainError> {
         let folder_id = Uuid::parse_str(id).map_err(|_| DomainError::not_found("Folder", id))?;
-        // One transaction: the files used to go in a commit of their own, so
-        // a folder delete that then failed had already emptied the folder.
-        // Retried on deadlock vs the tree-ETag flusher's id-ordered ancestor
-        // bump (multi-row exclusive locks).
-        let deleted = retry_on_deadlock("folders.delete", || async {
-            let mut tx = self.pool().begin().await?;
-            let deleted = displacement::delete_folder(&mut tx, folder_id).await?;
-            tx.commit().await?;
-            Ok(deleted)
-        })
-        .await
-        .map_err(|e| DomainError::internal_error("FolderDb", format!("delete: {e}")))?;
-
-        if !deleted {
-            return Err(DomainError::not_found("Folder", id));
-        }
-        Ok(())
+        self.remove_folder(folder_id, None).await
     }
 
     async fn folder_exists(
@@ -1282,20 +1287,7 @@ impl FolderRepository for FolderDbRepository {
     async fn move_to_trash(&self, folder_id: &str, caller_id: Uuid) -> Result<(), DomainError> {
         let id =
             Uuid::parse_str(folder_id).map_err(|_| DomainError::not_found("Folder", folder_id))?;
-        let trashed = retry_on_deadlock("folders.trash", || async {
-            let mut tx = self.pool().begin().await?;
-            let trashed = displacement::trash_folder(&mut tx, id, caller_id).await?;
-            tx.commit().await?;
-            Ok(trashed)
-        })
-        .await
-        .map_err(|e| DomainError::internal_error("FolderDb", format!("trash: {e}")))?;
-
-        if !trashed {
-            return Err(DomainError::not_found("Folder", folder_id));
-        }
-
-        Ok(())
+        self.remove_folder(id, Some(caller_id)).await
     }
 
     async fn restore_from_trash(

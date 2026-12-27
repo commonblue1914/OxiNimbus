@@ -27,12 +27,16 @@ const { goto, pageState, session, ui, confirmDialog, promptDialog } = vi.hoisted
 	confirmDialog: vi.fn(),
 	promptDialog: vi.fn()
 }));
-vi.mock('$app/navigation', () => ({ goto }));
+vi.mock('$app/navigation', () => ({ goto, beforeNavigate: vi.fn() }));
 vi.mock('$app/state', () => ({ page: pageState }));
 vi.mock('$lib/stores/session.svelte', () => ({ session }));
 vi.mock('$lib/stores/ui.svelte', () => ({ ui }));
 vi.mock('$lib/stores/dialogs.svelte', () => ({ confirmDialog, promptDialog }));
-vi.mock('$lib/api/client', () => ({ apiFetch: vi.fn(), withBase: (p: string) => p }));
+vi.mock('$lib/api/client', () => ({
+	apiFetch: vi.fn(),
+	withBase: (p: string) => p,
+	ApiError: class extends Error {}
+}));
 
 // The page subscribes to its folder's topic on mount. Left real, that starts
 // the message bus in a component test: the ticket exchange goes through
@@ -61,13 +65,14 @@ vi.mock('$lib/api/endpoints/deltaUpload', () => ({
 	tryDeltaUpload: vi.fn()
 }));
 vi.mock('$lib/api/endpoints/favorites', () => ({ addFavorite: vi.fn(), removeFavorite: vi.fn() }));
-const { wopi } = vi.hoisted(() => ({
-	wopi: { advertised: ['odt', 'ods', 'odp'] as string[] | null }
-}));
+const { office } = vi.hoisted(() => ({ office: { answer: null as unknown } }));
 vi.mock('$lib/api/endpoints/wopi', () => ({
-	advertisedExtensions: async () => wopi.advertised,
-	canEditWithWopi: () => false,
-	getEditorUrlWithFallback: vi.fn()
+	fetchOfficeEditors: async () => {
+		if (!office.answer) throw new Error('no office endpoint');
+		return office.answer;
+	},
+	openOfficeSession: vi.fn(async () => ({ access_token: 't', action: 'edit', editor: 'cool' })),
+	wopiHostPageUrl: (id: string) => `/wopi/edit/${id}`
 }));
 vi.mock('$lib/api/endpoints/music', () => ({
 	addTracks: vi.fn(),
@@ -123,7 +128,9 @@ import {
 	tryDeltaUpload
 } from '$lib/api/endpoints/deltaUpload';
 import { apiFetch } from '$lib/api/client';
+import { openOfficeSession } from '$lib/api/endpoints/wopi';
 import { files as filesStore } from '$lib/stores/files.svelte';
+import { officeEditors } from '$lib/stores/officeEditors.svelte';
 import FilesPage from './[...path]/+page.svelte';
 
 const m = (fn: unknown) => fn as ReturnType<typeof vi.fn>;
@@ -177,6 +184,8 @@ function folderItem(id: string, name: string) {
 }
 
 beforeEach(() => {
+	office.answer = null;
+	officeEditors.reset();
 	vi.clearAllMocks();
 	m(uploadPreflight).mockResolvedValue({
 		supported: true,
@@ -233,6 +242,22 @@ it('keeps aggregate upload progress exact when one file restarts', async () => {
 	);
 });
 
+// A second attempt meets the same people in the same document, and sends the
+// whole file again to learn it.
+it('sends an upload over an open Office document once, not twice', async () => {
+	withListing();
+	m(uploadFileWithProgress).mockRejectedValue(Object.assign(new Error('open'), { status: 423 }));
+	render(FilesPage);
+	const input = await screen.findByTestId('files-upload-file-input');
+	await waitFor(() => expect(fetchFolderPage).toHaveBeenCalled());
+	const uploads = [new File(['a'], 'a.txt')];
+	Object.defineProperty(input, 'files', { configurable: true, value: uploads });
+	await fireEvent.change(input);
+	await waitFor(() => expect(uploadFileWithProgress).toHaveBeenCalled());
+	await new Promise((r) => setTimeout(r, 50));
+	expect(uploadFileWithProgress).toHaveBeenCalledTimes(1);
+});
+
 it('loads the home folder listing on mount and renders its contents', async () => {
 	withListing();
 	render(FilesPage);
@@ -286,30 +311,106 @@ it('creates a new folder in the current directory', async () => {
 	await waitFor(() => expect(createFolder).toHaveBeenCalledWith('Reports', 'home'));
 });
 
-it('offers only the document kinds the editor advertises', async () => {
+/** What the organization's Office editors open: Collabora first. */
+function withOffice(over: Record<string, unknown> = {}) {
+	const edit = ['edit', 'view'];
+	office.answer = {
+		enabled: true,
+		new_documents: 'opendocument',
+		editors: [
+			{
+				id: 'cool',
+				name: 'Collabora Online',
+				extensions: { odt: edit, docx: edit, xlsx: edit, pdf: ['view'] }
+			},
+			{ id: 'oo', name: 'ONLYOFFICE Docs', extensions: { docx: edit, doc: ['view', 'convert'] } }
+		],
+		...over
+	};
+}
+
+it('offers only the document kinds an editor edits', async () => {
 	withListing();
-	wopi.advertised = ['odt'];
+	withOffice();
 	render(FilesPage);
 	await fireEvent.click(await screen.findByTestId('files-add-btn'));
 	await screen.findByTestId('files-newdoc-odt-item');
 	expect(screen.queryByTestId('files-newdoc-ods-item')).toBeNull();
-	wopi.advertised = ['odt', 'ods', 'odp'];
+	expect(screen.queryByTestId('files-newdoc-docx-item')).toBeNull();
+});
+
+it("offers Microsoft's kinds where the organization makes those", async () => {
+	withListing();
+	withOffice({ new_documents: 'microsoft' });
+	render(FilesPage);
+	await fireEvent.click(await screen.findByTestId('files-add-btn'));
+	await screen.findByTestId('files-newdoc-docx-item');
+	await screen.findByTestId('files-newdoc-xlsx-item');
+	expect(screen.queryByTestId('files-newdoc-pptx-item')).toBeNull();
+	expect(screen.queryByTestId('files-newdoc-odt-item')).toBeNull();
 });
 
 // No WOPI client configured: creating a file nothing can open is worse than
 // not offering it. Folders and uploads stay.
 it('hides the document kinds when no editor is configured', async () => {
 	withListing();
-	wopi.advertised = null;
 	render(FilesPage);
 	await fireEvent.click(await screen.findByTestId('files-add-btn'));
 	await screen.findByTestId('files-new-folder-btn');
 	expect(screen.queryByTestId('files-newdoc-odt-item')).toBeNull();
-	wopi.advertised = ['odt', 'ods', 'odp'];
+});
+
+/** The entries of a file's menu that belong to an Office editor. */
+async function officeEntries(name: string, mime: string): Promise<string[]> {
+	const file = { ...fileItem('d1', name), mime_type: mime };
+	m(fetchFolderPage).mockResolvedValue({ items: [file], folders: [], files: [file] });
+	render(FilesPage);
+	await fireEvent.contextMenu(await screen.findByText(name));
+	await screen.findByTestId('files-ctx-file-open-item');
+	// The editors are asked for when the menu opens.
+	await new Promise((r) => setTimeout(r, 0));
+	return [
+		...screen.getByTestId('files-context-menu').querySelectorAll('[data-testid^="files-ctx-"]')
+	]
+		.map((el) => el.getAttribute('data-testid') ?? '')
+		.filter((id) => /edit|open-with/.test(id));
+}
+
+it('edits in the default editor and offers the others by name', async () => {
+	withOffice();
+	expect(await officeEntries('plan.docx', 'application/x')).toEqual([
+		'files-ctx-edit-item',
+		'files-ctx-edit-new-tab-item',
+		'files-ctx-open-with-oo-item'
+	]);
+	await fireEvent.click(screen.getByTestId('files-ctx-open-with-oo-item'));
+	await waitFor(() =>
+		expect(openOfficeSession).toHaveBeenCalledWith(
+			'd1',
+			expect.objectContaining({ action: 'edit', editor: 'oo' })
+		)
+	);
+});
+
+it('offers a copy to edit for a format no editor writes', async () => {
+	withOffice();
+	expect(await officeEntries('letter.doc', 'application/msword')).toEqual([
+		'files-ctx-edit-copy-item'
+	]);
+});
+
+// "Open" shows a PDF without any editor, so an editor that can is offered
+// by name even when it is the only one.
+it('offers an editor for a PDF by name', async () => {
+	withOffice();
+	expect(await officeEntries('scan.pdf', 'application/pdf')).toEqual([
+		'files-ctx-open-with-cool-item'
+	]);
 });
 
 it('creates a new text document from the bundled blank template', async () => {
 	withListing();
+	withOffice();
 	// Same reasoning as `creates a new folder` above — the `onNewDocument`
 	// handler runs the upload inside `action` on the common (non-text-
 	// ext) path. Simulate the real flow by invoking `opts.action`.

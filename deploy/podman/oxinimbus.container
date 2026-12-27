@@ -20,7 +20,8 @@ ContainerName=oxinimbus
 Image=localhost/oxinimbus:local
 Pull=never
 AutoUpdate=local
-Network=oxinimbus.network
+# `oxicloud`: the name an Office editor calls it by, as in Compose.
+Network=oxinimbus.network:alias=oxicloud
 PublishPort=8086:8086
 Volume=oxinimbus-storage.volume:/app/storage
 EnvironmentFile=%h/.config/oxinimbus/oxinimbus.env

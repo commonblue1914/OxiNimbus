@@ -72,7 +72,8 @@ pub struct ErrorResponse<'a> {
 ///     `DataProtectionBlocked` (403: the organization's DLP policy keeps
 ///     the content inside the organization), `CannotPreview` (422: a
 ///     secure view of a file this server cannot draw), `SuggestionConflict`
-///     (409: a suggested edit collides with later changes to the file).
+///     (409: a suggested edit collides with later changes to the file),
+///     `FileLocked` (423: the file is open in an Office editor).
 ///   * Handler-emitted literals: `PasswordLoginDisabled`,
 ///     `EmailNotVerified`, `RegistrationDisabled`,
 ///     `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -299,6 +300,9 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
         // The suggestion collides with later changes to the file: its
         // author updates it, then a reviewer accepts again.
         ErrorKind::SuggestionConflict => StatusCode::CONFLICT,
+        // Open in an Office editor. 423 is what WebDAV clients already
+        // understand as "try again later"; a sync client keeps its copy.
+        ErrorKind::FileLocked => StatusCode::LOCKED,
     }
 }
 

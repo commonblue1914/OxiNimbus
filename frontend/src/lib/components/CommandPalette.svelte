@@ -9,6 +9,7 @@
 	import { confirmDialog } from '$lib/stores/dialogs.svelte';
 	import { orgAccess } from '$lib/stores/orgAccess.svelte';
 	import { session } from '$lib/stores/session.svelte';
+	import { ui } from '$lib/stores/ui.svelte';
 	import { isAtLeastAdmin } from '$lib/utils/roles';
 	import { latestRequest } from '$lib/utils/latestRequest';
 	import { theme } from '$lib/stores/theme.svelte';
@@ -281,6 +282,9 @@
 
 	function onGlobalKey(e: KeyboardEvent) {
 		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+			// Leaving from here would take a document's editor away with what
+			// was just typed; it has to be closed first, and that asks.
+			if (ui.covered && !open) return;
 			e.preventDefault();
 			if (open) {
 				close();

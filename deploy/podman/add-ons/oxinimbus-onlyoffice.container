@@ -1,0 +1,50 @@
+# OxiNimbus on Podman, optional Office add-on: ONLYOFFICE Docs.
+# Quadlet unit; see README.md, "Add-ons".
+#
+# Copy its start script and settings,
+#     cp -r deploy/onlyoffice ~/.config/oxinimbus/
+# and turn it on in ~/.config/oxinimbus/oxinimbus.env (docs/config/wopi.md
+# explains each line):
+#     OXICLOUD_BASE_URL=http://localhost:8086      (as people open OxiNimbus)
+#     OXICLOUD_WOPI_ENABLED=true
+#     OXICLOUD_WOPI_EDITORS=onlyoffice
+#     OXICLOUD_WOPI_EDITOR_onlyoffice_DISCOVERY_URL=http://onlyoffice/hosting/discovery
+#     OXICLOUD_WOPI_EDITOR_onlyoffice_PUBLIC_URL=http://localhost:9981
+#     OXICLOUD_WOPI_EDITOR_onlyoffice_CALLBACK_URL=http://oxicloud:8086
+#
+# Each organization then decides whether it edits in the browser
+# (docs/architecture/office-editors.md). People's browsers load the editor
+# itself, hence PublishPort; on a server, publish on 127.0.0.1 and put it
+# behind the reverse proxy under a host name of its own. ONLYOFFICE is
+# AGPL-3.0 and runs as its own container; nothing of it is linked into
+# OxiNimbus. On "stop" it first hands in the documents people have open,
+# which is why it is stopped before the server (After=).
+# Keep the image tag and the settings in step with docker-compose.yml.
+
+[Unit]
+Description=OxiNimbus Office editing (ONLYOFFICE Docs)
+After=oxinimbus.service
+
+[Container]
+ContainerName=oxinimbus-onlyoffice
+Image=docker.io/onlyoffice/documentserver:10.0.0.1
+Network=oxinimbus.network:alias=onlyoffice
+PublishPort=9981:80
+Environment=WOPI_ENABLED=true
+Environment="IP_FILTER_RULES=allow oxicloud"
+Environment=ALLOW_PRIVATE_IP_ADDRESS=true
+# Keeps the signing key it makes for itself.
+Volume=oxinimbus-onlyoffice.volume:/var/www/onlyoffice/Data
+# Its own start loses what people type in the first minutes, and all of a
+# session in a crash; the script says how. It answers after a minute or two.
+Volume=%h/.config/oxinimbus/onlyoffice:/oxinimbus:ro,Z
+PodmanArgs=--entrypoint=/bin/bash --stop-timeout=120
+Exec=/oxinimbus/start.sh
+
+[Service]
+Restart=always
+TimeoutStartSec=600
+TimeoutStopSec=150
+
+[Install]
+WantedBy=default.target

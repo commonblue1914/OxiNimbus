@@ -95,7 +95,19 @@ pass = "change-me"
 from = "OxiCloud <oxicloud@example.org>"
 tls = "starttls"
 
+# Office editing in the browser. See docs/config/wopi.md. One table for each
+# editor named in `editors`; the first is the default.
 [integrations.wopi]
 enabled = true
+editors = ["collabora", "onlyoffice"]
+
+[integrations.wopi.editor.collabora]
 discovery_url = "http://collabora:9980/hosting/discovery"
-public_base_url = "https://cloud.example.org"
+public_url = "https://office.example.org"
+callback_url = "http://oxicloud:8086"
+# proof = "required"    # auto (default), required or off
+
+[integrations.wopi.editor.onlyoffice]
+discovery_url = "http://onlyoffice/hosting/discovery"
+public_url = "https://onlyoffice.example.org"
+callback_url = "http://oxicloud:8086"

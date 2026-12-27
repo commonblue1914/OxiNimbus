@@ -1,33 +1,52 @@
-# WOPI editor services for local development.
-# Usage: podman compose -f docker-compose.wopi.yml up -d   (or docker compose ...)
-# Then run OxiCloud natively: cargo run
-# host.docker.internal reaches the host from the container under both
-# engines (Podman also calls it host.containers.internal).
+# Office editors for working on OxiNimbus itself: the server runs on this
+# machine (`just dev`, `cargo run`), only the editors in containers.
+#     podman compose -f docker-compose.wopi.yml up -d collabora    (or docker compose ...)
+#     podman compose -f docker-compose.wopi.yml up -d onlyoffice
+# To run OxiNimbus itself with an editor, use docker-compose.yml instead
+# (docs/config/wopi.md).
+#
+# In .env, for either or both:
+#     OXICLOUD_WOPI_ENABLED=true
+#     OXICLOUD_WOPI_EDITORS=collabora,onlyoffice
+#     OXICLOUD_WOPI_EDITOR_collabora_DISCOVERY_URL=http://localhost:9980/hosting/discovery
+#     OXICLOUD_WOPI_EDITOR_onlyoffice_DISCOVERY_URL=http://localhost:9981/hosting/discovery
+#     OXICLOUD_WOPI_BASE_URL=http://host.docker.internal:8086
+#     OXICLOUD_BASE_URL=http://localhost:5173       (:8086 without Vite)
+#     OXICLOUD_SERVER_HOST=0.0.0.0
+#
+# host.docker.internal reaches this machine from a container under both
+# engines (Podman also calls it host.containers.internal). Same images as
+# docker-compose.yml, which has the reasons for each option.
 
 services:
   collabora:
-    image: docker.io/collabora/code:latest
+    image: docker.io/collabora/code:26.04.7.1.1
     restart: unless-stopped
-    cap_add:
-      - MKNOD
+    command:
+      - "--o:ssl.enable=false"
+      - "--o:ssl.termination=false"
+      # :5173 is the Vite dev server.
+      - "--o:net.content_security_policy=frame-ancestors http://localhost:* http://127.0.0.1:*"
+      - "--o:net.proto=IPv4"
     environment:
-      # Allow OxiCloud running on host to use Collabora
-      - "aliasgroup1=http://host.docker.internal:8086"
-      # Disable SSL and SSL termination (dev only, plain HTTP on localhost)
-      - "extra_params=--o:ssl.enable=false --o:ssl.termination=false --o:net.frame_ancestors=http://localhost:* http://127.0.0.1:*"
-      # Admin console (optional)
-      - "username=admin"
-      - "password=admin"
+      aliasgroup1: "http://host.docker.internal:8086"
+      DONT_GEN_SSL_CERT: "1"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     ports:
-      - "9980:9980"
+      - "127.0.0.1:9980:9980"
 
-  # Uncomment to use OnlyOffice instead of / alongside Collabora:
-  # onlyoffice:
-  #   image: docker.io/onlyoffice/documentserver:latest
-  #   restart: unless-stopped
-  #   environment:
-  #     - "WOPI_ENABLED=true"
-  #     - "JWT_SECRET=oxicloud-dev-secret"
-  #     - "JWT_ENABLED=true"
-  #   ports:
-  #     - "8088:80"
+  onlyoffice:
+    image: docker.io/onlyoffice/documentserver:10.0.0.1
+    entrypoint: ["/bin/bash", "/oxinimbus/start.sh"]
+    restart: unless-stopped
+    environment:
+      WOPI_ENABLED: "true"
+      IP_FILTER_RULES: "allow host.docker.internal"
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:9981:80"
+    volumes:
+      - ./deploy/onlyoffice:/oxinimbus:ro,z

@@ -55,7 +55,8 @@ rm -rf "$WORK" && mkdir -p "$WORK/storage"
 SERVER_PID=
 TIKA_PID=
 CLAMD_PID=
-trap 'kill $SERVER_PID $TIKA_PID $CLAMD_PID 2>/dev/null || true' EXIT
+WOPI_MOCK_PID=
+trap 'kill $SERVER_PID $TIKA_PID $CLAMD_PID $WOPI_MOCK_PID 2>/dev/null || true' EXIT
 # It finds its locales relative to the repository root.
 start_server() {
 cd "$ROOT"
@@ -688,6 +689,42 @@ for needle in 'org_unit.created' 'org_unit.admin_added' \
   grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
 done
 echo "   ok: each organization's units, administrators and groups stayed its own"
+
+echo "── 85 Office editing: each organization's switch, default and locks are its own (M4)"
+# Two mock editors (tests/common/wopi_mock_discovery.js). One is called
+# back on each organization's own hostname, the other on editors.test,
+# which no organization has.
+WOPI_MOCK_PORT=${MT_WOPI_MOCK_PORT:-8196}
+WOPI_MOCK_PORT=$WOPI_MOCK_PORT node "$ROOT/tests/common/wopi_mock_discovery.js" >"$WORK/wopi-mock.out" 2>&1 &
+WOPI_MOCK_PID=$!
+for _ in $(seq 1 50); do
+  curl -sf -o /dev/null "http://127.0.0.1:$WOPI_MOCK_PORT/discovery.xml" && break
+  sleep 0.1
+done
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server OXICLOUD_WOPI_ENABLED=true OXICLOUD_WOPI_EDITORS=plain,signed \
+  OXICLOUD_WOPI_EDITOR_plain_DISCOVERY_URL="http://127.0.0.1:$WOPI_MOCK_PORT/discovery.xml" \
+  OXICLOUD_WOPI_EDITOR_signed_DISCOVERY_URL="http://127.0.0.1:$WOPI_MOCK_PORT/signed/hosting/discovery" \
+  OXICLOUD_WOPI_EDITOR_signed_CALLBACK_URL="http://editors.test"
+hurl --test "${VARS[@]}" --variable editors_host=editors.test \
+  --variable "wopi_mock_url=http://127.0.0.1:$WOPI_MOCK_PORT" 85_office_editing.hurl
+kill $WOPI_MOCK_PID; wait $WOPI_MOCK_PID 2>/dev/null || true
+# One settings row for each of the two that chose, A's lock still held,
+# and B's save in B alone.
+db_sql -c "SELECT string_agg(t.slug || ':' || s.enabled || ':' || coalesce(s.default_editor, '-'), ',' ORDER BY t.slug)
+             FROM storage.tenant_office_settings s JOIN auth.tenants t ON t.id = s.tenant_id" \
+  | grep -qx 'tenant-a:true:-,tenant-b:false:-'
+db_sql -c "SELECT string_agg(tenant_id || ':' || editor, ',') FROM storage.editor_locks
+            WHERE expires_at > now()" | grep -qx "$TENANT_A:plain"
+db_sql -c "SELECT count(*) FROM storage.editor_locks l JOIN storage.files f ON f.id = l.file_id
+            WHERE l.tenant_id <> f.tenant_id" | grep -qx 0
+db_sql -c "SELECT string_agg(f.name, ',') FROM storage.file_versions v JOIN storage.files f ON f.id = v.file_id
+            WHERE f.name LIKE 'office-%'" | grep -qx 'office-b.txt'
+for needle in 'tenancy.office_editing_set' 'wopi.request_refused.*token_of_another_organization' \
+              'wopi.request_refused.*editor_not_allowed' 'file.write_refused.*open_in_office_editor'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: B's editor, lock and save stayed B's; A's were untouched"
 
 echo "── 83 partner organizations: A and B share through Open Cloud Mesh, L gets nothing (M4)"
 # An organization is known to its partners by `<hostname>:<public port>`,

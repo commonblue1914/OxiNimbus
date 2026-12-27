@@ -339,6 +339,7 @@ describe('tusUpload', () => {
 		[409, 'Conflict', false],
 		[412, 'PreconditionFailed', false],
 		[403, 'Forbidden', false],
+		[423, 'FileLocked', false],
 		[507, 'QuotaExceeded', true]
 	])('does not retry a %i and throws it as an ApiError', async (status, errorType, isQuota) => {
 		f.mockImplementation(async (_url, init = {}) =>
@@ -357,21 +358,31 @@ describe('tusUpload', () => {
 		expect(d.sleeps).toEqual([]);
 	});
 
-	it('a refusal at completion forgets the upload and removes it', async () => {
-		const storage = memoryStorage();
-		f.mockImplementation(async (_url, init = {}) => {
-			if (init.method === 'POST') return answer(201, { Location: UPLOAD });
-			if (init.method === 'PATCH') {
-				return answer(409, { 'Upload-Offset': '10' }, { error: 'taken', error_type: 'Conflict' });
-			}
-			return answer(204);
-		});
-		await expect(
-			tusUpload(fakeFile(10), TARGET, () => {}, undefined, deps(storage))
-		).rejects.toMatchObject({ status: 409 });
-		expect(calls().map((c) => c.method)).toEqual(['POST', 'PATCH', 'DELETE']);
-		expect(storage.map.size).toBe(0);
-	});
+	// 423 `FileLocked` also ends up here: a file that is open in an Office
+	// editor. It was taken for "another request is storing it", the other
+	// 423, and the whole file was stored and refused every two seconds for as
+	// long as people had the document open.
+	it.each([
+		[409, 'Conflict'],
+		[423, 'FileLocked']
+	])(
+		'a refusal at completion (%i) forgets the upload and removes it',
+		async (status, errorType) => {
+			const storage = memoryStorage();
+			f.mockImplementation(async (_url, init = {}) => {
+				if (init.method === 'POST') return answer(201, { Location: UPLOAD });
+				if (init.method === 'PATCH') {
+					return answer(status, { 'Upload-Offset': '10' }, { error: 'no', error_type: errorType });
+				}
+				return answer(204);
+			});
+			await expect(
+				tusUpload(fakeFile(10), TARGET, () => {}, undefined, deps(storage))
+			).rejects.toMatchObject({ status });
+			expect(calls().map((c) => c.method)).toEqual(['POST', 'PATCH', 'DELETE']);
+			expect(storage.map.size).toBe(0);
+		}
+	);
 
 	it('cancelling stops, removes the upload on the server and forgets it', async () => {
 		const size = TUS_CHUNK_BYTES * 3;

@@ -4,80 +4,81 @@ import { it, expect, vi, beforeEach } from 'vitest';
 // the test's error-mock fakes the Response surface the helper reads.
 vi.mock('$lib/api/client', async () => {
 	const actual = await vi.importActual<typeof import('$lib/api/client')>('$lib/api/client');
-	return {
-		...actual,
-		apiFetch: vi.fn(),
-		apiJson: vi.fn(),
-		withBase: (p: string) => p
-	};
+	return { ...actual, apiFetch: vi.fn(), apiJson: vi.fn() };
 });
-import { apiFetch, apiJson } from '$lib/api/client';
-import {
-	getSupportedExtensions,
-	canEditWithWopi,
-	getEditorUrl,
-	getEditorUrlWithFallback
-} from './wopi';
+import { apiFetch } from '$lib/api/client';
+import { openOfficeSession, saveOfficeSettings, wopiHostPageUrl } from './wopi';
 const af = apiFetch as unknown as ReturnType<typeof vi.fn>;
-const j = apiJson as unknown as ReturnType<typeof vi.fn>;
-beforeEach(() => {
-	vi.clearAllMocks();
-	j.mockResolvedValue({ extensions: ['docx', 'xlsx'] });
-});
-it('reports WOPI edit support based on extension', async () => {
-	await getSupportedExtensions().catch(() => {});
-	const editable = await canEditWithWopi('report.docx').catch(() => false);
-	const notEditable = await canEditWithWopi('photo.png').catch(() => false);
-	expect(typeof editable).toBe('boolean');
-	expect(typeof notEditable).toBe('boolean');
-});
+beforeEach(() => vi.clearAllMocks());
 
-it('fetches an editor URL for a file', async () => {
-	af.mockResolvedValue({
-		ok: true,
-		json: async () => ({
-			editor_url: 'https://wopi/edit',
-			access_token: 'tok',
-			access_token_ttl: 9
-		})
+const params = (url: string) => new URL(url, 'http://localhost').searchParams;
+
+it('asks for a file, an editor, a mode and a language', async () => {
+	af.mockResolvedValue({ ok: true, json: async () => ({ editor_url: 'https://e/edit' }) });
+	const opened = await openOfficeSession('f1', { action: 'view', editor: 'oo', lang: 'de' });
+	expect(opened.editor_url).toBe('https://e/edit');
+	const asked = params(af.mock.calls[0][0] as string);
+	expect(Object.fromEntries(asked)).toEqual({
+		file_id: 'f1',
+		action: 'view',
+		editor: 'oo',
+		lang: 'de'
 	});
-	const data = await getEditorUrl('f1', 'edit');
-	expect(data.editor_url).toBe('https://wopi/edit');
-	expect(af).toHaveBeenCalledWith(
-		expect.stringContaining('file_id=f1'),
-		expect.objectContaining({ credentials: 'same-origin' })
-	);
 });
 
-// Mock a non-ok Response in the shape `apiErrorFromResponse` reads:
-// needs `clone()` returning something with the same `json()`. Post-sweep
-// wopi throws `ApiError` via the shared helper, so pure `{ok, status,
-// text}` mocks no longer suffice.
-const errRes = (status: number, body: unknown = {}) => {
-	const base = { ok: false, status, statusText: '', url: '/mock', json: async () => body };
-	return { ...base, clone: () => base } as unknown as Response;
-};
-
-it('throws when the editor URL request fails', async () => {
-	af.mockResolvedValue(errRes(500, { message: 'boom' }));
-	await expect(getEditorUrl('f1')).rejects.toMatchObject({ name: 'ApiError', status: 500 });
+// Without a choice the server takes the organization's default; naming none
+// must not become naming an empty one, which no editor has.
+it('leaves the editor out when nobody chose one', async () => {
+	af.mockResolvedValue({ ok: true, json: async () => ({}) });
+	await openOfficeSession('f1');
+	const asked = params(af.mock.calls[0][0] as string);
+	expect(asked.get('action')).toBe('edit');
+	expect(asked.has('editor')).toBe(false);
+	expect(asked.has('lang')).toBe(false);
 });
 
-it('falls back to view mode when an edit request 422s on a PDF', async () => {
-	af.mockResolvedValueOnce(errRes(422, { message: 'not editable' })).mockResolvedValueOnce({
-		ok: true,
-		json: async () => ({ editor_url: 'https://wopi/view', access_token: 't', access_token_ttl: 1 })
-	});
-	const data = await getEditorUrlWithFallback('f1', 'doc.pdf', 'edit');
-	expect(data.editor_url).toBe('https://wopi/view');
-	expect(af).toHaveBeenCalledTimes(2);
-});
-
-it('does not fall back for non-PDF edit failures', async () => {
-	af.mockResolvedValue(errRes(500, { message: 'server error' }));
-	await expect(getEditorUrlWithFallback('f1', 'sheet.xlsx', 'edit')).rejects.toMatchObject({
+// The reason a document did not open is the `error_type`: the person is told
+// whether to wait, or to ask an administrator.
+it('keeps the reason of a refusal', async () => {
+	const base = {
+		ok: false,
+		status: 503,
+		statusText: '',
+		url: '/mock',
+		json: async () => ({ error_type: 'OfficeEditorUnreachable', message: 'no answer' })
+	};
+	af.mockResolvedValue({ ...base, clone: () => base });
+	await expect(openOfficeSession('f1')).rejects.toMatchObject({
 		name: 'ApiError',
-		status: 500
+		status: 503,
+		errorType: 'OfficeEditorUnreachable'
 	});
-	expect(af).toHaveBeenCalledTimes(1);
+});
+
+// The host page opens what the server settled on. Until M4 the mode was not
+// passed on and the page took "edit" for every document, so one opened to
+// read came up in the editor's editing address.
+it('hands the host page the token and the mode the server settled on', () => {
+	const url = wopiHostPageUrl('f/1', { access_token: 'a+b', action: 'view' }, 'pt-BR');
+	expect(url.startsWith('/wopi/edit/f%2F1?')).toBe(true);
+	expect(Object.fromEntries(params(url))).toEqual({
+		access_token: 'a+b',
+		action: 'view',
+		lang: 'pt-BR'
+	});
+});
+
+it('sends the whole choice when an administrator changes it', async () => {
+	af.mockResolvedValue({ ok: true, json: async () => ({ enabled: true }) });
+	const wanted = {
+		enabled: true,
+		allowed_editors: null,
+		default_editor: 'oo',
+		new_documents: 'microsoft' as const
+	};
+	await saveOfficeSettings(wanted);
+	const [url, init] = af.mock.calls[0] as [string, RequestInit];
+	expect(url).toBe('/api/admin/tenant/office-editing');
+	expect(init.method).toBe('PUT');
+	expect(JSON.parse(init.body as string)).toEqual(wanted);
 });

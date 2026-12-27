@@ -284,10 +284,21 @@ HTTP 200
 [Captures]
 wopi_token: jsonpath "$.access_token"
 
+POST {{base_url}}/wopi/files/{{clean_id}}?access_token={{wopi_token}}
+X-WOPI-Override: LOCK
+X-WOPI-Lock: av
+HTTP 200
+
 POST {{base_url}}/wopi/files/{{clean_id}}/contents?access_token={{wopi_token}}
+X-WOPI-Lock: av
 Content-Type: application/octet-stream
 `OXI-AV-TEST-INFECTED wopi`
 HTTP 403
+
+POST {{base_url}}/wopi/files/{{clean_id}}?access_token={{wopi_token}}
+X-WOPI-Override: UNLOCK
+X-WOPI-Lock: av
+HTTP 200
 
 GET {{base_url}}/api/files/{{clean_id}}?metadata=true
 Authorization: Bearer {{av}}

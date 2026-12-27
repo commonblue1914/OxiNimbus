@@ -58,6 +58,19 @@ const compose = composeServices(`services:
     image: docker.io/clamav/clamav:1.5
     environment:
       CLAMD_CONF_StreamMaxLength: "100M"
+  collabora:
+    image: docker.io/collabora/code:26.04.7.1.1
+    command:
+      # HTTPS ends at the proxy.
+      - "--o:ssl.termination=\${COLLABORA_BEHIND_HTTPS:-false}"
+      - "--o:net.content_security_policy=frame-ancestors \${OXICLOUD_BASE_URL:-http://localhost:8086}"
+    environment:
+      aliasgroup1: "http://oxicloud:8086"
+  onlyoffice:
+    image: docker.io/onlyoffice/documentserver:10.0.0.1
+    entrypoint: ["/bin/bash", "/oxinimbus/start.sh"]
+    environment:
+      IP_FILTER_RULES: "allow oxicloud"
 volumes:
   pg_data:
 `);
@@ -71,6 +84,12 @@ const units = () => ({
     ),
     'clamav.container': quadletContainer(
         'Image=docker.io/clamav/clamav:1.5\nNetwork=oxinimbus.network:alias=clamav\nEnvironment=CLAMD_CONF_StreamMaxLength=100M\n'
+    ),
+    'collabora.container': quadletContainer(
+        'Image=docker.io/collabora/code:26.04.7.1.1\nNetwork=oxinimbus.network:alias=collabora\nEnvironment=aliasgroup1=http://oxicloud:8086\nExec=--o:ssl.termination=false "--o:net.content_security_policy=frame-ancestors http://localhost:8086"\n'
+    ),
+    'onlyoffice.container': quadletContainer(
+        'Image=docker.io/onlyoffice/documentserver:10.0.0.1\nNetwork=oxinimbus.network:alias=onlyoffice\nEnvironment="IP_FILTER_RULES=allow oxicloud"\nPodmanArgs=--entrypoint=/bin/bash --stop-timeout=120\nExec=/oxinimbus/start.sh\n'
     )
 });
 
@@ -105,6 +124,20 @@ test('a different health probe or StreamMaxLength fails', () => {
     const problems = checkComposeAgainstQuadlet(compose, u);
     assert.ok(problems.some((p) => p.includes('health probe')));
     assert.ok(problems.some((p) => p.includes('StreamMaxLength=25M')));
+});
+
+test('an Office editor started differently fails', () => {
+    const u = units();
+    u['collabora.container'].command.pop();
+    u['collabora.container'].env.aliasgroup1 = 'http://oxinimbus:8086';
+    u['onlyoffice.container'].env.IP_FILTER_RULES = 'allow *';
+    u['onlyoffice.container'].command = []; // the image's own start
+    const problems = checkComposeAgainstQuadlet(compose, u);
+    assert.equal(problems.length, 4);
+    assert.ok(problems.some((p) => p.includes('service with "/bin/bash /oxinimbus/start.sh"')));
+    assert.ok(problems.some((p) => p.includes('started with "--o:ssl.termination=false"')));
+    assert.ok(problems.some((p) => p.includes('aliasgroup1=http://oxinimbus:8086')));
+    assert.ok(problems.some((p) => p.includes('IP_FILTER_RULES=allow *')));
 });
 
 test('a short name in Compose fails', () => {

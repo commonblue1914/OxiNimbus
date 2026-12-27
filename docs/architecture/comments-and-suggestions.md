@@ -4,7 +4,8 @@ People who share a file can talk about it next to the file, and suggest
 edits to text and Markdown files that someone who may change the file
 then accepts or rejects. This is the first part of M4 (collaboration);
 Office documents keep their own comments and tracked changes inside the
-editor (WOPI), which is a later part.
+editor ([Office Editors](/architecture/office-editors) says which format
+keeps what).
 
 The code: `CommentService` (`src/application/services/comment_service.rs`)
 and `SuggestionService` (`src/application/services/suggestion_service.rs`),

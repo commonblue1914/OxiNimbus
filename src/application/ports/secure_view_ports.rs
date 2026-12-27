@@ -3,6 +3,8 @@
 //!
 //! Design: `docs/architecture/secure-view.md`.
 
+use std::collections::BTreeSet;
+
 use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
@@ -67,6 +69,23 @@ impl ViewKind {
             Self::Pdf => "pdf",
         }
     }
+}
+
+/// The kind of a file that is drawn from the PDF an Office editor makes
+/// of it. Not a [`ViewKind`]: the renderer only ever sees the PDF.
+pub const OFFICE_KIND: &str = "office";
+
+/// Turns Office files into PDFs, for the page renderer to draw.
+#[cfg_attr(test, mockall::automock)]
+#[async_trait]
+pub trait OfficePdfPort: Send + Sync {
+    /// The file types the current organization's editors can convert, as
+    /// lower-case extensions. Empty without such an editor.
+    async fn extensions(&self) -> Result<BTreeSet<String>, DomainError>;
+
+    /// The content of a file of type `ext` as a PDF of at most `at_most`
+    /// bytes. `CannotPreview` when it cannot be read.
+    async fn to_pdf(&self, ext: &str, content: Bytes, at_most: u64) -> Result<Bytes, DomainError>;
 }
 
 /// The text drawn across every page: who is looking, and when.

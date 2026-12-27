@@ -77,6 +77,13 @@ class UiStore {
 	 */
 	bellPing = $state(0);
 
+	/**
+	 * Something fills the whole page (a document in its Office editor), so
+	 * nothing opens over it by itself. Plain, not `$state`: read when the
+	 * bell rings, not watched.
+	 */
+	covered = false;
+
 	unread = $derived(this.notifications.filter((n) => !n.read).length);
 
 	/** Unread count clamped for the badge — caps at "99+" like the original. */

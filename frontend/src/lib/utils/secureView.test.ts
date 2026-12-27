@@ -32,4 +32,13 @@ describe('secureViewProblem', () => {
 		expect(secureViewProblem(new ApiError(404, 'Not Found', '/x')).title).toBe('Not available');
 		expect(secureViewProblem(new Error('boom')).hint).toBe('boom');
 	});
+
+	// Pin: an Office file is drawn from a PDF the editor makes first, and a
+	// busy editor answers 503. That passes, so only then is a retry offered.
+	it('offers to try again only while the server is busy', () => {
+		const busy = secureViewProblem(new ApiError(503, 'Service Unavailable', '/x'));
+		expect(busy.title).toBe('The server is busy');
+		expect(busy.retry).toBe(true);
+		expect(secureViewProblem(new ApiError(404, 'Not Found', '/x')).retry).toBeUndefined();
+	});
 });

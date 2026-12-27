@@ -26,6 +26,95 @@ pub(super) enum Placed<T> {
     SpotChanged,
     /// A folder cannot go into itself or one of its own subfolders.
     IntoItself,
+    /// The item at the destination is, or holds, a document that is open
+    /// in an Office editor.
+    OpenInEditor(NameKind, Uuid),
+}
+
+/// Why an item stayed where it is. In a transaction the caller must roll
+/// back.
+pub(super) enum NotSetAside {
+    /// It is no longer at the spot it was looked up at.
+    SpotChanged,
+    /// It is, or holds, a document that is open in an Office editor. The
+    /// people in it would be left with changes they can no longer save,
+    /// and ONLYOFFICE saves only once the last of them has left.
+    OpenInEditor(NameKind, Uuid),
+}
+
+impl<T> From<NotSetAside> for Placed<T> {
+    fn from(why: NotSetAside) -> Self {
+        match why {
+            NotSetAside::SpotChanged => Placed::SpotChanged,
+            NotSetAside::OpenInEditor(kind, id) => Placed::OpenInEditor(kind, id),
+        }
+    }
+}
+
+impl NotSetAside {
+    pub(super) fn into_error(self, entity: &'static str, id: &str) -> DomainError {
+        match self {
+            NotSetAside::SpotChanged => DomainError::not_found(entity, id),
+            NotSetAside::OpenInEditor(kind, id) => open_in_editor_error(kind, id),
+        }
+    }
+}
+
+/// The answer to every change that would take a document away from the
+/// Office editor that has it open (`storage.editor_locks`), audited.
+pub(super) fn open_in_editor_error(kind: NameKind, id: Uuid) -> DomainError {
+    let (entity, message) = match kind {
+        NameKind::File => (
+            "File",
+            "This file is open in an Office editor. Close it there first, then try again.",
+        ),
+        NameKind::Folder => (
+            "Folder",
+            "A document in this folder is open in an Office editor. Close it there first, \
+             then try again.",
+        ),
+    };
+    tracing::info!(
+        target: "audit",
+        event = "file.write_refused",
+        reason = "open_in_office_editor",
+        entity,
+        target_id = %id,
+        "👮🏻‍♂️ change refused: open in an Office editor",
+    );
+    DomainError::new(ErrorKind::FileLocked, entity, message)
+}
+
+/// Whether an Office editor has this file, or a file in this folder, open
+/// now. A file in the trash is nobody's to edit, whatever its lock says.
+/// Holds until the transaction ends when [`lock_files`] came first.
+///
+/// Starts from the editors' locks: there are as many as open documents,
+/// however large the folder.
+async fn is_open_in_editor(
+    conn: &mut PgConnection,
+    kind: NameKind,
+    id: Uuid,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(match kind {
+        NameKind::File => {
+            "SELECT EXISTS (
+                 SELECT 1 FROM storage.files
+                  WHERE id = $1 AND NOT is_trashed
+                    AND storage.live_editor_lock(id) IS NOT NULL)"
+        }
+        NameKind::Folder => {
+            "SELECT EXISTS (
+                 SELECT 1 FROM storage.editor_locks l
+                   JOIN storage.files f ON f.id = l.file_id
+                   JOIN storage.folders d ON d.id = f.folder_id
+                  WHERE l.expires_at > clock_timestamp() AND NOT f.is_trashed
+                    AND d.lpath <@ (SELECT lpath FROM storage.folders WHERE id = $1))"
+        }
+    })
+    .bind(id)
+    .fetch_one(conn)
+    .await
 }
 
 impl<T> Placed<T> {
@@ -43,6 +132,7 @@ impl<T> Placed<T> {
                 entity,
                 "Cannot move a folder into itself or one of its subfolders",
             )),
+            Placed::OpenInEditor(kind, id) => Err(open_in_editor_error(kind, id)),
         }
     }
 }
@@ -88,13 +178,40 @@ async fn lock_subtree(conn: &mut PgConnection, folder_id: Uuid) -> Result<(), sq
     Ok(())
 }
 
-/// Takes `item` off its spot. `false` when it is no longer there; the
-/// caller must then roll back.
+/// Has an editor that is about to open one of these files wait for the end
+/// of this transaction, and waits for one that is opening it now: both lock
+/// the file's row (`EditorLockPgRepository::apply`). Only the NEXT statement
+/// sees what it waited for. A folder needs [`lock_subtree`] first, which
+/// keeps other files out of it.
+async fn lock_files(conn: &mut PgConnection, kind: NameKind, id: Uuid) -> Result<(), sqlx::Error> {
+    // Counted, so that a large folder's ids do not travel here.
+    sqlx::query(match kind {
+        NameKind::File => {
+            "SELECT 1 FROM storage.files WHERE id = $1 AND NOT is_trashed FOR NO KEY UPDATE"
+        }
+        NameKind::Folder => {
+            "WITH locked AS (
+                 SELECT f.id FROM storage.files f
+                  WHERE NOT f.is_trashed AND f.folder_id IN (
+                        SELECT id FROM storage.folders
+                         WHERE lpath <@ (SELECT lpath FROM storage.folders WHERE id = $1))
+                  ORDER BY f.id FOR NO KEY UPDATE OF f)
+             SELECT count(*) FROM locked"
+        }
+    })
+    .bind(id)
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
+/// Takes `item` off its spot. On a [`NotSetAside`] the caller must roll
+/// back.
 pub(super) async fn set_aside(
     conn: &mut PgConnection,
     item: &Displaced,
     caller_id: Uuid,
-) -> Result<bool, sqlx::Error> {
+) -> Result<Result<(), NotSetAside>, sqlx::Error> {
     let lock = match item.kind {
         NameKind::File => {
             "SELECT folder_id, name FROM storage.files
@@ -110,18 +227,49 @@ pub(super) async fn set_aside(
         .fetch_optional(&mut *conn)
         .await?;
     if !spot.is_some_and(|(parent_id, name)| item.sits_at(parent_id, &name)) {
-        return Ok(false);
+        return Ok(Err(NotSetAside::SpotChanged));
     }
-    match (item.kind, item.fate) {
-        (NameKind::File, DisplacedFate::Trash) => trash_file(conn, item.id, caller_id).await,
-        (NameKind::File, DisplacedFate::Delete) => delete_file(conn, item.id).await,
-        (NameKind::Folder, DisplacedFate::Trash) => trash_folder(conn, item.id, caller_id).await,
-        (NameKind::Folder, DisplacedFate::Delete) => delete_folder(conn, item.id).await,
+    let trashed_by = match item.fate {
+        DisplacedFate::Trash => Some(caller_id),
+        DisplacedFate::Delete => None,
+    };
+    remove(conn, item.kind, item.id, trashed_by).await
+}
+
+/// Moves an item to the trash for `trashed_by`, or deletes it for good for
+/// `None`. Needs a transaction, which the caller rolls back on a
+/// [`NotSetAside`].
+///
+/// `SpotChanged`: there is nothing there to take away. An open document
+/// stays, and nobody opens one in between.
+pub(super) async fn remove(
+    conn: &mut PgConnection,
+    kind: NameKind,
+    id: Uuid,
+    trashed_by: Option<Uuid>,
+) -> Result<Result<(), NotSetAside>, sqlx::Error> {
+    if kind == NameKind::Folder {
+        lock_subtree(&mut *conn, id).await?;
     }
+    lock_files(&mut *conn, kind, id).await?;
+    if is_open_in_editor(&mut *conn, kind, id).await? {
+        return Ok(Err(NotSetAside::OpenInEditor(kind, id)));
+    }
+    let gone = match (kind, trashed_by) {
+        (NameKind::File, Some(caller_id)) => trash_file(conn, id, caller_id).await,
+        (NameKind::File, None) => delete_file(conn, id).await,
+        (NameKind::Folder, Some(caller_id)) => trash_folder(conn, id, caller_id).await,
+        (NameKind::Folder, None) => delete_folder(conn, id).await,
+    }?;
+    Ok(if gone {
+        Ok(())
+    } else {
+        Err(NotSetAside::SpotChanged)
+    })
 }
 
 /// Moves one file to the trash. `false` when there is no such live file.
-pub(super) async fn trash_file(
+async fn trash_file(
     conn: &mut PgConnection,
     file_id: Uuid,
     caller_id: Uuid,
@@ -147,10 +295,7 @@ pub(super) async fn trash_file(
 
 /// Deletes one file row for good. The trigger `trg_files_decrement_blob_ref`
 /// releases its content; `garbage_collect()` cleans up what nothing uses.
-pub(super) async fn delete_file(
-    conn: &mut PgConnection,
-    file_id: Uuid,
-) -> Result<bool, sqlx::Error> {
+async fn delete_file(conn: &mut PgConnection, file_id: Uuid) -> Result<bool, sqlx::Error> {
     let result = sqlx::query("DELETE FROM storage.files WHERE id = $1")
         .bind(file_id)
         .execute(conn)
@@ -158,13 +303,13 @@ pub(super) async fn delete_file(
     Ok(result.rows_affected() > 0)
 }
 
-/// Moves a folder and everything in it to the trash. Needs a transaction.
-pub(super) async fn trash_folder(
+/// Moves a folder and everything in it to the trash, after
+/// [`lock_subtree`].
+async fn trash_folder(
     conn: &mut PgConnection,
     folder_id: Uuid,
     caller_id: Uuid,
 ) -> Result<bool, sqlx::Error> {
-    lock_subtree(&mut *conn, folder_id).await?;
     // Soft-delete the whole subtree in one statement: the root flips
     // `is_trashed` and records `original_parent_id` so restore knows
     // where to put it back; every descendant (folder or file) that
@@ -229,12 +374,8 @@ pub(super) async fn trash_folder(
     Ok(roots > 0)
 }
 
-/// Deletes a folder and everything in it for good. Needs a transaction.
-pub(super) async fn delete_folder(
-    conn: &mut PgConnection,
-    folder_id: Uuid,
-) -> Result<bool, sqlx::Error> {
-    lock_subtree(&mut *conn, folder_id).await?;
+/// Deletes a folder and everything in it for good, after [`lock_subtree`].
+async fn delete_folder(conn: &mut PgConnection, folder_id: Uuid) -> Result<bool, sqlx::Error> {
     // Files first: their delete trigger releases the content. Uses the
     // GiST-indexed ltree `<@` operator — O(log N) vs the O(depth × N)
     // recursive CTE it replaces.

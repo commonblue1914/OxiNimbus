@@ -194,7 +194,7 @@ kubectl logs statefulset/oxicloud -n oxicloud
 If Collabora/OnlyOffice is enabled:
 
 ```bash
-kubectl logs statefulset/oxicloud -n oxicloud | grep "WOPI discovery loaded"
+kubectl logs statefulset/oxicloud -n oxicloud | grep "Office editor answered"
 ```
 
 ## Reverse Proxy & Subpath Deployments

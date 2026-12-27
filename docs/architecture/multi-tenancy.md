@@ -69,12 +69,14 @@ could not keep tenants apart must not start in a mode that promises it.
 - Features that are not tenant-isolated yet are **forced off** in config
   (`AppConfig::apply_multi_tenant_feature_limits`): music, photos,
   places, faces, video thumbnails, external mounts, CalDAV, CardDAV,
-  calendars, message bus, markdown collaboration, WOPI. Also off: ZIP /
+  calendars, message bus, markdown collaboration. Also off: ZIP /
   batch download (through a public link too), content-hash lookups and
   magic-link invitations.
 - Public links and upload-only drops are served (M2 phase C) but are
   **off per tenant until its administrator enables them**; see
   [Public links](#public-links-and-drops-m2-phase-c).
+- Office editing is served (M4) and also starts **off per tenant**; see
+  [Office editing](#office-editing-m4).
 - Resumable uploads (tus, `/api/uploads/tus`) are served (M2 phase D);
   see [Resumable uploads](#resumable-uploads-m2-phase-d).
 
@@ -210,6 +212,32 @@ them under `/api/admin/tenant/uploads`, and the
 expiry job runs once per tenant under that tenant's context. Details:
 [Resumable Uploads and Conflict Handling](resumable-uploads.md).
 
+## Office editing (M4)
+
+`/wopi/*` and `/api/wopi/editor-url` are open on every tenant's hostname
+when the operator has approved an editor. What keeps tenants apart:
+
+- Locks (`storage.editor_locks`) and the tenant's choice of editors
+  (`storage.tenant_office_settings`) carry `tenant_id` and are under forced
+  RLS. The switch starts off for every tenant.
+- A WOPI token names its tenant (`tid`). On another tenant's hostname it is
+  refused, audited as `wopi.request_refused` with reason
+  `token_of_another_organization`.
+- An editor is told to call back on the hostname the person uses, so the
+  hostname decides the tenant as everywhere. Where the operator gives
+  editors one address for all (`OXICLOUD_WOPI_BASE_URL`, or an editor's
+  `CALLBACK_URL`), that address belongs to no tenant; for `/wopi/files/*`
+  on it, and nothing else, the signed token names the tenant
+  (`OfficeCallbacks` in `middleware/tenant.rs`).
+- The editors themselves are shared. One document is one process in
+  Collabora and one key in ONLYOFFICE, both made from the full address with
+  the file's UUID, so two tenants never meet in one. Collabora lets itself
+  be framed only by the addresses it was started with, so the operator lists
+  every tenant's (`COLLABORA_FRAME_ANCESTORS`, `docs/config/wopi.md`).
+
+The rest is in [Office Editors](/architecture/office-editors); the test is
+`tests/multitenant/85_office_editing.hurl`.
+
 ## WebDAV and Nextcloud clients (M2 phase E)
 
 `/webdav` follows `OXICLOUD_ENABLE_WEBDAV` as in single-tenant mode, and
@@ -219,7 +247,7 @@ nothing else.
 
 | Open on every tenant's hostname | Still 404 |
 |---|---|
-| `/webdav`; `/status.php`; `/remote.php/webdav`; `/remote.php/dav/{files,uploads,trashbin,versions,avatars}`; `/ocs` capabilities, user, users, app password, notifications, recommendations, sharing, search; `/index.php/{204,login/v2,core/preview,avatar}`; `/login/v2`; `/api/auth/app-passwords`, `/api/auth/pending-flow` | `/caldav`, `/carddav`, `/remote.php/dav/{calendars,addressbooks,principals}`, `/.well-known/{caldav,carddav}`, any other `/remote.php`, `/ocs` or `/index.php` path, `/public.php`, `/ocm`, `/wopi` |
+| `/webdav`; `/status.php`; `/remote.php/webdav`; `/remote.php/dav/{files,uploads,trashbin,versions,avatars}`; `/ocs` capabilities, user, users, app password, notifications, recommendations, sharing, search; `/index.php/{204,login/v2,core/preview,avatar}`; `/login/v2`; `/api/auth/app-passwords`, `/api/auth/pending-flow` | `/caldav`, `/carddav`, `/remote.php/dav/{calendars,addressbooks,principals}`, `/.well-known/{caldav,carddav}`, any other `/remote.php`, `/ocs` or `/index.php` path, `/public.php`, `/ocm` |
 
 **Why calendars and contacts stay off.** Their tables carry `tenant_id`
 and RLS, but the doors were not walked: discovery under `/.well-known`,

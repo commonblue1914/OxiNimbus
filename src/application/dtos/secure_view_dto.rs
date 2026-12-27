@@ -47,15 +47,17 @@ pub struct SecureViewFileDto {
     pub size: u64,
     /// Seconds since the epoch.
     pub modified_at: u64,
-    /// `image` or `pdf`: what can be drawn. `null` for any other kind of
-    /// file, which a secure viewer sees listed but cannot open.
+    /// What can be drawn: `image`, `pdf`, or `office` for a document,
+    /// spreadsheet or presentation, drawn from the PDF an Office editor of
+    /// the organization makes of it. `null` for any other kind of file,
+    /// which a secure viewer sees listed but cannot open.
     #[schema(nullable)]
     pub kind: Option<String>,
     /// Pages to draw, numbered from 1. `null` when the file cannot be
-    /// drawn (see `problem`) or is not an image or a PDF.
+    /// drawn (see `problem`) or `kind` is `null`.
     #[schema(nullable)]
     pub page_count: Option<u32>,
-    /// Why an image or PDF cannot be drawn (too large, unreadable,
+    /// Why a file with a `kind` cannot be drawn (too large, unreadable,
     /// password-protected). `null` when it can.
     #[schema(nullable)]
     pub problem: Option<String>,
@@ -69,7 +71,7 @@ pub struct SecureViewFileEntryDto {
     pub mime_type: String,
     pub size: u64,
     pub modified_at: u64,
-    /// `image` or `pdf` when the file can be opened, else `null`.
+    /// `image`, `pdf` or `office` when the file can be opened, else `null`.
     #[schema(nullable)]
     pub kind: Option<String>,
 }

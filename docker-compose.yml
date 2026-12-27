@@ -153,6 +153,82 @@ services:
     volumes:
       - clamav_db:/var/lib/clamav
 
+  # Optional Office editors (M4): documents, spreadsheets and presentations,
+  # edited in the browser by several people at once. Two to choose from, or
+  # both. Each is off unless started with its profile:
+  #     podman compose --profile collabora up -d     (or docker compose ...)
+  #     podman compose --profile onlyoffice up -d
+  # and named in `.env`; docs/config/wopi.md has the lines. Each
+  # organization then decides whether it edits in the browser, and in which
+  # (docs/architecture/office-editors.md).
+  # People's browsers load the editor itself, so unlike the other add-ons
+  # these publish a port. On a server, give each a host name of its own on
+  # the reverse proxy and publish the port on 127.0.0.1 only.
+  # An editor calls the server back at http://oxicloud:8086 and is told to
+  # open documents from nowhere else. Both run as their own service
+  # (Collabora MPL-2.0, ONLYOFFICE AGPL-3.0); nothing of either is linked
+  # into OxiNimbus.
+  # On "stop" both first hand in the documents people have open. For that
+  # they need the server still running, so they depend on it and are
+  # stopped before it, and more than the usual ten seconds.
+  collabora:
+    image: docker.io/collabora/code:26.04.7.1.1
+    profiles: ["collabora"]
+    restart: always
+    stop_grace_period: 2m
+    depends_on:
+      - oxicloud
+    command:
+      # HTTPS ends at the reverse proxy: "true" once there is one.
+      - "--o:ssl.enable=false"
+      - "--o:ssl.termination=${COLLABORA_BEHIND_HTTPS:-false}"
+      # The pages it may be shown in: OxiNimbus, as people open it. Where
+      # several organizations share the server, or it has a path of its own
+      # (OXICLOUD_BASE_PATH), docs/config/wopi.md says what goes into the
+      # second one.
+      - "--o:net.content_security_policy=frame-ancestors ${OXICLOUD_BASE_URL:-http://localhost:8086} ${COLLABORA_FRAME_ANCESTORS:-}"
+      # Without this it does not start on a host that has IPv6 switched off.
+      - "--o:net.proto=IPv4"
+    environment:
+      aliasgroup1: "http://oxicloud:8086"
+      DONT_GEN_SSL_CERT: "1"
+    ports:
+      - "9980:9980"
+    networks:
+      - oxicloud
+    volumes:
+      # The key it signs its requests with, so that OxiNimbus knows they
+      # are its own. The image has none. Make it before the first start:
+      #     openssl genrsa -traditional -out collabora_proof_key 2048
+      #     chmod 644 collabora_proof_key
+      - ./collabora_proof_key:/etc/coolwsd/proof_key:ro,z
+
+  onlyoffice:
+    image: docker.io/onlyoffice/documentserver:10.0.0.1
+    profiles: ["onlyoffice"]
+    # Its own start loses what people type in the first minutes, and all of
+    # a session in a crash; the script says how. It answers after a minute
+    # or two.
+    entrypoint: ["/bin/bash", "/oxinimbus/start.sh"]
+    restart: always
+    stop_grace_period: 2m
+    depends_on:
+      - oxicloud
+    environment:
+      WOPI_ENABLED: "true"
+      IP_FILTER_RULES: "allow oxicloud"
+      # `oxicloud` is an address on the internal network, which it would
+      # otherwise refuse to open.
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+    ports:
+      - "9981:80"
+    networks:
+      - oxicloud
+    volumes:
+      # Keeps the signing key it makes for itself.
+      - onlyoffice_data:/var/www/onlyoffice/Data
+      - ./deploy/onlyoffice:/oxinimbus:ro,z
+
 networks:
   oxicloud:
     driver: bridge
@@ -161,3 +237,4 @@ volumes:
   pg_data:
   storage_data:
   clamav_db:
+  onlyoffice_data:

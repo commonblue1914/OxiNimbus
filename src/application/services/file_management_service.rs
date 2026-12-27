@@ -14,7 +14,7 @@ use crate::application::services::placement_service::{
     Replaced, cross_boundary_err, relocate_in_mount,
 };
 use crate::application::services::trash_service::TrashService;
-use crate::common::errors::DomainError;
+use crate::common::errors::{DomainError, ErrorKind};
 use crate::domain::services::authorization::{Permission, Resource, Subject};
 use crate::domain::services::name_conflict::NameKind;
 use crate::domain::services::path_service::validate_storage_name;
@@ -860,6 +860,10 @@ impl FileManagementUseCase for FileManagementService {
                     self.publish_file_deleted(caller_id, snapshot);
                     return Ok(true); // trashed
                 }
+                // Open in an Office editor. Not a trash that does not work:
+                // if the document is closed the moment after, the fallback
+                // would delete it for good.
+                Err(err) if err.kind == ErrorKind::FileLocked => return Err(err),
                 Err(err) => {
                     error!("Could not move file to trash: {:?}", err);
                     warn!("Falling back to permanent delete");

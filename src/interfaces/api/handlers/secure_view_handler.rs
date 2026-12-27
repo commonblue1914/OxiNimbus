@@ -89,6 +89,7 @@ pub async fn get_status(
         (status = 401, description = "Authentication required"),
         (status = 403, description = "This organization has secure view turned off", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "No such file, or the caller may not view it", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "Every page renderer, or the Office editor that makes a PDF of the file, is busy; try again shortly", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "secure-view",
 )]
@@ -117,8 +118,8 @@ pub async fn describe_file(
         (status = 401, description = "Authentication required"),
         (status = 403, description = "This organization has secure view turned off", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "No such file, or the caller may not view it", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 422, description = "`CannotPreview`: not a picture or a PDF, too large, unreadable, password-protected, no such page, or too slow to draw", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 503, description = "Every page renderer is busy; try again shortly", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 422, description = "`CannotPreview`: no picture, PDF or Office file this server can draw, too large, unreadable, password-protected, no such page, or too slow to draw", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 503, description = "Every page renderer, or the Office editor that makes a PDF of the file, is busy; try again shortly", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "secure-view",
 )]

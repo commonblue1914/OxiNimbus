@@ -79,10 +79,12 @@ same under both engines:
 two formats that no tool converts between reliably. They share what a
 settings file depends on:
 
-- the host names the server's settings use: `postgres`, `tika`, `clamav`
-  (Compose service names; Quadlet network aliases);
-- the image tags of PostgreSQL, Tika and ClamAV;
-- the health probe (`/ready`) and the ClamAV `StreamMaxLength`.
+- the host names the server's settings use: `postgres`, `tika`, `clamav`,
+  `collabora`, `onlyoffice` (Compose service names; Quadlet network
+  aliases), and `oxicloud`, by which the Office editors call the server;
+- the image tags of everything but the server;
+- the health probe (`/ready`), the ClamAV `StreamMaxLength`, and the
+  settings and start options of the Office editors.
 
 Change one, change the other. Each file says so next to its image tags, and
 `just check-containers` (`scripts/check-container-files.mjs`) fails when
@@ -122,6 +124,10 @@ Fedora and Arch ship) fixes it. The README says so next to the build step.
   alias and an EICAR test file is refused and kept in quarantine. The backup
   commands (`pg_dump`, `podman volume export`) work. systemd itself was not
   available, so health checks and restarts were run by hand.
+- 2026-12-27, the Office editors, Podman 4.9.3 rootless (the units'
+  generated commands) and `docker compose`: both editors open, save and sign
+  their requests; stopping either with a document open stores it (Collabora
+  in 3 s, ONLYOFFICE in 31 s, hence the two minutes it is given).
 - `podman compose` with podman-compose and with docker-compose as the
   provider starts the stack, waits for a healthy database, and starts both
   add-on profiles. podman-compose rebuilds only with `--build`.

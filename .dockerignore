@@ -60,4 +60,5 @@ tests/
 # Miscellaneous
 .github/
 .env
+collabora_proof_key
 *.bak

@@ -45,18 +45,30 @@ secrets:
 wopi:
   enabled: true
   collabora:
-    url: "cloud.example.com"
     image:
-      repository: collabora/code
-      tag: latest
+      repository: docker.io/collabora/code
+      # The one tested: docs/architecture/office-editors.md.
+      tag: 26.04.7.1.1
       pullPolicy: IfNotPresent
     service:
       port: 9980
     admin:
       username: admin
       #password: "StrongPassword"
-    # In production behind an ingress, you'd likely enable SSL termination.
-    extraParams: "--o:ssl.enable=false --o:ssl.termination=false --o:net.frame_ancestors=http://* https://*"
+    # A secret with the key Collabora signs its requests with, under
+    # `proof_key`. Without one it does not sign, and a token copied out of a
+    # browser works from anywhere (docs/config/wopi.md). Make it with
+    #   openssl genrsa -traditional -out proof_key 2048
+    #   kubectl create secret generic collabora-proof-key --from-file=proof_key
+    proofKeySecret: ""
+    # Where it may be shown besides config.server.baseUrl: the addresses of
+    # the other organizations on a server several share, for example
+    # "https://*.example.com".
+    frameAncestors: []
+    # More of Collabora's options, one per entry: "--o:logging.level=warning".
+    # Where it may be shown and whether its addresses are https are set above
+    # and by config.server.baseUrl.
+    extraArgs: []
 
 service:
   type: ClusterIP

@@ -118,13 +118,13 @@
 								</a>
 							{:else}
 								<!-- Listed so the person knows it is there, but not a link:
-								     secure view draws only PDFs and pictures. -->
+								     secure view has no way to draw it. -->
 								<div
 									class="secure-folder__link secure-folder__link--off"
 									data-testid={`secure-view-file-${f.id}`}
 									title={t(
 										'secure_view.cannot_show_hint',
-										'Secure view shows PDFs and pictures. Ask the person who shared it for one of those.'
+										'Secure view shows PDFs, pictures and, where your organization has an editor for them, Office files. Ask the person who shared it for a PDF.'
 									)}
 								>
 									<span class="file-icon file-icon--row {fileIconKindClass(icon)}"

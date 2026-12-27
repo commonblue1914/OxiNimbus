@@ -11,7 +11,9 @@
 //!    or the HTTP/2 `:authority`). `X-Forwarded-Host` is NOT read: the
 //!    reverse proxy must pass the original `Host` through. An unknown
 //!    hostname is refused with 421 Misdirected Request, a suspended tenant
-//!    with 403, before any handler, session or credential is looked at;
+//!    with 403, before any handler, session or credential is looked at.
+//!    One door is different: an Office editor may call `/wopi/files/*` at
+//!    an address that is no tenant's ([`OfficeCallbacks`]);
 //! 2. refuses every surface that is not on the multi-tenant allowlist
 //!    ([`multi_tenant_route_allowed`]) — deny by default, so a route added
 //!    later is unreachable in multi-tenant mode until someone has checked it
@@ -36,6 +38,8 @@ use axum::response::{IntoResponse, Response};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 
 use crate::application::ports::tenant_ports::{TenantDirectoryPort, normalize_hostname};
+use crate::application::services::wopi_token_service::WopiTokenService;
+use crate::common::config::WopiConfig;
 use crate::common::tenant_context;
 use crate::domain::entities::tenant::{TenantId, TenantState};
 
@@ -43,6 +47,50 @@ use crate::domain::entities::tenant::{TenantId, TenantState};
 #[derive(Clone)]
 pub struct TenantLayerState {
     pub directory: Arc<dyn TenantDirectoryPort>,
+    /// `None` when editors are told each tenant's own hostname.
+    pub office_callbacks: Option<Arc<OfficeCallbacks>>,
+}
+
+/// The addresses Office editors reach this server at, where that is one
+/// address for every tenant (`OXICLOUD_WOPI_BASE_URL`, or an editor's
+/// `CALLBACK_URL`): a container or cluster name, or a host an editor's own
+/// allowlist can name without knowing the tenants.
+///
+/// The hostname says nothing about the tenant there, so the access token
+/// does: this server signed it for one tenant, and nothing else in the
+/// request is believed. The door is `/wopi/files/*` alone.
+pub struct OfficeCallbacks {
+    hostnames: Vec<String>,
+    tokens: Arc<WopiTokenService>,
+}
+
+impl OfficeCallbacks {
+    pub fn new(wopi: &WopiConfig, tokens: Arc<WopiTokenService>) -> Option<Self> {
+        let named = wopi.editors.iter().filter_map(|e| e.callback_url.as_ref());
+        let hostnames: Vec<String> = wopi
+            .base_url
+            .iter()
+            .chain(named)
+            .filter_map(|url| url::Url::parse(url).ok())
+            .filter_map(|url| normalize_hostname(url.host_str()?))
+            .collect();
+        (!hostnames.is_empty()).then_some(Self { hostnames, tokens })
+    }
+
+    fn is_called(&self, req: &Request, hostname: &str) -> bool {
+        req.uri().path().starts_with("/wopi/files/") && self.hostnames.iter().any(|h| h == hostname)
+    }
+
+    /// The tenant the request's token was made for, and the hostname its
+    /// person uses.
+    fn tenant_of(&self, req: &Request) -> Option<(TenantId, Option<String>)> {
+        let query = req.uri().query()?;
+        let (_, token) =
+            url::form_urlencoded::parse(query.as_bytes()).find(|(k, _)| k == "access_token")?;
+        let claims = self.tokens.validate_token(&token).ok()?;
+        let tenant = tenant_context::tenant_of_claim(claims.tid.as_deref());
+        Some((tenant, claims.host))
+    }
 }
 
 /// The hostname the tenant is looked up by, and the same host with the
@@ -125,7 +173,28 @@ pub async fn tenant_layer(
         );
         return plain(StatusCode::MISDIRECTED_REQUEST, "Unknown host");
     };
-    let tenant = match state.directory.resolve_hostname(&hostname).await {
+    let mut authority = authority;
+    let looked_up = match &state.office_callbacks {
+        Some(office) if office.is_called(&req, &hostname) => {
+            let Some((id, host)) = office.tenant_of(&req) else {
+                tracing::info!(
+                    target: "audit",
+                    event = "wopi.request_refused",
+                    reason = "bad_token",
+                    hostname = %hostname,
+                    "👮🏻‍♂️ Office editor request without a valid access token refused",
+                );
+                return plain(StatusCode::UNAUTHORIZED, "");
+            };
+            if let Some(host) = host {
+                authority = host;
+            }
+            let found = state.directory.get(id).await;
+            found.map(|record| record.map(|r| r.tenant))
+        }
+        _ => state.directory.resolve_hostname(&hostname).await,
+    };
+    let tenant = match looked_up {
         Ok(Some(t)) => t,
         Ok(None) => {
             tracing::info!(
@@ -238,7 +307,7 @@ impl HttpBody for TenantScopedBody {
 /// request's tenant: it reads and writes only through row-level-security
 /// tables and the tenant-routed blob backend, and holds no process-wide
 /// cache keyed without the tenant. A surface NOT listed — CalDAV, CardDAV,
-/// WOPI, the message bus, dedup probes, batch/ZIP, instance
+/// the message bus, dedup probes, batch/ZIP, instance
 /// settings — has at least one process-wide index, cache or credential
 /// type that is not tenant-aware yet, so it stays off until it is fixed
 /// and added here with a test.
@@ -304,6 +373,18 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         }
         if under("/ocm/dav") {
             return true;
+        }
+        // Office editing (M4): the protocol door editors call and the page
+        // they run in. An access token names its tenant and is refused in
+        // any other (`wopi_session.rs`); locks and each tenant's choice of
+        // editors are tenant-scoped under row-level security, and whether
+        // a tenant uses an editor at all is its own switch (off until its
+        // administrator turns it on).
+        if path.starts_with("/wopi/files/") {
+            return matches!(*method, Method::GET | Method::HEAD | Method::POST);
+        }
+        if path.starts_with("/wopi/edit/") || path == "/wopi/supported-extensions" {
+            return method == Method::GET || method == Method::HEAD;
         }
         // Otherwise only the SPA shell and its static assets: GET/HEAD,
         // and none of the protocol doors that share the origin.
@@ -430,6 +511,13 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
     // under row-level security, and whether the tenant allows it at all is
     // its own switch (off until its administrator turns it on).
     if (method == Method::GET || method == Method::HEAD) && under("/api/secure-view") {
+        return true;
+    }
+    // Office editing (M4): the tenant's editors, and opening a document in
+    // one. See `/wopi/files` above.
+    if (method == Method::GET || method == Method::HEAD)
+        && matches!(path, "/api/office-editing" | "/api/wopi/editor-url")
+    {
         return true;
     }
     // Whether the tenant has comments on (M4). The comments themselves live
@@ -570,7 +658,17 @@ mod tests {
             // A prefix is whole path segments.
             (Method::PUT, "/webdavious/x"),
             (Method::GET, "/remote.php/dav/filesystem/u"),
-            (Method::POST, "/wopi/files/1/contents"),
+            // Office editing: the listed leaves with their verbs.
+            (Method::GET, "/wopi"),
+            (Method::GET, "/wopi/files"),
+            (Method::DELETE, "/wopi/files/1"),
+            (Method::PUT, "/wopi/files/1/contents"),
+            (Method::POST, "/wopi/edit/1"),
+            (Method::GET, "/wopi/added-later"),
+            (Method::GET, "/api/wopi"),
+            (Method::POST, "/api/wopi/editor-url"),
+            (Method::GET, "/api/wopi/added-later"),
+            (Method::PUT, "/api/office-editing"),
             // Search is GET only, and nothing else lives under it here.
             (Method::POST, "/api/search"),
             (Method::DELETE, "/api/search/cache"),
@@ -640,6 +738,84 @@ mod tests {
             ("POST", "/api/admin/tenant/partners"),
         ] {
             assert!(multi_tenant_route_allowed(&verb(m), p, other()), "{m} {p}");
+        }
+    }
+
+    /// M4: Office editing works for every tenant. Refused until the locks
+    /// moved from this process's memory into a tenant-scoped table and the
+    /// access tokens named their tenant, pinned in
+    /// `tests/multitenant/85_office_editing.hurl`.
+    #[test]
+    fn office_editing_is_open_to_every_tenant() {
+        for (m, p) in [
+            (Method::GET, "/wopi/files/1"),
+            (Method::POST, "/wopi/files/1"),
+            (Method::GET, "/wopi/files/1/contents"),
+            (Method::POST, "/wopi/files/1/contents"),
+            (Method::GET, "/wopi/edit/1"),
+            (Method::GET, "/wopi/supported-extensions"),
+            (Method::GET, "/api/wopi/editor-url"),
+            (Method::GET, "/api/office-editing"),
+            (Method::GET, "/office/1"),
+            (Method::PUT, "/api/admin/tenant/office-editing"),
+        ] {
+            assert!(multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
+        }
+    }
+
+    /// An editor called back at one address for all tenants: the token
+    /// says whose request it is. The path is part of the door, or a token
+    /// would open the rest of the server on a hostname nobody registered.
+    #[test]
+    fn a_shared_office_callback_takes_the_tenant_from_the_token() {
+        let secret = "test_secret_at_least_32_bytes_long!!";
+        let tokens = Arc::new(WopiTokenService::new(secret.into(), 3600));
+        let mut config = WopiConfig::default();
+        assert!(OfficeCallbacks::new(&config, tokens.clone()).is_none());
+        config.base_url = Some("http://OxiCloud:8086".into());
+        let office = OfficeCallbacks::new(&config, tokens.clone()).unwrap();
+
+        let request = |uri: String| Request::builder().uri(uri).body(Body::empty()).unwrap();
+        let of = |claims: serde_json::Value, key: &str| {
+            let token = jsonwebtoken::encode(
+                &jsonwebtoken::Header::default(),
+                &claims,
+                &jsonwebtoken::EncodingKey::from_secret(key.as_bytes()),
+            )
+            .unwrap();
+            request(format!("/wopi/files/f?access_token={token}"))
+        };
+        let claims = |tid: Option<String>| {
+            serde_json::json!({
+                "sub": "u", "file_id": "f", "can_write": true, "scope": "wopi",
+                "username": "n", "exp": 4_102_444_800_i64, "iat": 1, "tid": tid,
+                "editor": "collabora", "host": "b.example.test:8443",
+            })
+        };
+
+        let theirs = claims(Some(other().to_string()));
+        assert_eq!(
+            office.tenant_of(&of(theirs.clone(), secret)),
+            Some((other(), Some("b.example.test:8443".into())))
+        );
+        // No organization named is the default one, as for every token.
+        assert_eq!(
+            office.tenant_of(&of(claims(None), secret)).map(|t| t.0),
+            Some(DEFAULT_TENANT_ID)
+        );
+        assert_eq!(office.tenant_of(&of(theirs, "somebody else's key")), None);
+        assert_eq!(office.tenant_of(&request("/wopi/files/f".into())), None);
+
+        assert!(office.is_called(&request("/wopi/files/f".into()), "oxicloud"));
+        for (path, host) in [
+            ("/wopi/files/f", "b.example.test"),
+            ("/wopi/edit/f", "oxicloud"),
+            ("/api/files", "oxicloud"),
+        ] {
+            assert!(
+                !office.is_called(&request(path.into()), host),
+                "{host}{path}"
+            );
         }
     }
 

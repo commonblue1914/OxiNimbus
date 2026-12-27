@@ -2239,6 +2239,7 @@ pub async fn upload_file_with_thumbnails(
         (status = 403, description = "The virus scanner flagged the file (`ContentQuarantined`); nothing was stored and the file is held for the organization's administrators", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "File not found or caller lacks Update permission", body = crate::interfaces::errors::ApiErrorBody),
         (status = 412, description = "Concurrent modification: expected_hash / If-Match no longer matches", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there", body = crate::interfaces::errors::ApiErrorBody),
         (status = 503, description = "The file could not be scanned for viruses (`ScannerUnavailable`, with `Retry-After`); nothing was stored", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),
     ),
@@ -2294,6 +2295,7 @@ pub struct CreateFileByHashRequest {
         (status = 404, description = "No owned blob with this hash, or target file/folder inaccessible", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "A file with this name already exists in the folder", body = crate::interfaces::errors::ApiErrorBody),
         (status = 412, description = "Concurrent modification: expected_hash no longer matches", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor, and overwriting it would lose what is being typed there", body = crate::interfaces::errors::ApiErrorBody),
         (status = 507, description = "Storage quota exceeded", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "files"
@@ -2437,6 +2439,7 @@ pub async fn get_file_metadata(
     responses(
         (status = 204, description = "File deleted (moved to trash if enabled)"),
         (status = 404, description = "File not found", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 423, description = "`FileLocked`: the file is open in an Office editor", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "files"
 )]

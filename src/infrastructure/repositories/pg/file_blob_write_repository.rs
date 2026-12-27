@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use crate::application::dtos::display_helpers::category_order_for;
 use crate::application::ports::file_version_ports::FileVersionPolicy;
-use crate::application::ports::storage_ports::{CopyFolderTreeResult, FileWritePort};
+use crate::application::ports::storage_ports::{ContentGuard, CopyFolderTreeResult, FileWritePort};
 use crate::common::errors::DomainError;
 use crate::domain::entities::file::File;
 use crate::domain::services::name_conflict::{ConflictPolicy, NameKind};
@@ -134,6 +134,23 @@ const INSERT_FILE_CTE_SQL: &str = concat!(
 );
 
 impl FileBlobWriteRepository {
+    /// To the trash, or for good with `trashed_by: None`.
+    async fn remove_file(&self, id: Uuid, trashed_by: Option<Uuid>) -> Result<(), DomainError> {
+        async {
+            let mut tx = self.pool.begin().await?;
+            let removed = displacement::remove(&mut tx, NameKind::File, id, trashed_by).await?;
+            if removed.is_ok() {
+                tx.commit().await?;
+            }
+            Ok(removed)
+        }
+        .await
+        .map_err(|e: sqlx::Error| {
+            DomainError::internal_error("FileBlobWrite", format!("remove: {e}"))
+        })?
+        .map_err(|why| why.into_error("File", &id.to_string()))
+    }
+
     pub fn new(
         pool: Arc<PgPool>,
         dedup: Arc<BlobHandler>,
@@ -361,15 +378,22 @@ impl FileBlobWriteRepository {
     /// row — not the row's owner. D2 shared drives let non-owners
     /// overwrite content; the previous `updated_by = f.user_id` would
     /// have silently recorded the wrong principal.
-    /// `expected_hash`, when `Some`, turns this into a real
+    /// `guard.expected_hash`, when `Some`, turns this into a real
     /// compare-and-swap: the SET clause only takes effect if the row's
     /// `blob_hash` still matches at the moment the `FOR UPDATE` lock is
     /// held (same statement, same transaction — no gap a concurrent
     /// writer can land in). A mismatch leaves the row untouched and is
     /// reported back via the `matched` flag rather than silently
     /// overwriting a sibling PATCH's content. `None` preserves the old
-    /// blind-overwrite behaviour for PUT/WOPI/chunked-upload finalize,
-    /// where last-write-wins is the intended HTTP semantics.
+    /// blind-overwrite behaviour for PUT/chunked-upload finalize, where
+    /// last-write-wins is the intended HTTP semantics.
+    ///
+    /// `guard.editor_lock` must be exactly the file's live Office lock
+    /// (`storage.editor_locks`), which for every door but the editor's own
+    /// means there must be none. Asked here, in the one statement every
+    /// content change goes through, because a check at each door is a
+    /// check the next door forgets — and because a check before the
+    /// statement could not see a document opened in between.
     async fn swap_blob_hash(
         &self,
         file_id: &str,
@@ -377,13 +401,14 @@ impl FileBlobWriteRepository {
         new_size: i64,
         modified_at: Option<i64>,
         caller_id: Uuid,
-        expected_hash: Option<&str>,
+        guard: ContentGuard<'_>,
     ) -> Result<(String, i64), DomainError> {
         // Atomic CTE: capture old hash then conditionally update in one
         // round-trip, no TOCTOU. The CASE arms make the SET a no-op when
-        // `expected_hash` is given and doesn't match `old.blob_hash` —
-        // the row is still returned (with its unchanged values) so the
-        // caller can tell "mismatch" apart from "file not found".
+        // the guard does not hold (`gate.go`): `expected_hash` is given
+        // and doesn't match `old.blob_hash`, or an Office editor has the
+        // file — the row is still returned (with its unchanged values) so
+        // the caller can tell those apart from "file not found".
         // Deadlock victims (40P01) retry before the compensation below runs —
         // a successful retry must keep the new blob reference alive.
         //
@@ -400,33 +425,49 @@ impl FileBlobWriteRepository {
         // retention. POSIX draws the same line — `utimensat` sets atime and
         // mtime, never ctime.
         //
-        // Both arms keep the `expected_hash` CAS guard, so a failed
-        // compare-and-swap still writes neither.
+        // Both arms keep the guard, so a failed compare-and-swap still
+        // writes neither.
         //
         // The statement is assembled with `concat!` so the two additions below
         // can carry their reasoning inline without putting `--` comments in
         // the SQL itself; it is still one `&'static str` at compile time, as
         // in `pg_job_store::RUN_SUMMARY_SELECT_LIST`.
-        let (old_hash, content_modified_at, matched, drive_id, versioned, version_delta) =
+        type Swapped = (String, i64, bool, bool, Uuid, bool, i64);
+        let (old_hash, content_modified_at, matched, unlocked, drive_id, versioned, version_delta) =
             match retry_on_deadlock("files.swap_blob_hash", || {
-                sqlx::query_as::<_, (String, i64, bool, Uuid, bool, i64)>(concat!(
+                sqlx::query_as::<_, Swapped>(concat!(
                     r#"
                 WITH old AS (
                     SELECT id, tenant_id, drive_id, blob_hash, size, mime_type,
                            content_modified_at, content_modified_by
                       FROM storage.files WHERE id = $3::uuid FOR UPDATE
                 ),
+"#,
+                    // Reads `old`, so it runs once the row is locked, and
+                    // `live_editor_lock` is VOLATILE, so it looks at the
+                    // locks as they are THEN rather than when this
+                    // statement started: an editor that locked the file
+                    // while we waited for the row is seen. MATERIALIZED
+                    // because the arms below must all act on one answer.
+                    r#"
+                gate AS MATERIALIZED (
+                    SELECT old.id,
+                           ($6::text IS NULL OR old.blob_hash = $6) AS matched,
+                           storage.live_editor_lock(old.id)
+                               IS NOT DISTINCT FROM $9::text AS unlocked
+                      FROM old
+                ),
                 upd AS (
                 UPDATE storage.files f
-                   SET blob_hash = CASE WHEN $6::text IS NULL OR old.blob_hash = $6
+                   SET blob_hash = CASE WHEN gate.matched AND gate.unlocked
                                         THEN $1 ELSE f.blob_hash END,
-                       size = CASE WHEN $6::text IS NULL OR old.blob_hash = $6
+                       size = CASE WHEN gate.matched AND gate.unlocked
                                    THEN $2 ELSE f.size END,
-                       updated_at = CASE WHEN $6::text IS NULL OR old.blob_hash = $6
+                       updated_at = CASE WHEN gate.matched AND gate.unlocked
                                          THEN NOW() ELSE f.updated_at END,
-                       content_modified_at = CASE WHEN $6::text IS NULL OR old.blob_hash = $6
+                       content_modified_at = CASE WHEN gate.matched AND gate.unlocked
                                          THEN COALESCE(to_timestamp($4), NOW()) ELSE f.content_modified_at END,
-                       updated_by = CASE WHEN $6::text IS NULL OR old.blob_hash = $6
+                       updated_by = CASE WHEN gate.matched AND gate.unlocked
                                          THEN $5 ELSE f.updated_by END,
 "#,
                     // The principal half of the content clock, moving with it
@@ -434,18 +475,20 @@ impl FileBlobWriteRepository {
                     // it also moves on rename and move, so it would credit a
                     // renamer for this caller's bytes.
                     r#"
-                       content_modified_by = CASE WHEN $6::text IS NULL OR old.blob_hash = $6
+                       content_modified_by = CASE WHEN gate.matched AND gate.unlocked
                                          THEN $5 ELSE f.content_modified_by END
-                  FROM old
+                  FROM old JOIN gate ON gate.id = old.id
                  WHERE f.id = old.id
                 RETURNING f.id AS file_id,
                           old.blob_hash AS old_hash,
                           f.content_modified_at,
-                          ($6::text IS NULL OR old.blob_hash = $6) AS matched
+                          (gate.matched AND gate.unlocked) AS go,
+                          gate.matched,
+                          gate.unlocked
                 ),
 "#,
-                    // `WHERE matched` is what makes a failed compare-and-swap
-                    // write NONE of the three — clock, principal, touch.
+                    // `WHERE go` is what makes a refused write change NONE
+                    // of the three — clock, principal, touch.
                     // Without it a losing racer would still claim the file in
                     // its lane on `/api/files/recent-changes` while having
                     // changed nothing.
@@ -466,7 +509,7 @@ impl FileBlobWriteRepository {
                     r#"
                 touch AS (
                     INSERT INTO storage.file_content_touches (file_id, user_id, touched_at)
-                    SELECT file_id, $5, NOW() FROM upd WHERE matched
+                    SELECT file_id, $5, NOW() FROM upd WHERE go
                     ON CONFLICT (file_id, user_id)
                         DO UPDATE SET touched_at = GREATEST(
                             storage.file_content_touches.touched_at, EXCLUDED.touched_at)
@@ -479,11 +522,11 @@ impl FileBlobWriteRepository {
                     // file row held on them — nothing is released and
                     // re-taken, so there is no instant at which the old
                     // content is unreferenced and reapable. Same guard as
-                    // the touch (`matched`): a lost compare-and-swap keeps
-                    // no version. Same-content rewrites keep none either:
-                    // the bytes did not change, so there is nothing to
-                    // restore, and the surplus reference is released below
-                    // exactly as before.
+                    // the touch (`go`): a refused write keeps no version.
+                    // Same-content rewrites keep none either: the bytes
+                    // did not change, so there is nothing to restore, and
+                    // the surplus reference is released below exactly as
+                    // before.
                     //
                     // The values come from `old`, which every sub-statement
                     // reads from the same pre-UPDATE snapshot — i.e. the
@@ -497,7 +540,7 @@ impl FileBlobWriteRepository {
                     SELECT old.tenant_id, old.id, old.blob_hash, old.size, old.mime_type,
                            old.content_modified_at, old.content_modified_by, $5
                       FROM old JOIN upd ON upd.file_id = old.id
-                     WHERE $7 AND upd.matched AND old.blob_hash <> $1
+                     WHERE $7 AND upd.go AND old.blob_hash <> $1
                     RETURNING size
                 ),
 "#,
@@ -521,6 +564,7 @@ impl FileBlobWriteRepository {
                 SELECT upd.old_hash,
                        EXTRACT(EPOCH FROM upd.content_modified_at)::bigint,
                        upd.matched,
+                       upd.unlocked,
                        (SELECT drive_id FROM old),
                        EXISTS (SELECT 1 FROM ver),
                        (COALESCE((SELECT SUM(size) FROM ver), 0)
@@ -533,9 +577,10 @@ impl FileBlobWriteRepository {
                 .bind(file_id)
                 .bind(modified_at.map(|t| t as f64))
                 .bind(caller_id)
-                .bind(expected_hash)
+                .bind(guard.expected_hash)
                 .bind(self.versions.enabled)
                 .bind(self.versions.max_per_file as i32)
+                .bind(guard.editor_lock)
                 .fetch_optional(self.pool.as_ref())
             })
             .await
@@ -563,6 +608,17 @@ impl FileBlobWriteRepository {
                     ));
                 }
             };
+
+        if !unlocked {
+            // An Office editor has the file open (or the editor saving is
+            // no longer the one that does). Before the hash check: "come
+            // back later" is the answer even when the content moved too.
+            if let Err(e) = self.dedup.remove_reference(new_hash).await {
+                tracing::error!("Blob orphaned after refused write: {}", e);
+            }
+            let id = Uuid::parse_str(file_id).unwrap_or_default();
+            return Err(displacement::open_in_editor_error(NameKind::File, id));
+        }
 
         if !matched {
             // CAS lost the race — some other writer's content is now the
@@ -1133,9 +1189,9 @@ impl FileWritePort for FileBlobWriteRepository {
                 }
             }
             if let Some(item) = displaced
-                && !displacement::set_aside(&mut tx, item, caller_id).await?
+                && let Err(why) = displacement::set_aside(&mut tx, item, caller_id).await?
             {
-                return Ok(Placed::SpotChanged);
+                return Ok(why.into());
             }
             let row = sqlx::query_as::<
                 _,
@@ -1314,9 +1370,9 @@ impl FileWritePort for FileBlobWriteRepository {
                 return Ok(Placed::ParentGone(parent_id.to_string()));
             };
             if let Some(item) = displaced
-                && !displacement::set_aside(&mut tx, item, caller_id).await?
+                && let Err(why) = displacement::set_aside(&mut tx, item, caller_id).await?
             {
-                return Ok(Placed::SpotChanged);
+                return Ok(why.into());
             }
 
             let row = sqlx::query_as::<
@@ -1437,16 +1493,7 @@ impl FileWritePort for FileBlobWriteRepository {
 
     async fn delete_file(&self, id: &str) -> Result<(), DomainError> {
         let file_id = Uuid::parse_str(id).map_err(|_| DomainError::not_found("File", id))?;
-        let deleted = async {
-            let mut conn = self.pool.acquire().await?;
-            displacement::delete_file(&mut conn, file_id).await
-        }
-        .await
-        .map_err(|e| DomainError::internal_error("FileBlobWrite", format!("delete: {e}")))?;
-
-        if !deleted {
-            return Err(DomainError::not_found("File", id));
-        }
+        self.remove_file(file_id, None).await?;
 
         // Drop the read-side file_id → blob_hash mapping for the dead row.
         self.hash_cache.invalidate(id);
@@ -1460,7 +1507,7 @@ impl FileWritePort for FileBlobWriteRepository {
         size: u64,
         modified_at: Option<i64>,
         caller_id: Uuid,
-        expected_hash: Option<&str>,
+        guard: ContentGuard<'_>,
     ) -> Result<(String, i64), DomainError> {
         // The content was already ingested into the chunk store by the
         // upload-ingest layer; swap_blob_hash consumes its reference and
@@ -1472,7 +1519,7 @@ impl FileWritePort for FileBlobWriteRepository {
                 size as i64,
                 modified_at,
                 caller_id,
-                expected_hash,
+                guard,
             )
             .await?;
         // The file now maps to a different blob — drop the read-side cache
@@ -1601,17 +1648,7 @@ impl FileWritePort for FileBlobWriteRepository {
 
     async fn move_to_trash(&self, file_id: &str, caller_id: Uuid) -> Result<(), DomainError> {
         let id = Uuid::parse_str(file_id).map_err(|_| DomainError::not_found("File", file_id))?;
-        let trashed = async {
-            let mut conn = self.pool.acquire().await?;
-            displacement::trash_file(&mut conn, id, caller_id).await
-        }
-        .await
-        .map_err(|e| DomainError::internal_error("FileBlobWrite", format!("trash: {e}")))?;
-
-        if !trashed {
-            return Err(DomainError::not_found("File", file_id));
-        }
-        Ok(())
+        self.remove_file(id, Some(caller_id)).await
     }
 
     async fn restore_from_trash(
@@ -1725,9 +1762,9 @@ impl FileWritePort for FileBlobWriteRepository {
                 return Ok(Placed::ParentGone(parent_id.to_string()));
             }
             if let Some(item) = displaced
-                && !displacement::set_aside(&mut tx, item, caller_id).await?
+                && let Err(why) = displacement::set_aside(&mut tx, item, caller_id).await?
             {
-                return Ok(Placed::SpotChanged);
+                return Ok(why.into());
             }
             let row = sqlx::query_as::<_, (String, i64, i64)>(
                 "SELECT new_root_id, folders_copied, files_copied \
@@ -1958,7 +1995,14 @@ mod content_provenance_tests {
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
 
         repo(pool.clone())
-            .swap_blob_hash(&file.to_string(), HASH_B, 9, None, bob, None)
+            .swap_blob_hash(
+                &file.to_string(),
+                HASH_B,
+                9,
+                None,
+                bob,
+                ContentGuard::default(),
+            )
             .await
             .expect("swap");
 
@@ -1983,12 +2027,26 @@ mod content_provenance_tests {
         let first = lanes(&pool, file).await[0].1;
 
         let r = repo(pool.clone());
-        r.swap_blob_hash(&file.to_string(), HASH_B, 9, None, alice, None)
-            .await
-            .expect("swap");
-        r.swap_blob_hash(&file.to_string(), HASH_A, 9, None, alice, None)
-            .await
-            .expect("swap again");
+        r.swap_blob_hash(
+            &file.to_string(),
+            HASH_B,
+            9,
+            None,
+            alice,
+            ContentGuard::default(),
+        )
+        .await
+        .expect("swap");
+        r.swap_blob_hash(
+            &file.to_string(),
+            HASH_A,
+            9,
+            None,
+            alice,
+            ContentGuard::default(),
+        )
+        .await
+        .expect("swap again");
 
         let lanes = lanes(&pool, file).await;
         assert_eq!(lanes.len(), 1, "one row per (file, person)");
@@ -2017,7 +2075,9 @@ mod content_provenance_tests {
                 9,
                 None,
                 bob,
-                Some("deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef"),
+                ContentGuard::expecting(Some(
+                    "deadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeefdeadbeef",
+                )),
             )
             .await
             .expect_err("a lost compare-and-swap must not report success");
@@ -2066,8 +2126,15 @@ mod content_provenance_tests {
                 .map(|_| {
                     let r = r.clone();
                     tokio::spawn(async move {
-                        r.swap_blob_hash(&file.to_string(), HASH_B, 9, None, alice, Some(HASH_A))
-                            .await
+                        r.swap_blob_hash(
+                            &file.to_string(),
+                            HASH_B,
+                            9,
+                            None,
+                            alice,
+                            ContentGuard::expecting(Some(HASH_A)),
+                        )
+                        .await
                     })
                 })
                 .collect();
@@ -2127,7 +2194,14 @@ mod content_provenance_tests {
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
 
         versioned_repo(pool.clone(), 0)
-            .swap_blob_hash(&file.to_string(), HASH_B, 9, None, bob, None)
+            .swap_blob_hash(
+                &file.to_string(),
+                HASH_B,
+                9,
+                None,
+                bob,
+                ContentGuard::default(),
+            )
             .await
             .expect("swap");
 
@@ -2160,7 +2234,14 @@ mod content_provenance_tests {
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
 
         versioned_repo(pool.clone(), 0)
-            .swap_blob_hash(&file.to_string(), HASH_A, 3, None, alice, None)
+            .swap_blob_hash(
+                &file.to_string(),
+                HASH_A,
+                3,
+                None,
+                alice,
+                ContentGuard::default(),
+            )
             .await
             .expect("swap");
         assert!(versions_of(&pool, file).await.is_empty());
@@ -2177,7 +2258,14 @@ mod content_provenance_tests {
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
 
         versioned_repo(pool.clone(), 0)
-            .swap_blob_hash(&file.to_string(), HASH_B, 9, None, alice, Some(HASH_C))
+            .swap_blob_hash(
+                &file.to_string(),
+                HASH_B,
+                9,
+                None,
+                alice,
+                ContentGuard::expecting(Some(HASH_C)),
+            )
             .await
             .expect_err("lost CAS");
         assert!(versions_of(&pool, file).await.is_empty());
@@ -2193,9 +2281,16 @@ mod content_provenance_tests {
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
         let r = versioned_repo(pool.clone(), 2);
         for next in [HASH_B, HASH_C, HASH_D] {
-            r.swap_blob_hash(&file.to_string(), next, 3, None, alice, None)
-                .await
-                .expect("swap");
+            r.swap_blob_hash(
+                &file.to_string(),
+                next,
+                3,
+                None,
+                alice,
+                ContentGuard::default(),
+            )
+            .await
+            .expect("swap");
         }
         let kept: Vec<String> = versions_of(&pool, file)
             .await
@@ -2215,7 +2310,14 @@ mod content_provenance_tests {
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
 
         repo(pool.clone())
-            .swap_blob_hash(&file.to_string(), HASH_B, 9, None, alice, None)
+            .swap_blob_hash(
+                &file.to_string(),
+                HASH_B,
+                9,
+                None,
+                alice,
+                ContentGuard::default(),
+            )
             .await
             .expect("swap");
         assert!(versions_of(&pool, file).await.is_empty());
@@ -2230,9 +2332,16 @@ mod content_provenance_tests {
         let alice = user(&pool, &scope, "alice").await;
         let file = file_authored_by(&pool, &scope, folder, drive, alice, "file.txt").await;
         let r = versioned_repo(pool.clone(), 0);
-        r.swap_blob_hash(&file.to_string(), HASH_B, 9, None, alice, None)
-            .await
-            .expect("swap");
+        r.swap_blob_hash(
+            &file.to_string(),
+            HASH_B,
+            9,
+            None,
+            alice,
+            ContentGuard::default(),
+        )
+        .await
+        .expect("swap");
         assert_eq!(versions_of(&pool, file).await.len(), 1);
 
         r.delete_file(&file.to_string()).await.expect("delete");

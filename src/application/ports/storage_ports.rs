@@ -18,6 +18,55 @@ pub use crate::domain::repositories::file_repository::{
 };
 pub use crate::domain::repositories::folder_repository::FolderRepository;
 
+/// The conditions under which a file's content may be replaced.
+///
+/// The default is an unconditional overwrite of a file no Office editor
+/// has open. That last part is not optional: every door that replaces
+/// content goes through the one statement that checks it, so an upload or
+/// a sync client cannot slide new bytes under an open document.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ContentGuard<'a> {
+    /// The write is a compare-and-swap: it lands only while the file's
+    /// content is still this hash, else `ErrorKind::PreconditionFailed`.
+    pub expected_hash: Option<&'a str>,
+    /// The Office editor's lock the writer holds. It must be exactly the
+    /// file's live one: `None` for a file that is locked, or a lock that
+    /// is not the file's, is `ErrorKind::FileLocked`.
+    pub editor_lock: Option<&'a str>,
+    /// Stored and counted even when it takes the storage past its quota.
+    /// Asked by the service, not by the repository.
+    pub past_quota: bool,
+}
+
+impl<'a> ContentGuard<'a> {
+    /// Conditional on the current content when `hash` is given.
+    pub fn expecting(hash: Option<&'a str>) -> Self {
+        Self {
+            expected_hash: hash,
+            ..Self::default()
+        }
+    }
+
+    /// The save of the Office editor that holds this lock.
+    pub fn under_editor_lock(lock_id: &'a str) -> Self {
+        Self {
+            editor_lock: Some(lock_id),
+            ..Self::default()
+        }
+    }
+
+    /// A document grows by what people write in it, and an editor may give
+    /// up on a refused save, and the work with it. So one the editor SIGNED
+    /// is stored past the quota too, and the next upload is refused.
+    /// Without a signature it could come from anyone with a token.
+    pub fn signed(self, signed: bool) -> Self {
+        Self {
+            past_quota: signed,
+            ..self
+        }
+    }
+}
+
 // ─────────────────────────────────────────────────────
 // FileReadPort — application-layer alias for FileReadRepository
 // ─────────────────────────────────────────────────────
@@ -351,13 +400,10 @@ pub trait FileWritePort: Send + Sync + 'static {
     /// `caller_id` is stamped into `updated_by` alongside the
     /// `updated_at` bump (§14 provenance).
     ///
-    /// `expected_hash`: when `Some`, makes this a true compare-and-swap —
-    /// the write only takes effect if the row's current `blob_hash`
-    /// still equals it, checked and applied atomically under the same
-    /// row lock (no gap between check and write for a concurrent writer
-    /// to land in). A mismatch returns `ErrorKind::PreconditionFailed`
-    /// and leaves the row untouched. `None` keeps the previous
-    /// blind-overwrite behaviour (PUT/WOPI/chunked-upload finalize).
+    /// `guard`: what must hold for the write to take effect, checked and
+    /// applied atomically under the same row lock (no gap between check
+    /// and write for a concurrent writer to land in). See
+    /// [`ContentGuard`].
     async fn update_file_content_with_blob(
         &self,
         file_id: &str,
@@ -365,7 +411,7 @@ pub trait FileWritePort: Send + Sync + 'static {
         size: u64,
         modified_at: Option<i64>,
         caller_id: Uuid,
-        expected_hash: Option<&str>,
+        guard: ContentGuard<'_>,
     ) -> Result<(String, i64), DomainError>;
 
     /// Registers file metadata WITHOUT writing content to disk (write-behind).

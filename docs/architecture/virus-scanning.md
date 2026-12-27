@@ -65,7 +65,7 @@ that share the ingest helper):
 | `nextcloud` | `PUT` and `PATCH` on `/remote.php/dav/files/…` |
 | `nextcloud_chunked` | the chunked-upload `MOVE` on `/remote.php/dav/uploads/…` |
 | `drop` | `POST /api/s/{token}/upload` (upload-only links) |
-| `wopi` | `POST /wopi/files/{id}/contents` (PutFile) |
+| `wopi` | `POST /wopi/files/{id}/contents` (PutFile), `POST /wopi/files/{id}` with `PUT_RELATIVE` ("Save as") |
 | `delta` | `POST /api/files/delta/commit` |
 | `collab` | the collaborative editor's save of a Markdown file |
 | `external_mount` | uploads into an external storage mount |

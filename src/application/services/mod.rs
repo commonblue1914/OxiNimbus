@@ -41,6 +41,7 @@ pub mod notification_application_service;
 pub mod ocm_address;
 pub mod ocm_dav_xml;
 pub mod ocm_wire;
+pub mod office_editor_service;
 pub mod ops_banner_service;
 pub mod org_unit_rules;
 pub mod org_unit_service;

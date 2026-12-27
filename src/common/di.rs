@@ -907,6 +907,9 @@ impl AppServiceFactory {
         secure_view_service: Arc<
             crate::application::services::secure_view_service::SecureViewService,
         >,
+        office_editor_service: Arc<
+            crate::application::services::office_editor_service::OfficeEditorService,
+        >,
         pool: &Arc<PgPool>,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
@@ -1192,6 +1195,7 @@ impl AppServiceFactory {
         tracing::info!("Application services initialized");
 
         ApplicationServices {
+            office_editor_service,
             dlp_service,
             network_rules_service,
             secure_view_service,
@@ -2719,6 +2723,35 @@ impl AppServiceFactory {
                 crate::interfaces::middleware::trusted_proxy::proxies_trust_everyone(),
             ),
         );
+        // Office editors (M4): the operator's list, narrowed by each
+        // organization. Present without any editor too, so its settings
+        // page can say so.
+        let office_editor_service = Arc::new(
+            crate::application::services::office_editor_service::OfficeEditorService::new(
+                self.config
+                    .wopi
+                    .editors
+                    .iter()
+                    .map(|profile| {
+                        let editor = WopiDiscoveryService::new(profile.clone());
+                        editor.warm_up();
+                        Arc::new(editor)
+                            as Arc<
+                                dyn crate::application::ports::office_editor_ports::OfficeEditorPort,
+                            >
+                    })
+                    .collect(),
+                Arc::new(
+                    crate::infrastructure::repositories::pg::office_editor_pg_repository::OfficeSettingsPgRepository::new(
+                        pool.clone(),
+                    ),
+                ),
+                crate::application::ports::tenant_switch_ports::switch_default_for_mode(
+                    self.config.tenancy.multi_tenant,
+                ),
+            ),
+        );
+
         // 3g. Secure view (M3 phase F): view-only sharing with watermarked
         // pages. Off per organization until its administrators turn it
         // on; the engine asks the same switch before it writes a
@@ -2742,6 +2775,7 @@ impl AppServiceFactory {
                         self.config.secure_view.clone(),
                     ),
                 ),
+                office_editor_service.clone(),
                 self.config.secure_view.max_input_size,
             ),
         );
@@ -2800,6 +2834,7 @@ impl AppServiceFactory {
             dlp_service.clone(),
             network_rules_service,
             secure_view_service,
+            office_editor_service,
             &pool,
         );
 
@@ -3444,7 +3479,6 @@ impl AppServiceFactory {
             music_service: None,
             wopi_token_service: None,
             wopi_lock_service: None,
-            wopi_discovery_service: None,
             device_auth_service: None,
             app_password_service: None,
             path_resolver: None,
@@ -4482,12 +4516,14 @@ impl AppServiceFactory {
             tracing::info!("Music service initialized");
         }
 
-        // 11. Wire WOPI services if enabled
+        // 11. Office editing (WOPI): what their requests need. The editors
+        // themselves are `applications.office_editor_service`.
         if self.config.wopi.enabled {
-            let discovery_url = &self.config.wopi.discovery_url;
-            if discovery_url.is_empty() {
+            if self.config.wopi.editors.is_empty() {
                 tracing::error!(
-                    "WOPI is enabled but WOPI_DISCOVERY_URL is empty — WOPI services will NOT be available"
+                    "OXICLOUD_WOPI_ENABLED is set but no editor is: Office editing will NOT be \
+                     available. Set OXICLOUD_WOPI_DISCOVERY_URL, or OXICLOUD_WOPI_EDITORS for \
+                     several editors."
                 );
             } else {
                 let wopi_secret = if self.config.wopi.secret.is_empty() {
@@ -4495,26 +4531,30 @@ impl AppServiceFactory {
                 } else {
                     self.config.wopi.secret.clone()
                 };
-
-                let wopi_token_service = Arc::new(WopiTokenService::new(
+                app_state.wopi_token_service = Some(Arc::new(WopiTokenService::new(
                     wopi_secret,
                     self.config.wopi.token_ttl_secs,
+                )));
+
+                let locks = Arc::new(WopiLockService::new(
+                    Arc::new(
+                        crate::infrastructure::repositories::pg::office_editor_pg_repository::EditorLockPgRepository::new(
+                            pool.clone(),
+                        ),
+                    ),
+                    self.config.wopi.lock_ttl_secs,
                 ));
+                locks.start_cleanup_task();
+                app_state.wopi_lock_service = Some(locks);
 
-                let wopi_lock_service =
-                    Arc::new(WopiLockService::new(self.config.wopi.lock_ttl_secs));
-                wopi_lock_service.start_cleanup_task();
-
-                let wopi_discovery_service = Arc::new(WopiDiscoveryService::new(
-                    discovery_url.clone(),
-                    86400, // 24 hour cache TTL
-                ));
-
-                app_state.wopi_token_service = Some(wopi_token_service);
-                app_state.wopi_lock_service = Some(wopi_lock_service);
-                app_state.wopi_discovery_service = Some(wopi_discovery_service);
-
-                tracing::info!("WOPI services initialized (discovery: {})", discovery_url);
+                for editor in &self.config.wopi.editors {
+                    tracing::info!(
+                        editor = %editor.id,
+                        discovery = %editor.discovery_url,
+                        callback = editor.callback_url.as_deref().unwrap_or("as OXICLOUD_WOPI_BASE_URL"),
+                        "Office editor approved"
+                    );
+                }
             }
         }
 
@@ -5109,6 +5149,10 @@ pub struct ApplicationServices {
     /// View-only sharing with watermarked pages (M3 phase F).
     pub secure_view_service:
         Arc<crate::application::services::secure_view_service::SecureViewService>,
+    /// Which Office editors the organization uses and which one opens a
+    /// document. Without any editor when the operator set up none.
+    pub office_editor_service:
+        Arc<crate::application::services::office_editor_service::OfficeEditorService>,
     /// Comments on files (M4). Always built: on per organization unless
     /// its administrators turn them off.
     pub comment_service: Arc<crate::application::services::comment_service::CommentService>,
@@ -5302,8 +5346,6 @@ pub struct AppState {
         Option<Arc<crate::application::services::wopi_token_service::WopiTokenService>>,
     pub wopi_lock_service:
         Option<Arc<crate::application::services::wopi_lock_service::WopiLockService>>,
-    pub wopi_discovery_service:
-        Option<Arc<crate::infrastructure::services::wopi_discovery_service::WopiDiscoveryService>>,
     pub device_auth_service:
         Option<Arc<crate::application::services::device_auth_service::DeviceAuthService>>,
     pub app_password_service:
@@ -5890,7 +5932,7 @@ impl crate::application::ports::collab_ports::DocContentWriter for FileBlobDocCo
         expected_blob_hash: Option<String>,
     ) -> Result<String, crate::common::errors::DomainError> {
         use crate::application::ports::file_lifecycle::FileLifecycleHook;
-        use crate::application::ports::storage_ports::{FileReadPort, FileWritePort};
+        use crate::application::ports::storage_ports::{ContentGuard, FileReadPort, FileWritePort};
         use axum::body::Bytes;
 
         let size = content.len() as u64;
@@ -5971,7 +6013,9 @@ impl crate::application::ports::collab_ports::DocContentWriter for FileBlobDocCo
                 size,
                 None,
                 caller_id,
-                expected_blob_hash.as_deref(),
+                // A file open in an Office editor refuses the flush
+                // (`FileLocked`); the text stays in the CRDT.
+                ContentGuard::expecting(expected_blob_hash.as_deref()),
             )
             .await?;
 

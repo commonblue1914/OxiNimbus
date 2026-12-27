@@ -349,7 +349,17 @@ bash "$COMMON/spawn-db.sh"
 set -a
 # shellcheck source=../common/server.env
 source "$COMMON/server.env"
-OXICLOUD_WOPI_DISCOVERY_URL="http://127.0.0.1:${WOPI_MOCK_PORT}/discovery.xml"
+# Two editors instead of the one in server.env: the default without a
+# signing key, and one whose requests must be signed
+# (office_editors.hurl). `TYPE=collabora` for the way it is refused.
+# Empty rather than unset: the server reads server.env once more.
+OXICLOUD_WOPI_DISCOVERY_URL=
+OXICLOUD_WOPI_EDITORS=plain,signed
+OXICLOUD_WOPI_EDITOR_plain_DISCOVERY_URL="http://127.0.0.1:${WOPI_MOCK_PORT}/discovery.xml"
+OXICLOUD_WOPI_EDITOR_plain_NAME="Plain Office"
+OXICLOUD_WOPI_EDITOR_signed_DISCOVERY_URL="http://127.0.0.1:${WOPI_MOCK_PORT}/signed/hosting/discovery"
+OXICLOUD_WOPI_EDITOR_signed_TYPE=collabora
+OXICLOUD_WOPI_EDITOR_signed_PROOF=required
 OXICLOUD_SERVER_PORT=$SERVER_PORT
 OXICLOUD_STORAGE_PATH="$REPO_ROOT/tests/api/storage"
 set +a
@@ -860,6 +870,11 @@ HURL_FILES=( \
   "$API_DIR/nc_webdav_sync_collection.hurl" \
   "$API_DIR/wopi_authz.hurl" \
   "$API_DIR/wopi_shared_drive.hurl" \
+  # M4, last part. Locks, signed editors and the choice of editors. Own
+  # users; changes the default tenant's Office settings and puts back what
+  # they mean by default.
+  "$API_DIR/office_editors.hurl" \
+  "$API_DIR/office_saves.hurl" \
   `# Engages the operator write-lock, which refuses user writes and makes` \
   `# backend-writer jobs defer, so it runs near the end where the fewest` \
   `# scenarios sit behind it. It releases the gate twice (step 9 is an` \
@@ -930,6 +945,7 @@ hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test 
   --variable "mount_upload_root=$MOUNT_FIXTURE_ROOT/upload" \
   --variable "mount_upload_outside=$MOUNT_FIXTURE_ROOT/upload-outside" \
   --variable "mount_mtime_file=$MOUNT_FIXTURE_MTIME_FILE" \
+  --variable "wopi_mock_url=http://127.0.0.1:$WOPI_MOCK_PORT" \
   "${SELECTED_HURL[@]}"
 
 #bash "$API_DIR/dedup_bulk_upload.sh"

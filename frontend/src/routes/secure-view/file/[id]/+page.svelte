@@ -32,7 +32,7 @@
 	const id = $derived(page.params.id ?? '');
 
 	let file = $state<SecureViewFileDto | null>(null);
-	let problem = $state<{ title: string; hint: string } | null>(null);
+	let problem = $state<ReturnType<typeof secureViewProblem> | null>(null);
 	let loading = $state(true);
 	const loads = latestRequest();
 
@@ -113,7 +113,13 @@
 		{#if loading}
 			<p class="secure-view__status">{t('common.loading', 'Loading…')}</p>
 		{:else if problem}
-			<EmptyState icon="eye-slash" title={problem.title} hint={problem.hint} error />
+			<EmptyState icon="eye-slash" title={problem.title} hint={problem.hint} error>
+				{#if problem.retry}
+					<Button small onclick={() => load(id)} data-testid="secure-view-reload">
+						{t('common.retry', 'Retry')}
+					</Button>
+				{/if}
+			</EmptyState>
 		{:else if file}
 			<Banner
 				icon="shield-alt"
@@ -130,7 +136,7 @@
 					title={t('secure_view.cannot_show_title', "This file can't be shown here")}
 					hint={t(
 						'secure_view.cannot_show_hint',
-						'Secure view shows PDFs and pictures. Ask the person who shared it for one of those.'
+						'Secure view shows PDFs, pictures and, where your organization has an editor for them, Office files. Ask the person who shared it for a PDF.'
 					)}
 				/>
 			{:else if file.problem || pages.length === 0}
@@ -148,7 +154,7 @@
 						<li
 							class="secure-view__page"
 							class:secure-view__page--waiting={!loaded.has(n) && !failed.has(n)}
-							class:secure-view__page--pdf={file.kind === 'pdf'}
+							class:secure-view__page--paper={file.kind !== 'image'}
 							data-testid={`secure-view-page-${n}`}
 						>
 							{#if failed.has(n)}
@@ -225,7 +231,7 @@
 		min-height: 16rem;
 	}
 
-	.secure-view__page--waiting.secure-view__page--pdf {
+	.secure-view__page--waiting.secure-view__page--paper {
 		aspect-ratio: 1 / 1.414;
 	}
 

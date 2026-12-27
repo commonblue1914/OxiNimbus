@@ -19,6 +19,10 @@ replace, delta and chunked uploads, native WebDAV and NextCloud PUT,
 WOPI `PutFile` and the markdown editor's saves. There is no second
 place to forget.
 
+The same statement refuses to replace a file that is open in an Office
+editor (423, [Office Editors](/architecture/office-editors#locks)), except
+for that editor's own save.
+
 The version row is inserted **in the same SQL statement** as the swap,
 and it **takes over the blob reference** the file row held on the old
 content. Nothing is released and re-taken, so there is no instant at

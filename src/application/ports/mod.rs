@@ -30,6 +30,7 @@ pub mod message_bus_ports;
 pub mod music_ports;
 pub mod network_rules_ports;
 pub mod notification_sink_ports;
+pub mod office_editor_ports;
 pub mod opaque_ports;
 pub mod org_unit_ports;
 pub mod outbound;

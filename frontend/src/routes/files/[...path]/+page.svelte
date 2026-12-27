@@ -51,14 +51,11 @@
 		releaseUploadGuard
 	} from '$lib/upload/interruption';
 	import { emitRowFlags, toggleFavorite } from '$lib/utils/listActions';
-	import {
-		advertisedExtensions,
-		canEditWithWopi,
-		getEditorUrlWithFallback
-	} from '$lib/api/endpoints/wopi';
+	import type { NewDocumentFormat, OfficeAction } from '$lib/api/endpoints/wopi';
+	import { officeEditors } from '$lib/stores/officeEditors.svelte';
 	import { addTracks, createPlaylist, listPlaylists } from '$lib/api/endpoints/music';
 	import { copyFiles, copyFolders } from '$lib/api/endpoints/batch';
-	import { apiFetch, withBase } from '$lib/api/client';
+	import { apiFetch } from '$lib/api/client';
 	import { getCsrfHeaders } from '$lib/api/csrf';
 	import { deleteConfirmLabel } from '$lib/utils/deleteConfirm';
 	import { isCopyDrop, ITEM_DRAG_MIME } from '$lib/utils/dragModifiers';
@@ -664,7 +661,7 @@
 		const typed = err as { isQuota?: boolean; status?: number } | null;
 		if (!typed) return false;
 		if (typed.isQuota) return true;
-		return typed.status === 403 || typed.status === 409 || typed.status === 412;
+		return [403, 409, 412, 423].includes(typed.status ?? 0);
 	}
 
 	/**
@@ -1954,7 +1951,8 @@
 
 	// ── WOPI office editor (context-menu entries) ────────────────────────────
 	let wopiOpen = $state(false);
-	let wopiAction = $state<'edit' | 'view'>('edit');
+	let wopiAction = $state<OfficeAction>('edit');
+	let wopiEditorId = $state<string | undefined>(undefined);
 	let wopiFile = $state<{ id: string; name: string } | null>(null);
 
 	// Pull in the on-demand modules the moment they're first needed; after that
@@ -1965,56 +1963,50 @@
 		if (moveOpen) void moveDialog.load();
 		if (shareOpen) void shareDialog.load();
 	});
-	// Editability of the current context-menu target file, resolved async.
-	let ctxCanEditWopi = $state(false);
-
-	// Probe WOPI editability whenever the context target changes to a file. Image
-	// files use the inline viewer, so they never show the editor entries.
-	//
-	// When collab is enabled AND the filename is text-shaped
-	// (`TEXTY_EXT_RE`), suppress the WOPI edit action entirely — the
-	// collab editor (reached via the plain "Open" item, which routes
-	// through `FileViewer`) is the right home for `.md` / `.txt` /
-	// code / config files. Two competing "Edit" affordances on the
-	// same file confuses the menu and, worse, the WOPI round-trip
-	// stomps live collab sessions on that file (external_write
-	// eviction fires).
-	$effect(() => {
+	/**
+	 * What the Office editors do with the context menu's target, as far as
+	 * the menu offers it. Image files use the inline viewer, so they never
+	 * show the editor entries.
+	 *
+	 * When collab is enabled AND the filename is text-shaped
+	 * (`TEXTY_EXT_RE`), suppress the WOPI actions entirely — the
+	 * collab editor (reached via the plain "Open" item, which routes
+	 * through `FileViewer`) is the right home for `.md` / `.txt` /
+	 * code / config files. Two competing "Edit" affordances on the
+	 * same file confuses the menu and, worse, the WOPI round-trip
+	 * stomps live collab sessions on that file (external_write
+	 * eviction fires).
+	 */
+	const ctxOffice = $derived.by(() => {
+		const none = { edit: false, others: [], convert: undefined };
 		const tg = ctxTarget;
-		ctxCanEditWopi = false;
-		if (!tg || tg.kind !== 'file') return;
+		if (!tg || tg.kind !== 'file') return none;
 		const f = listing.files.find((x) => x.id === tg.id);
-		if (!f || (f.mime_type ?? '').startsWith('image/')) return;
+		if (!f || (f.mime_type ?? '').startsWith('image/')) return none;
 		const collabAvailable = serverConfig.loaded && serverConfig.features.markdown_collab === true;
-		if (collabAvailable && TEXTY_EXT_RE.test(tg.name)) return;
-		void canEditWithWopi(tg.name).then((ok) => {
-			// Guard against a stale resolve after the menu moved to another target.
-			if (ctxTarget?.id === tg.id) ctxCanEditWopi = ok;
-		});
+		if (collabAvailable && TEXTY_EXT_RE.test(tg.name)) return none;
+		const edit = officeEditors.able(tg.name, 'edit');
+		const opening = officeEditors.opening(tg.name);
+		return {
+			edit: edit.length > 0,
+			// "Open" and "Edit" take the first one; the others by name. For a
+			// PDF, which "Open" shows without an editor, all of them.
+			others: opening.filter((e) => e !== (edit[0] ?? (isPdf(tg.name) ? undefined : opening[0]))),
+			convert: edit.length > 0 ? undefined : officeEditors.able(tg.name, 'convert')[0]
+		};
+	});
+	const isPdf = (name: string) => name.toLowerCase().endsWith('.pdf');
+
+	// The menu relies on the answer, so ask when it opens on a file.
+	$effect(() => {
+		if (ctxTarget?.kind === 'file') void officeEditors.ensure();
 	});
 
-	function openWopi(id: string, name: string, action: 'edit' | 'view') {
+	function openWopi(id: string, name: string, action: OfficeAction, editor?: string) {
 		wopiFile = { id, name };
 		wopiAction = action;
+		wopiEditorId = editor;
 		wopiOpen = true;
-	}
-
-	async function openWopiTab(id: string, name: string) {
-		// New-tab editing posts the token to /wopi/edit; open a blank tab first so
-		// the editor URL fetch (async) isn't treated as a popup by the browser.
-		const win = window.open('', '_blank');
-		try {
-			const data = await getEditorUrlWithFallback(id, name, 'edit');
-			// Browser navigation target — carries the deployment base path.
-			const url = withBase(
-				`/wopi/edit/${encodeURIComponent(id)}?access_token=${encodeURIComponent(data.access_token)}`
-			);
-			if (win) win.location.href = url;
-			else window.open(url, '_blank');
-		} catch (e) {
-			win?.close();
-			errorToast(e);
-		}
 	}
 
 	// ── Add audio file to a playlist ──────────────────────────────────────────
@@ -2080,8 +2072,8 @@
 	}
 
 	/**
-	 * Entries for the row context menu, rebuilt whenever the target (or the
-	 * async WOPI-editability probe) changes.
+	 * Entries for the row context menu, rebuilt whenever the target (or what
+	 * the Office editors can do with it) changes.
 	 *
 	 * The kind-specific entries come first, then the ones every target
 	 * shares — same order the hand-written markup had, and the `data-testid`
@@ -2129,7 +2121,7 @@
 					if (file) openFile(file);
 				}
 			});
-			if (ctxCanEditWopi) {
+			if (ctxOffice.edit) {
 				entries.push({
 					key: 'edit',
 					label: t('files.edit', 'Edit'),
@@ -2147,7 +2139,32 @@
 					testid: 'files-ctx-edit-new-tab-item',
 					onselect: () => {
 						closeContext();
-						void openWopiTab(tg.id, tg.name);
+						window.open(resolve(`/office/${tg.id}`), '_blank');
+					}
+				});
+			}
+			for (const editor of ctxOffice.others) {
+				entries.push({
+					key: `open-with-${editor.id}`,
+					label: t('files.open_with', { editor: editor.name }, 'Open with {{editor}}'),
+					icon: 'pen',
+					testid: `files-ctx-open-with-${editor.id}-item`,
+					onselect: () => {
+						closeContext();
+						openWopi(tg.id, tg.name, 'edit', editor.id);
+					}
+				});
+			}
+			if (ctxOffice.convert) {
+				const by = ctxOffice.convert;
+				entries.push({
+					key: 'edit-copy',
+					label: t('files.edit_copy', 'Edit a copy'),
+					icon: 'pen',
+					testid: 'files-ctx-edit-copy-item',
+					onselect: () => {
+						closeContext();
+						openWopi(tg.id, tg.name, 'convert', by.id);
 					}
 				});
 			}
@@ -2450,29 +2467,28 @@
 	// Document kinds available in the "+ New" menu.
 	//
 	// Two sources of availability:
-	//   * ODF office types (odt/ods/odp) — gated on whether WOPI
-	//     discovery advertises the extension. Creating a `.odt` when
-	//     nothing can open it helps nobody, so the entry disappears.
-	//   * Markdown — gated on `serverConfig.features.markdown_collab`.
+	//   * Office types — OpenDocument or Microsoft's, whichever the
+	//     organization makes, and only what one of its editors edits.
+	//     Creating a `.odt` when nothing can open it helps nobody, so the
+	//     entry disappears.
+	//   * Text — gated on `serverConfig.features.markdown_collab`.
 	//     Independent from WOPI (uses the collab editor, not WOPI).
-	let newDocKinds = $state<(keyof typeof NEW_DOC_KINDS)[]>([]);
 	$effect(() => {
+		void officeEditors.ensure();
+	});
+	const newDocKinds = $derived.by<NewDocKind[]>(() => {
+		const format = officeEditors.offer?.new_documents ?? 'opendocument';
+		const office = OFFICE_KINDS[format].filter(
+			(kind) => officeEditors.able(`.${kind}`, 'edit').length > 0
+		);
+		// One collab entry: "New text file". User names it — the
+		// extension in the filename decides the CodeMirror language
+		// binding via `TEXTY_EXT_RE`. Split entries per extension
+		// (md, txt, rs, …) would balloon the menu; a single entry
+		// with a filename prompt matches how desktop file managers
+		// do it and lets the user pick any text-shaped extension.
 		const collabAvailable = serverConfig.loaded && serverConfig.features.markdown_collab === true;
-		void advertisedExtensions().then((exts) => {
-			const wopiKinds = exts
-				? (Object.keys(NEW_DOC_KINDS) as (keyof typeof NEW_DOC_KINDS)[]).filter(
-						(k) => NEW_DOC_KINDS[k].handler === 'wopi' && exts.includes(k)
-					)
-				: [];
-			// One collab entry: "New text file". User names it — the
-			// extension in the filename decides the CodeMirror language
-			// binding via `TEXTY_EXT_RE`. Split entries per extension
-			// (md, txt, rs, …) would balloon the menu; a single entry
-			// with a filename prompt matches how desktop file managers
-			// do it and lets the user pick any text-shaped extension.
-			const collabKinds: (keyof typeof NEW_DOC_KINDS)[] = collabAvailable ? ['text'] : [];
-			newDocKinds = [...wopiKinds, ...collabKinds];
-		});
+		return collabAvailable ? [...office, 'text'] : office;
 	});
 
 	// `handler` picks which opener to invoke after upload:
@@ -2503,6 +2519,27 @@
 			fallback: 'New presentation',
 			handler: 'wopi'
 		},
+		docx: {
+			mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+			icon: 'file-word',
+			label: 'actions.new_document_text',
+			fallback: 'New text document',
+			handler: 'wopi'
+		},
+		xlsx: {
+			mime: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+			icon: 'file-excel',
+			label: 'actions.new_document_spreadsheet',
+			fallback: 'New spreadsheet',
+			handler: 'wopi'
+		},
+		pptx: {
+			mime: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+			icon: 'file-powerpoint',
+			label: 'actions.new_document_presentation',
+			fallback: 'New presentation',
+			handler: 'wopi'
+		},
 		// `text` is a virtual kind — not tied to one extension. The
 		// user picks the extension in the filename prompt (`.md`,
 		// `.txt`, `.rs`, …); anything on the shared TEXTY_EXT_RE
@@ -2519,18 +2556,23 @@
 			handler: 'collab'
 		}
 	} as const;
+	type NewDocKind = keyof typeof NEW_DOC_KINDS;
+	const OFFICE_KINDS: Record<NewDocumentFormat, NewDocKind[]> = {
+		opendocument: ['odt', 'ods', 'odp'],
+		microsoft: ['docx', 'xlsx', 'pptx']
+	};
 
 	/**
 	 * Create a new empty document in the current folder and open it in
 	 * the appropriate editor.
 	 *
-	 *   * ODF types — fetch a bundled blank template, upload, open in
+	 *   * Office types — fetch a bundled blank template, upload, open in
 	 *     the WOPI editor.
 	 *   * Markdown — upload a zero-byte file, open in the collab
 	 *     editor via the file-preview path. No template fetch; the
 	 *     CRDT seeds from the (empty) blob on first attach.
 	 */
-	async function onNewDocument(kind: keyof typeof NEW_DOC_KINDS) {
+	async function onNewDocument(kind: NewDocKind) {
 		addMenuOpen = false;
 		const handler = NEW_DOC_KINDS[kind].handler;
 		const isVirtualText = kind === 'text';
@@ -3065,6 +3107,7 @@
 		file={viewerFile}
 		files={viewerFiles}
 		onnavigate={(f) => openFile(f, true)}
+		onrefresh={() => scheduleLiveReload('editor')}
 	/>
 {/if}
 {#if wopiEditor.component}
@@ -3074,6 +3117,8 @@
 		fileId={wopiFile?.id ?? null}
 		fileName={wopiFile?.name ?? ''}
 		action={wopiAction}
+		editor={wopiEditorId}
+		onclose={() => scheduleLiveReload('editor')}
 	/>
 {/if}
 

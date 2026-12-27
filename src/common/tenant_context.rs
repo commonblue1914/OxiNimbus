@@ -180,8 +180,15 @@ pub fn request_authority() -> Option<Arc<str>> {
 /// the request's own. Single-tenant, and outside a request: `instance`
 /// unchanged.
 pub fn base_url_here(instance: &str) -> String {
-    match request_authority() {
-        Some(authority) if is_multi_tenant() => rebase_url(instance, &authority),
+    base_url_on(instance, request_authority().as_deref())
+}
+
+/// [`base_url_here`] for an `authority` remembered from an earlier request
+/// (an Office editor's token carries it): what the current request was
+/// addressed to may be a name only machines use.
+pub fn base_url_on(instance: &str, authority: Option<&str>) -> String {
+    match authority {
+        Some(authority) if is_multi_tenant() => rebase_url(instance, authority),
         _ => instance.to_string(),
     }
 }

@@ -1,0 +1,9 @@
+# OxiNimbus on Podman, optional Office add-on: the signing key ONLYOFFICE
+# makes for itself, kept across updates. Quadlet unit; see README.md,
+# "Add-ons".
+
+[Unit]
+Description=OxiNimbus ONLYOFFICE volume
+
+[Volume]
+VolumeName=oxinimbus-onlyoffice

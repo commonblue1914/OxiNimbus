@@ -36,6 +36,30 @@ function messageForErrorType(errorType: string): string | null {
 				'errors.precondition_failed',
 				'This file was modified by someone else. Refresh and try again.'
 			);
+		case 'FileLocked':
+			return t(
+				'errors.file_locked',
+				'A document is still open in an Office editor. Close it there first, then try again.'
+			);
+		case 'OfficeEditingOff':
+			return t('errors.office_editing_off', 'Your organization has Office editing turned off.');
+		case 'NoOfficeEditor':
+			return t('errors.no_office_editor', 'No Office editor here can open this type of file.');
+		case 'NoCopyAllowed':
+			return t(
+				'errors.no_copy_allowed',
+				"You can't save a copy of this file here, because you may not change it or add files to its folder."
+			);
+		case 'OpenInAnotherEditor':
+			return t(
+				'errors.open_in_another_editor',
+				'This document is being edited in an editor your organization no longer uses. Try again when it is closed there.'
+			);
+		case 'OfficeEditorUnreachable':
+			return t(
+				'errors.office_editor_unreachable',
+				'The Office editor does not answer at the moment. Try again in a minute.'
+			);
 		case 'TransientBackend':
 			return t('errors.transient_backend', 'Storage is temporarily unavailable. Try again.');
 		// Raised by `apiErrorFromSdkError` when the fetch never produced a
