@@ -24,9 +24,15 @@
 //!     `storage.blob_extracted_text`; transient blob-read errors store
 //!     nothing so the next event retries.
 //!
-//! Resource budget: single worker, one extraction at a time inside
-//! `spawn_blocking`, single-threaded Tantivy writer — the pipeline trickles
-//! along on the maintenance pool and never competes with request latency.
+//! Resource budget: single worker, one extraction at a time (documents in a
+//! helper process, `document_reader.rs`), single-threaded Tantivy writer —
+//! the pipeline trickles along on the maintenance pool and never competes
+//! with request latency. A document that crashes its helper or runs past
+//! its deadline is recorded as failed and the worker goes on; when no
+//! helper can be started, nothing is recorded and the file is queued again
+//! with a backoff. A batch stops reading after [`BATCH_TIME`] and leaves
+//! its other rows queued, so one tenant's slow documents cannot hold up the
+//! others.
 //!
 //! Tenants (M3 phase A): the queue, the files and the extraction cache are
 //! tenant-scoped tables, and blobs live in per-tenant namespaces. Each tick
@@ -65,7 +71,7 @@
 //! Design: `docs/architecture/data-loss-prevention.md`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use sqlx::PgPool;
@@ -76,10 +82,14 @@ use crate::application::ports::tenant_switch_ports::switch_default_for_mode;
 use crate::application::services::dlp_service::DlpService;
 use crate::application::services::tenant_switch_service::TenantSwitchService;
 use crate::common::tenant_context;
+use crate::common::text::on_one_line;
 use crate::domain::entities::tenant::TenantId;
 use crate::domain::services::dlp_detectors::{CompiledPolicy, Evaluation};
 use crate::infrastructure::services::blob_handler::BlobHandler;
 use crate::infrastructure::services::document_format;
+use crate::infrastructure::services::search_index::breaker::Breaker;
+use crate::infrastructure::services::search_index::document_reader::{DocumentReader, NotNow};
+use crate::infrastructure::services::search_index::kept_text::KeptText;
 use crate::infrastructure::services::search_index::tantivy_content_index::{
     EXTRACTOR_VERSION, IndexDocRecord, TIKA_EXTRACTOR_VERSION, TantivyContentIndex,
 };
@@ -130,10 +140,26 @@ const RESCAN_BATCH: i64 = 50;
 /// DLP re-scan batches per tenant per tick.
 const RESCAN_BATCHES_PER_TICK: u32 = 4;
 
-/// Whether extracted text stopped at the cap (`max_text_bytes`): the
-/// extractors truncate on a char boundary, up to 3 bytes short of it.
-fn text_hit_cap(text: &str, max_text_bytes: usize) -> bool {
-    text.len() + 4 > max_text_bytes
+/// How long a batch may go on reading documents. One may take half a
+/// minute to fail, and a batch has up to [`DRAIN_BATCH`] of them; the rows
+/// it does not get to stay queued.
+const BATCH_TIME: Duration = Duration::from_secs(60);
+
+/// A kept text as it is stored: the text, and what was written down about
+/// whether it was cut.
+///
+/// Text read before that was written down says nothing (`NULL`). It is only
+/// ever OCR text: the built-in extractor's rows are dropped when its version
+/// changes, but reading everything through OCR again is too much to ask.
+/// Such a text counts as cut from half the limit on. The limit was
+/// reached by the raw text, white space and all, so one that was cut can
+/// have come out well below it; one wrongly called cut is only kept inside
+/// where data protection keeps unread files inside.
+pub(crate) fn stored_text(text: String, cut_off: Option<bool>, max_text_bytes: usize) -> KeptText {
+    KeptText {
+        cut_off: cut_off.unwrap_or(text.len() >= max_text_bytes / 2),
+        text,
+    }
 }
 
 /// Retry delay after `attempts` failed tries: 5 s doubling, capped at one
@@ -158,17 +184,17 @@ pub struct ContentIndexWorker {
     interval_ms: u64,
     max_extract_file_bytes: u64,
     max_text_bytes: usize,
+    documents: DocumentReader,
     ocr: Option<OcrExtractor>,
     /// Data protection: verdicts and re-scans (`with_dlp`).
     dlp: Option<Arc<DlpService>>,
-    /// Circuit breaker: no Tika call before this instant.
-    tika_down_until: Mutex<Option<Instant>>,
+    tika_up: Breaker,
 }
 
 /// A cached extraction row.
 #[derive(Debug, Clone)]
 struct CachedText {
-    text: Option<String>,
+    text: Option<KeptText>,
     status: String,
     extractor: String,
 }
@@ -179,7 +205,7 @@ enum Plan {
     /// No extractor for it: indexed by name.
     Skip,
     /// A cached result decides.
-    Cached(Option<String>),
+    Cached(Option<KeptText>),
     /// Over the size limit: record that, index by name.
     TooLarge,
     /// The built-in extractor alone.
@@ -199,7 +225,7 @@ fn plan_for(basic: bool, ocr: bool, too_large: bool, cached: Option<&CachedText>
     }
     if let Some(row) = cached {
         return match row.status.as_str() {
-            "ok" => Plan::Cached(Some(row.text.clone().unwrap_or_default())),
+            "ok" => Plan::Cached(row.text.clone()),
             "too_large" => Plan::Cached(None),
             // Tika's own "no text" or "failed": final for its version.
             _ if row.extractor == TIKA_EXTRACTOR_VERSION => Plan::Cached(None),
@@ -222,9 +248,11 @@ fn plan_for(basic: bool, ocr: bool, too_large: bool, cached: Option<&CachedText>
 
 /// What the built-in extractor did with a blob.
 enum BasicResult {
-    Text(String),
+    Text(KeptText),
     /// Empty or failed, recorded.
     NoText,
+    /// No document can be read at the moment: nothing recorded.
+    Later,
     /// Not read (blob read failure): nothing recorded.
     NotRead,
     /// A format the built-in extractor turned out not to read: no text,
@@ -235,8 +263,9 @@ enum BasicResult {
 /// What one file's content came to in this batch.
 #[derive(Debug, Clone)]
 enum Resolved {
-    Content(Option<String>),
-    /// Tika is down: index the name now, queue the file again later.
+    Content(Option<KeptText>),
+    /// Tika is down, or no helper process could be started: index the name
+    /// now, queue the file again later.
     RetryLater,
     /// The blob could not be read: index the name now. No DLP verdict (a
     /// read failure says nothing about the content); with DLP on the file
@@ -262,9 +291,10 @@ impl ContentIndexWorker {
             interval_ms: interval_ms.max(200),
             max_extract_file_bytes,
             max_text_bytes,
+            documents: DocumentReader::default(),
             ocr: None,
             dlp: None,
-            tika_down_until: Mutex::new(None),
+            tika_up: Breaker::new(TIKA_DOWN_PAUSE),
         }
     }
 
@@ -298,9 +328,15 @@ impl ContentIndexWorker {
         );
         let worker = Arc::new(self);
         tokio::spawn(async move {
-            // Reseed/version cleanup runs once, not on every restart.
-            if let Err(e) = worker.prepare(needs_reseed).await {
-                error!("Content-index prepare failed (continuing with queue as-is): {e}");
+            // Reseed/version cleanup runs once, not on every restart. Until
+            // it has: the index was wiped already and nothing else says so,
+            // so a database that is away for a moment must not leave the
+            // existing files out of it for good.
+            while let Err(e) = worker.prepare(needs_reseed).await {
+                error!(
+                    "Content-index prepare failed (next try in {WORKER_RESTART_BACKOFF_SECS} s): {e}"
+                );
+                tokio::time::sleep(Duration::from_secs(WORKER_RESTART_BACKOFF_SECS)).await;
             }
 
             // run_loop() never returns under normal operation, so any exit is
@@ -425,23 +461,21 @@ impl ContentIndexWorker {
     }
 
     /// Startup housekeeping: drop extraction rows from other extractor
-    /// versions (the reseed re-extracts them) and, when the on-disk index was
-    /// wiped, re-enqueue every live file. Platform scope: both statements
-    /// cover every tenant, and the reseed names each row's tenant itself.
+    /// versions and queue their files, or every live file when the on-disk
+    /// index was wiped. Platform scope: the statements cover every tenant,
+    /// and each queue row names its tenant itself.
     async fn prepare(&self, needs_reseed: bool) -> Result<(), sqlx::Error> {
         tenant_context::platform_scope(self.prepare_all_tenants(needs_reseed)).await
     }
 
     async fn prepare_all_tenants(&self, needs_reseed: bool) -> Result<(), sqlx::Error> {
-        let dropped = sqlx::query(
-            "DELETE FROM storage.blob_extracted_text WHERE extractor <> ALL($1::text[])",
-        )
-        .bind(&[EXTRACTOR_VERSION, TIKA_EXTRACTOR_VERSION][..])
-        .execute(self.maintenance_pool.as_ref())
-        .await?
-        .rows_affected();
-        if dropped > 0 {
-            info!("Dropped {dropped} extraction row(s) from a previous extractor version");
+        // One transaction: a file whose text is dropped and that is not
+        // queued would never be read again.
+        let mut tx = self.maintenance_pool.begin().await?;
+        let queued = queue_for_this_version(&mut tx, needs_reseed).await?;
+        tx.commit().await?;
+        if queued > 0 {
+            info!("Content index: queued {queued} file(s) (wiped index: {needs_reseed})");
         }
 
         if self.ocr.is_none() {
@@ -454,17 +488,6 @@ impl ContentIndexWorker {
             )
             .execute(self.maintenance_pool.as_ref())
             .await?;
-        }
-
-        if needs_reseed {
-            let queued = sqlx::query(
-                "INSERT INTO storage.search_index_dirty (file_id, op, tenant_id)
-                 SELECT id, 'upsert', tenant_id FROM storage.files WHERE NOT is_trashed",
-            )
-            .execute(self.maintenance_pool.as_ref())
-            .await?
-            .rows_affected();
-            info!("Content-index reseed: queued {queued} file(s) for indexing");
         }
         Ok(())
     }
@@ -547,36 +570,15 @@ impl ContentIndexWorker {
         Ok(Some(queued))
     }
 
-    /// Whether the circuit breaker lets a Tika call through now.
-    fn tika_up(&self) -> bool {
-        let mut until = self
-            .tika_down_until
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        match *until {
-            Some(t) if Instant::now() < t => false,
-            Some(_) => {
-                *until = None;
-                true
-            }
-            None => true,
-        }
-    }
-
     /// Trip the breaker. Logged once per pause, not once per file.
     fn tika_failed(&self, reason: &str) {
-        let mut until = self
-            .tika_down_until
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if until.is_none() {
+        if self.tika_up.trip() {
             warn!(
                 "OCR extractor (Tika) unavailable, files that need it are queued again \
                  (next try in {} s): {reason}",
                 TIKA_DOWN_PAUSE.as_secs()
             );
         }
-        *until = Some(Instant::now() + TIKA_DOWN_PAUSE);
     }
 
     /// Drain and process one queue batch of `tenant`'s. Runs inside that
@@ -670,9 +672,8 @@ impl ContentIndexWorker {
             None => (None, false),
         };
         let dlp_wanted = dlp_policy.is_some() || dlp_broken;
-        // Per content hash, what the rules should look at: the text (or
-        // none) and whether it stopped at the cap.
-        let mut dlp_inputs: HashMap<String, (Option<String>, bool)> = HashMap::new();
+        // Per content hash, what the rules should look at: the text, or none.
+        let mut dlp_inputs: HashMap<String, Option<KeptText>> = HashMap::new();
 
         // `supports` lowercases the MIME (and, on a generic MIME, the extension)
         // — 1–2 allocations per call. Classify each file ONCE here and thread the
@@ -699,18 +700,20 @@ impl ContentIndexWorker {
             .collect();
         let mut cached: HashMap<String, CachedText> = HashMap::new();
         if !wanted_hashes.is_empty() {
-            let rows: Vec<(String, Option<String>, String, String)> = sqlx::query_as(
-                "SELECT blob_hash, text, status, extractor FROM storage.blob_extracted_text
+            type CachedRow = (String, Option<String>, Option<bool>, String, String);
+            let rows: Vec<CachedRow> = sqlx::query_as(
+                "SELECT blob_hash, text, cut_off, status, extractor
+                   FROM storage.blob_extracted_text
                   WHERE blob_hash = ANY($1)",
             )
             .bind(&wanted_hashes)
             .fetch_all(self.maintenance_pool.as_ref())
             .await?;
-            for (hash, text, status, extractor) in rows {
+            for (hash, text, cut_off, status, extractor) in rows {
                 cached.insert(
                     hash,
                     CachedText {
-                        text,
+                        text: text.map(|t| stored_text(t, cut_off, self.max_text_bytes)),
                         status,
                         extractor,
                     },
@@ -720,16 +723,18 @@ impl ContentIndexWorker {
 
         let mut resolved_by_hash: HashMap<String, Resolved> = HashMap::new();
         let mut ocr_calls = 0usize;
-        // Files whose rows stay queued: the batch's OCR budget ran out
-        // before them.
+        // Files whose rows stay queued: the batch's OCR budget or its time
+        // ran out before them.
         let mut left_for_later: HashSet<Uuid> = HashSet::new();
-        // Files to queue again with a backoff: Tika was down.
+        let started = Instant::now();
+        // Files to queue again with a backoff: Tika was down, or no document
+        // could be read.
         let mut retry: Vec<(Uuid, i32)> = Vec::new();
         let mut records = Vec::with_capacity(files.len());
         for ((file_id, drive_id, name, blob_hash, mime, size), (basic, ocr)) in
             files.into_iter().zip(kinds)
         {
-            if !left_for_later.is_empty() {
+            if !left_for_later.is_empty() || started.elapsed() > BATCH_TIME {
                 left_for_later.insert(file_id);
                 continue;
             }
@@ -755,10 +760,7 @@ impl ContentIndexWorker {
                     if dlp_broken {
                         retry.push((file_id, attempts_of.get(&file_id).copied().unwrap_or(0)));
                     } else if dlp_policy.is_some() && !dlp_inputs.contains_key(&blob_hash) {
-                        let partial = content
-                            .as_deref()
-                            .is_some_and(|t| text_hit_cap(t, self.max_text_bytes));
-                        dlp_inputs.insert(blob_hash.clone(), (content.clone(), partial));
+                        dlp_inputs.insert(blob_hash.clone(), content.clone());
                     }
                     content
                 }
@@ -774,16 +776,17 @@ impl ContentIndexWorker {
                 }
             };
 
+            // Snippets are shown on one line.
             let preview = content
-                .as_deref()
-                .map(|t| truncate_on_char(t, PREVIEW_BYTES));
+                .as_ref()
+                .map(|t| on_one_line(&truncate_on_char(&t.text, PREVIEW_BYTES)).into_owned());
             records.push(IndexDocRecord {
                 file_id: file_id.to_string(),
                 tenant_id: tenant_id.clone(),
                 user_id: String::new(),
                 drive_id,
                 name,
-                content,
+                content: content.map(|t| t.text),
                 preview,
             });
         }
@@ -815,7 +818,7 @@ impl ContentIndexWorker {
         }
 
         // Only now is the work durable in the index — drop the consumed
-        // queue rows, and queue the files Tika could not read yet, in one
+        // queue rows, and queue the files that could not be read yet, in one
         // transaction: a crash between the two must not lose the retry.
         let consumed: Vec<i64> = rows
             .iter()
@@ -870,6 +873,7 @@ impl ContentIndexWorker {
                 BasicResult::Text(text) => Resolved::Content(Some(text)),
                 BasicResult::NoText | BasicResult::Unsupported => Resolved::Content(None),
                 BasicResult::NotRead => Resolved::NotRead,
+                BasicResult::Later => Resolved::RetryLater,
             },
             Plan::BasicThenOcr => match self.extract_basic(blob_hash, name, mime).await {
                 BasicResult::Text(text) => Resolved::Content(Some(text)),
@@ -879,6 +883,7 @@ impl ContentIndexWorker {
                 }
                 BasicResult::Unsupported => Resolved::Content(None),
                 BasicResult::NotRead => Resolved::NotRead,
+                BasicResult::Later => Resolved::RetryLater,
             },
             Plan::Ocr => {
                 *ocr_calls += 1;
@@ -888,10 +893,14 @@ impl ContentIndexWorker {
     }
 
     /// Read the blob (the caller checked its size), run the built-in
-    /// extractor on the blocking pool, and persist the terminal outcome
-    /// keyed by blob hash. Transient read failures persist nothing — the
-    /// next queue event retries.
+    /// extractor, and persist the terminal outcome keyed by blob hash. A
+    /// blob that could not be read persists nothing — the next queue event
+    /// retries — and neither does a helper process that could not be
+    /// started.
     async fn extract_basic(&self, blob_hash: &str, name: &str, mime: &str) -> BasicResult {
+        if !self.documents.is_ready_for(name, mime) {
+            return BasicResult::Later;
+        }
         let bytes = match self.dedup.read_blob_bytes(blob_hash).await {
             Ok(bytes) => bytes,
             Err(e) => {
@@ -902,31 +911,29 @@ impl ContentIndexWorker {
             }
         };
 
-        let (name, mime, max_text) = (name.to_owned(), mime.to_owned(), self.max_text_bytes);
-        let outcome = tokio::task::spawn_blocking(move || {
-            text_extractor::extract(&name, &mime, &bytes, max_text)
-        })
-        .await
-        .unwrap_or_else(|e| ExtractedText::Failed(format!("join: {e}")));
-
-        match outcome {
-            ExtractedText::Text(text) => {
+        match self
+            .documents
+            .read(name, mime, bytes, self.max_text_bytes)
+            .await
+        {
+            Ok(ExtractedText::Text(text)) => {
                 self.store_extraction(blob_hash, Some(&text), "ok", EXTRACTOR_VERSION)
                     .await;
                 BasicResult::Text(text)
             }
-            ExtractedText::Empty => {
+            Ok(ExtractedText::Empty) => {
                 self.store_extraction(blob_hash, None, "empty", EXTRACTOR_VERSION)
                     .await;
                 BasicResult::NoText
             }
-            ExtractedText::Failed(reason) => {
+            Ok(ExtractedText::Failed(reason)) => {
                 warn!("Text extraction failed for blob {blob_hash}: {reason}");
                 self.store_extraction(blob_hash, None, "failed", EXTRACTOR_VERSION)
                     .await;
                 BasicResult::NoText
             }
-            ExtractedText::Unsupported => BasicResult::Unsupported,
+            Ok(ExtractedText::Unsupported) => BasicResult::Unsupported,
+            Err(NotNow) => BasicResult::Later,
         }
     }
 
@@ -936,7 +943,7 @@ impl ContentIndexWorker {
         let Some(ocr) = &self.ocr else {
             return Resolved::Content(None);
         };
-        if !self.tika_up() {
+        if !self.tika_up.lets_through() {
             return Resolved::RetryLater;
         }
         let bytes = match self.dedup.read_blob_bytes(blob_hash).await {
@@ -983,15 +990,16 @@ impl ContentIndexWorker {
     async fn store_extraction(
         &self,
         blob_hash: &str,
-        text: Option<&str>,
+        text: Option<&KeptText>,
         status: &str,
         extractor: &str,
     ) {
         if let Err(e) = sqlx::query(
-            "INSERT INTO storage.blob_extracted_text (blob_hash, text, status, extractor)
-             VALUES ($1, $2, $3, $4)
+            "INSERT INTO storage.blob_extracted_text (blob_hash, text, status, extractor, cut_off)
+             VALUES ($1, $2, $3, $4, $6)
              ON CONFLICT (tenant_id, blob_hash) DO UPDATE SET
                     text = EXCLUDED.text,
+                    cut_off = EXCLUDED.cut_off,
                     status = EXCLUDED.status,
                     extractor = EXCLUDED.extractor,
                     extracted_at = now()
@@ -1000,10 +1008,11 @@ impl ContentIndexWorker {
                 AND storage.blob_extracted_text.extractor <> $5",
         )
         .bind(blob_hash)
-        .bind(text)
+        .bind(text.map(|t| t.text.as_str()))
         .bind(status)
         .bind(extractor)
         .bind(TIKA_EXTRACTOR_VERSION)
+        .bind(text.map(|t| t.cut_off))
         .execute(self.maintenance_pool.as_ref())
         .await
         {
@@ -1093,7 +1102,7 @@ impl ContentIndexWorker {
             return Ok(false);
         }
 
-        // (blob_hash, file_id, name, mime, size, text, status, extractor)
+        // (blob_hash, file_id, name, mime, size, text, cut_off, status, extractor)
         type Row = (
             String,
             Uuid,
@@ -1101,13 +1110,14 @@ impl ContentIndexWorker {
             String,
             i64,
             Option<String>,
+            Option<bool>,
             Option<String>,
             Option<String>,
         );
         let rows: Vec<Row> = sqlx::query_as(
             "SELECT DISTINCT ON (f.blob_hash)
                     f.blob_hash, f.id, f.name, f.mime_type, f.size,
-                    b.text, b.status, b.extractor
+                    b.text, b.cut_off, b.status, b.extractor
                FROM storage.files f
                LEFT JOIN storage.blob_extracted_text b
                       ON b.tenant_id = f.tenant_id AND b.blob_hash = f.blob_hash
@@ -1127,24 +1137,23 @@ impl ContentIndexWorker {
         };
         let done = (rows.len() as i64) < RESCAN_BATCH;
         let last = rows.last().map(|r| r.0.clone());
-        let mut inputs: HashMap<String, (Option<String>, bool)> = HashMap::new();
+        let mut inputs: HashMap<String, Option<KeptText>> = HashMap::new();
         let mut to_extract: Vec<Uuid> = Vec::new();
-        for (hash, file_id, name, mime, size, text, status, extractor) in rows {
+        for (hash, file_id, name, mime, size, text, cut_off, status, extractor) in rows {
             let basic = text_extractor::supports(&name, &mime);
             let ocr = ocr_on && document_format::ocr_candidate(&name, &mime);
             let too_large = size as u64 > self.max_extract_file_bytes;
             let cached = status.map(|status| CachedText {
-                text,
+                text: text.map(|t| stored_text(t, cut_off, self.max_text_bytes)),
                 status,
                 extractor: extractor.unwrap_or_default(),
             });
             match plan_for(basic, ocr, too_large, cached.as_ref()) {
-                Plan::Cached(Some(t)) => {
-                    let partial = text_hit_cap(&t, self.max_text_bytes);
-                    inputs.insert(hash, (Some(t), partial));
+                Plan::Cached(text) => {
+                    inputs.insert(hash, text);
                 }
-                Plan::Skip | Plan::Cached(None) | Plan::TooLarge => {
-                    inputs.insert(hash, (None, false));
+                Plan::Skip | Plan::TooLarge => {
+                    inputs.insert(hash, None);
                 }
                 Plan::Basic | Plan::BasicThenOcr | Plan::Ocr => to_extract.push(file_id),
             }
@@ -1177,17 +1186,51 @@ impl ContentIndexWorker {
     }
 }
 
+/// Drop the text other extractor versions left, and queue its files to be
+/// read again; with `everything` queue every live file. Returns how many
+/// were queued.
+async fn queue_for_this_version(
+    tx: &mut sqlx::PgTransaction<'_>,
+    everything: bool,
+) -> Result<u64, sqlx::Error> {
+    // One statement each way, so that finding the dropped texts' files is a
+    // join and not a search per file.
+    const EVERY_FILE: &str = "WITH dropped AS (
+             DELETE FROM storage.blob_extracted_text WHERE extractor <> ALL($1::text[]))
+         INSERT INTO storage.search_index_dirty (file_id, op, tenant_id)
+         SELECT f.id, 'upsert', f.tenant_id FROM storage.files f
+          WHERE NOT f.is_trashed";
+    const FILES_OF_DROPPED: &str = "WITH dropped AS (
+             DELETE FROM storage.blob_extracted_text WHERE extractor <> ALL($1::text[])
+          RETURNING tenant_id, blob_hash)
+         INSERT INTO storage.search_index_dirty (file_id, op, tenant_id)
+         SELECT f.id, 'upsert', f.tenant_id
+           FROM dropped d
+           JOIN storage.files f ON f.tenant_id = d.tenant_id AND f.blob_hash = d.blob_hash
+          WHERE NOT f.is_trashed";
+    let done = sqlx::query(if everything {
+        EVERY_FILE
+    } else {
+        FILES_OF_DROPPED
+    })
+    .bind(&[EXTRACTOR_VERSION, TIKA_EXTRACTOR_VERSION][..])
+    .execute(&mut **tx)
+    .await?;
+    Ok(done.rows_affected())
+}
+
 /// Run the DLP rules over a batch of texts on the blocking pool: matching
 /// up to 1 MiB of text per content is CPU work.
 async fn evaluate_off_runtime(
     policy: Arc<CompiledPolicy>,
-    inputs: HashMap<String, (Option<String>, bool)>,
+    inputs: HashMap<String, Option<KeptText>>,
 ) -> Result<Vec<(String, Evaluation)>, DrainError> {
     tokio::task::spawn_blocking(move || {
         inputs
             .into_iter()
-            .map(|(hash, (text, partial))| {
-                let eval = policy.evaluate(text.as_deref(), partial);
+            .map(|(hash, kept)| {
+                let cut_off = kept.as_ref().is_some_and(|t| t.cut_off);
+                let eval = policy.evaluate(kept.as_ref().map(|t| t.text.as_str()), cut_off);
                 (hash, eval)
             })
             .collect()
@@ -1210,33 +1253,71 @@ fn truncate_on_char(s: &str, max_bytes: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{
-        CachedText, EXTRACTOR_VERSION, Plan, TIKA_EXTRACTOR_VERSION, plan_for, retry_delay_secs,
-        text_hit_cap, truncate_on_char,
-    };
+    use super::*;
+    use crate::infrastructure::services::helper_process::HelperProcess;
 
-    /// DLP marks a verdict "partly read" when the text stopped at the cap,
-    /// which the extractors reach on a char boundary up to 3 bytes short.
-    /// Every truncation must count, and a text well under the cap must not:
-    /// a "clean" verdict on a cut text would let unread content out.
+    /// A server that cannot start another process says nothing about the
+    /// documents: they are queued again, and neither written down as failed
+    /// nor sent to OCR as if nothing had been found in them. Nothing is
+    /// fetched for them either (the stub has no database to ask).
+    #[tokio::test]
+    async fn documents_wait_while_no_helper_can_be_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (index, _) = TantivyContentIndex::open_or_rebuild(dir.path()).unwrap();
+        let blobs = Arc::new(BlobHandler::new_stub());
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgres://invalid:5432/none")
+            .unwrap();
+        let mut worker =
+            ContentIndexWorker::new(Arc::new(pool), blobs, Arc::new(index), 1500, 1024, 1024);
+        worker.documents = DocumentReader::with_helper(
+            HelperProcess::with_command("/nonexistent/oxicloud", ["x"]),
+            Duration::from_secs(5),
+        );
+        let first = worker
+            .documents
+            .read("a.pdf", "application/pdf", "%PDF".into(), 1024)
+            .await;
+        assert_eq!(first, Err(NotNow));
+
+        let mut ocr_calls = 0;
+        for plan in [Plan::Basic, Plan::BasicThenOcr] {
+            let resolved = worker
+                .resolve(plan, "hash", "a.pdf", "application/pdf", &mut ocr_calls)
+                .await;
+            assert!(matches!(resolved, Resolved::RetryLater), "{resolved:?}");
+        }
+        assert_eq!(ocr_calls, 0);
+    }
+
+    /// DLP keeps a file inside when part of it was not read. What the reader
+    /// said about that decides, never the length: a text can stop well short
+    /// of the limit, and one of exactly the limit can be whole.
     #[test]
-    fn text_cut_at_the_cap_counts_as_partly_read() {
-        let cap = 16;
-        // A 4-byte character straddling the cap: cut 3 bytes short.
-        let long = format!("{}{}", "a".repeat(13), "😀😀");
-        let cut = truncate_on_char(&long, cap);
-        assert_eq!(cut.len(), 13);
-        assert!(text_hit_cap(&cut, cap));
-        // Cut exactly at the cap.
-        assert!(text_hit_cap(&truncate_on_char(&"a".repeat(40), cap), cap));
-        // Short texts are whole.
-        assert!(!text_hit_cap("short", cap));
-        assert!(!text_hit_cap(&"a".repeat(12), cap));
+    fn what_was_written_down_decides_whether_a_text_was_cut() {
+        assert!(stored_text("short".into(), Some(true), 1000).cut_off);
+        assert!(!stored_text("a".repeat(1000), Some(false), 1000).cut_off);
+    }
+
+    /// OCR text from before it was written down: the raw text was cut at
+    /// twice the limit, white space included, so half the limit is suspect.
+    #[test]
+    fn older_ocr_text_near_the_limit_counts_as_cut() {
+        assert!(!stored_text("a".repeat(499), None, 1000).cut_off);
+        assert!(stored_text("a".repeat(500), None, 1000).cut_off);
+        assert!(stored_text("a".repeat(1000), None, 1000).cut_off);
+    }
+
+    fn whole(text: &str) -> KeptText {
+        KeptText {
+            text: text.to_owned(),
+            cut_off: false,
+        }
     }
 
     fn row(status: &str, extractor: &str, text: Option<&str>) -> CachedText {
         CachedText {
-            text: text.map(str::to_owned),
+            text: text.map(whole),
             status: status.to_owned(),
             extractor: extractor.to_owned(),
         }
@@ -1257,7 +1338,7 @@ mod tests {
         let ok = row("ok", EXTRACTOR_VERSION, Some("text"));
         assert_eq!(
             plan_for(true, false, false, Some(&ok)),
-            Plan::Cached(Some("text".into()))
+            Plan::Cached(Some(whole("text")))
         );
     }
 
@@ -1278,7 +1359,7 @@ mod tests {
         let ok = row("ok", EXTRACTOR_VERSION, Some("layer"));
         assert_eq!(
             plan_for(true, true, false, Some(&ok)),
-            Plan::Cached(Some("layer".into()))
+            Plan::Cached(Some(whole("layer")))
         );
         // Over the size limit: nothing is sent anywhere.
         assert_eq!(plan_for(false, true, true, None), Plan::TooLarge);
@@ -1301,7 +1382,7 @@ mod tests {
         let tika_ok = row("ok", TIKA_EXTRACTOR_VERSION, Some("ocr text"));
         assert_eq!(
             plan_for(true, false, false, Some(&tika_ok)),
-            Plan::Cached(Some("ocr text".into()))
+            Plan::Cached(Some(whole("ocr text")))
         );
     }
 
@@ -1322,5 +1403,104 @@ mod tests {
         // ñ:0-1 o:2 ñ:3-4 o:5, so a 4-byte cut falls mid-ñ and yields "ño").
         assert_eq!(truncate_on_char("ñoño", 4), "ño");
         assert_eq!(truncate_on_char("ok", 10), "ok");
+    }
+}
+
+#[cfg(feature = "integration_tests")]
+#[allow(dead_code, unused_imports)]
+mod integration_tests {
+    use super::*;
+    use crate::integration_test_support::{seeded_drive, test_db_url};
+
+    // Guards the files of an install that has a new extractor: their old text
+    // goes and they are queued with it. When only a wiped index queued them,
+    // a start that broke off between the two left them without text for good,
+    // for search, data protection and AI apps. OCR text stays.
+    #[tokio::test]
+    async fn old_text_is_dropped_and_its_files_are_queued_together() {
+        let pool = PgPool::connect(&test_db_url()).await.unwrap();
+        let (_, drive, _) = seeded_drive(&pool).await;
+        // Never committed: it is about every row, also other tests'.
+        let mut tx = pool.begin().await.unwrap();
+        let mut files = HashMap::new();
+        for (extractor, trashed) in [
+            ("rust-native-1", false),
+            ("rust-native-1", true),
+            (EXTRACTOR_VERSION, false),
+            (TIKA_EXTRACTOR_VERSION, false),
+        ] {
+            let hash = format!("rust-test-{}", Uuid::new_v4().simple());
+            sqlx::query("INSERT INTO storage.blobs (hash, size, ref_count) VALUES ($1, 1, 1)")
+                .bind(&hash)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(
+                "INSERT INTO storage.blob_extracted_text (blob_hash, text, status, extractor)
+                 VALUES ($1, 'x', 'ok', $2)",
+            )
+            .bind(&hash)
+            .bind(extractor)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+            let file: Uuid = sqlx::query_scalar(
+                "INSERT INTO storage.files (name, drive_id, blob_hash, size, is_trashed)
+                 VALUES ($1, $2, $1, 1, $3) RETURNING id",
+            )
+            .bind(&hash)
+            .bind(drive)
+            .bind(trashed)
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            files.insert((extractor, trashed), (file, hash));
+        }
+        // What the trigger on new files queued.
+        let forget = "DELETE FROM storage.search_index_dirty WHERE file_id = ANY($1)";
+        let ids: Vec<Uuid> = files.values().map(|(id, _)| *id).collect();
+
+        for (everything, queued) in [
+            (false, vec![("rust-native-1", false)]),
+            (
+                true,
+                vec![
+                    ("rust-native-1", false),
+                    (EXTRACTOR_VERSION, false),
+                    (TIKA_EXTRACTOR_VERSION, false),
+                ],
+            ),
+        ] {
+            sqlx::query(forget)
+                .bind(&ids)
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            queue_for_this_version(&mut tx, everything).await.unwrap();
+            let got: HashSet<Uuid> = sqlx::query_scalar(
+                "SELECT file_id FROM storage.search_index_dirty WHERE file_id = ANY($1)",
+            )
+            .bind(&ids)
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+            let want: HashSet<Uuid> = queued.iter().map(|key| files[key].0).collect();
+            assert_eq!(got, want, "everything: {everything}");
+        }
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM storage.blob_extracted_text WHERE blob_hash = ANY($1)",
+        )
+        .bind(
+            files
+                .values()
+                .map(|(_, hash)| hash.clone())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .unwrap();
+        assert_eq!(kept, 2, "this version's and the OCR text");
     }
 }

@@ -4553,6 +4553,105 @@
         }
       }
     },
+    "/api/admin/tenant/ai-connector": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_ai_connector_settings",
+        "responses": {
+          "200": {
+            "description": "What this organization allows AI apps",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConnectorSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_ai_connector_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAiConnectorSettingsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored. Nothing is disconnected: what is no longer allowed stops working, and works again if the choice is taken back",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConnectorSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An app that is not a host name, or too many",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "422": {
+            "description": "Not this shape"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
     "/api/admin/tenant/antivirus": {
       "get": {
         "tags": [
@@ -7524,6 +7623,471 @@
           "role": "admin",
           "scope": [
             "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector": {
+      "get": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "get_ai_connector",
+        "responses": {
+          "200": {
+            "description": "Whether the caller can connect AI apps, and the address to give them",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiConnectorDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not for guests"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector/connections": {
+      "get": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "list_ai_connections",
+        "responses": {
+          "200": {
+            "description": "The AI apps and keys that can read the caller's files, newest first. Also while the connector is off, so that they can be removed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AiConnectionDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not for guests"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector/connections/{id}": {
+      "delete": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "delete_ai_connection",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The connection's id",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Disconnected: its key or tokens stop working at once"
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not for guests"
+          },
+          "404": {
+            "description": "The caller has no such connection",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector/keys": {
+      "post": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "create_ai_key",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAiKeyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "The key. It is not shown again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CreatedAiKeyDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "No name, a lifetime that is not allowed, or too many connections",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The connector or its keys are switched off, or not for guests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not this shape"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector/requests/{flow}": {
+      "get": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "get_ai_request",
+        "parameters": [
+          {
+            "name": "flow",
+            "in": "path",
+            "description": "The request, from the sign-in page's address",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Which app asks, and where the answer goes",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiSignInRequestDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "`AiAppNotAllowed`, or not for guests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`AiRequestGone` or `AiConnectorOff`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`AiRequestOtherBrowser`: it did not start in this browser",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`AiAppUnreadable`: what the app publishes about itself cannot be read or does not fit the request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector/requests/{flow}/approve": {
+      "post": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "approve_ai_request",
+        "parameters": [
+          {
+            "name": "flow",
+            "in": "path",
+            "description": "The request",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Send the browser to this address: it takes the app its code",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiSignInAnswerDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "`AiAppNotAllowed`, or not for guests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`AiRequestGone` or `AiConnectorOff`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`AiRequestOtherBrowser` or `AiTooManyConnections`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`AiAppUnreadable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/ai-connector/requests/{flow}/deny": {
+      "post": {
+        "tags": [
+          "ai-connector"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "deny_ai_request",
+        "parameters": [
+          {
+            "name": "flow",
+            "in": "path",
+            "description": "The request",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Send the browser to this address: it tells the app",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiSignInAnswerDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "`AiAppNotAllowed`, or not for guests",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "`AiRequestGone` or `AiConnectorOff`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "`AiRequestOtherBrowser`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "502": {
+            "description": "`AiAppUnreadable`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "security:rw"
           ]
         }
       }
@@ -26248,6 +26812,225 @@
           }
         }
       },
+      "AiConnectionDto": {
+        "type": "object",
+        "description": "An AI app or key that can read the person's files.",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "app_host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Where the app takes its answers; `localhost` for an app on the\nperson's own computer. `null` for a key."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When a key ends; `null` for one that does not, and for an app."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AiConnectionKind"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Up to a few minutes old."
+          },
+          "name": {
+            "type": "string",
+            "description": "What the app calls itself, or what the person called the key."
+          }
+        }
+      },
+      "AiConnectionKind": {
+        "type": "string",
+        "enum": [
+          "app",
+          "key"
+        ]
+      },
+      "AiConnectorDto": {
+        "type": "object",
+        "description": "`GET /api/ai-connector`: whether, and where, the caller can connect an\nAI app.",
+        "required": [
+          "enabled",
+          "url",
+          "sign_in",
+          "personal_keys",
+          "allowed_apps"
+        ],
+        "properties": {
+          "allowed_apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hosts of the apps the organization allows; `localhost` stands for\napps on the person's own computer. Empty: any."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "False when the operator or the organization has it off. Connections\nare kept but do not work."
+          },
+          "personal_keys": {
+            "type": "boolean",
+            "description": "Whether the person may make connection keys."
+          },
+          "sign_in": {
+            "type": "boolean",
+            "description": "Whether an app can have the person sign in. Needs a public HTTPS\naddress; without one, only keys work."
+          },
+          "url": {
+            "type": "string",
+            "description": "The address to paste into an AI app."
+          }
+        }
+      },
+      "AiConnectorSettingsDto": {
+        "type": "object",
+        "description": "`GET /api/admin/tenant/ai-connector`.",
+        "required": [
+          "available",
+          "enabled",
+          "personal_keys",
+          "protected_files",
+          "network",
+          "allowed_apps",
+          "url",
+          "sign_in"
+        ],
+        "properties": {
+          "allowed_apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Hosts of the apps people may connect; `localhost` stands for apps\non their own computer. Empty: any."
+          },
+          "available": {
+            "type": "boolean",
+            "description": "Whether the operator has the connector on. While false the setting\nis kept but nothing can be connected."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "network": {
+            "$ref": "#/components/schemas/AiNetwork",
+            "description": "Whether network rules bind AI apps too."
+          },
+          "personal_keys": {
+            "type": "boolean",
+            "description": "Whether people may make connection keys. Off also stops the ones\nthey have. A key works in any app, whatever `allowed_apps` says."
+          },
+          "protected_files": {
+            "$ref": "#/components/schemas/AiProtectedFiles",
+            "description": "What happens with files data protection keeps inside."
+          },
+          "sign_in": {
+            "type": "boolean",
+            "description": "Whether an app can have a person sign in here; see\n`AiConnectorDto`."
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "When it was last changed; `null` if never set."
+          },
+          "updated_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "The administrator who last changed it; `null` if never set."
+          },
+          "url": {
+            "type": "string",
+            "description": "The address people paste into an AI app."
+          }
+        }
+      },
+      "AiNetwork": {
+        "type": "string",
+        "description": "Where an AI app may call from while the organization has network rules.",
+        "enum": [
+          "follow",
+          "anywhere"
+        ]
+      },
+      "AiProtectedFiles": {
+        "type": "string",
+        "description": "What happens with files data protection keeps inside the organization.",
+        "enum": [
+          "block",
+          "allow"
+        ]
+      },
+      "AiSignInAnswerDto": {
+        "type": "object",
+        "description": "Where the browser goes next: back to the app, with the answer.",
+        "required": [
+          "redirect_to"
+        ],
+        "properties": {
+          "redirect_to": {
+            "type": "string",
+            "description": "An `https://` address the app listed, or `http://` on the person's\nown computer."
+          }
+        }
+      },
+      "AiSignInRequestDto": {
+        "type": "object",
+        "description": "`GET /api/ai-connector/requests/{flow}`: which app asks to read the\nperson's files.",
+        "required": [
+          "app_name",
+          "app_host",
+          "expires_in_secs"
+        ],
+        "properties": {
+          "app_host": {
+            "type": "string",
+            "description": "Where the answer goes; `localhost` for an app on the person's own\ncomputer. This one is certain."
+          },
+          "app_name": {
+            "type": "string",
+            "description": "What the app calls itself. Its own claim: anyone can call an app\nanything."
+          },
+          "expires_in_secs": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "publisher_host": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The host the app publishes its description on. `null` when the app\nonly told us about itself."
+          }
+        }
+      },
       "AllowedRange": {
         "type": "object",
         "description": "One allowed range, as the administrator wrote it.",
@@ -28450,6 +29233,23 @@
           }
         }
       },
+      "CreatedAiKeyDto": {
+        "type": "object",
+        "description": "A new key. The key itself is shown this once; the server keeps only\nits hash.",
+        "required": [
+          "key",
+          "connection"
+        ],
+        "properties": {
+          "connection": {
+            "$ref": "#/components/schemas/AiConnectionDto"
+          },
+          "key": {
+            "type": "string",
+            "description": "Goes into the app's `Authorization: Bearer …` header."
+          }
+        }
+      },
       "CredentialScopesDto": {
         "type": "object",
         "description": "What an app password may be granted on this deployment.\n\nPublished so the picker cannot offer what the mint will drop. Without\nit the ceiling would live in a hardcoded frontend constant — which is\nthe `AUTO_LABELS` mistake in a different file, and it would go stale the\nmoment a credential kind's ceiling changed.\n\nDerived from [`CredentialKind::ceiling`] rather than restated, so the\npublished list and the enforced one cannot disagree.",
@@ -30338,9 +31138,14 @@
           "nextcloud",
           "markdown_collab",
           "shared_worker_bus",
-          "partner_sharing"
+          "partner_sharing",
+          "ai_connector"
         ],
         "properties": {
+          "ai_connector": {
+            "type": "boolean",
+            "description": "Whether the operator has the AI connector on. Whether the caller's\norganization uses it is `GET /api/ai-connector`. See\n`FeaturesConfig::enable_ai_connector`."
+          },
           "caldav": {
             "type": "boolean",
             "description": "CalDAV protocol surface (`/caldav/*` + well-known discovery).\nSee `FeaturesConfig::enable_caldav`."
@@ -32457,6 +33262,30 @@
           }
         }
       },
+      "NewAiKeyDto": {
+        "type": "object",
+        "description": "Body of `POST /api/ai-connector/keys`.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "expires_in_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "`null` or absent: until it is disconnected or lies unused for 90\ndays.",
+            "maximum": 3650,
+            "minimum": 1
+          },
+          "name": {
+            "type": "string",
+            "description": "1 to 100 characters, for the person to tell their keys apart."
+          }
+        },
+        "additionalProperties": false
+      },
       "NewDocumentFormat": {
         "type": "string",
         "description": "What \"New document\" makes.",
@@ -34327,7 +35156,7 @@
           },
           "kind": {
             "type": "string",
-            "description": "e.g. `\"nextcloud_pairing\"`."
+            "description": "`\"nextcloud_pairing\"` or `\"ai_connector\"`."
           }
         }
       },
@@ -36120,6 +36949,7 @@
         "enum": [
           "all",
           "folder",
+          "file",
           "image",
           "video",
           "audio",
@@ -36581,6 +37411,38 @@
             }
           }
         }
+      },
+      "SetAiConnectorSettingsDto": {
+        "type": "object",
+        "description": "Body of `PUT /api/admin/tenant/ai-connector`. Replaces the whole\nsetting.",
+        "required": [
+          "enabled",
+          "personal_keys",
+          "protected_files",
+          "network"
+        ],
+        "properties": {
+          "allowed_apps": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Host names such as `claude.ai`, or `localhost`. Empty: any app."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "network": {
+            "$ref": "#/components/schemas/AiNetwork"
+          },
+          "personal_keys": {
+            "type": "boolean"
+          },
+          "protected_files": {
+            "$ref": "#/components/schemas/AiProtectedFiles"
+          }
+        },
+        "additionalProperties": false
       },
       "SetAntivirusSettingDto": {
         "type": "object",
@@ -38888,6 +39750,10 @@
     {
       "name": "shares",
       "description": "Shared links endpoints"
+    },
+    {
+      "name": "ai-connector",
+      "description": "AI apps connected over the Model Context Protocol: what a person has connected, and consenting to an app that asks"
     },
     {
       "name": "secure-view",

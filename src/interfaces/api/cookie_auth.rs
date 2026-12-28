@@ -166,6 +166,48 @@ pub fn append_auth_cookies(
     }
 }
 
+// ────────────────────────────────────────────────────────────
+// Pending requests: something started elsewhere (a Nextcloud
+// client, an AI app) that a person finishes in this browser
+// ────────────────────────────────────────────────────────────
+
+/// Where a Nextcloud pairing is finished, and so where its cookie goes.
+pub const PAIRING_FLOW_PATH: &str = "/api/auth/pending-flow";
+/// The same for an AI app that has a person sign in.
+pub const AI_FLOW_PATH: &str = "/api/ai-connector/requests";
+/// Near the requests' own lifetime: a binding that outlived its request
+/// would be a cookie with nothing left to protect.
+const FLOW_COOKIE_SECS: i64 = 900;
+
+/// One cookie per request, so two at once in one browser cannot overwrite
+/// each other's.
+fn flow_cookie_name(flow: &str) -> String {
+    format!("oxicloud_flow_{}", flow.get(..16).unwrap_or(flow))
+}
+
+/// Bind a pending request to this browser.
+///
+/// `HttpOnly` and `SameSite=Lax`: the secret is never read by script, and
+/// Lax still arrives on the top-level navigation that brings a person back
+/// from an identity provider or an email link — exactly when it has to be
+/// presented. Scoped to the addresses that finish the request.
+pub fn append_flow_cookie(headers: &mut HeaderMap, path: &str, flow: &str, secret: &str) {
+    if let Ok(val) = HeaderValue::from_str(&build_cookie(
+        &flow_cookie_name(flow),
+        secret,
+        path,
+        FLOW_COOKIE_SECS,
+        "Lax",
+    )) {
+        headers.append(SET_COOKIE, val);
+    }
+}
+
+/// The secret this browser holds for a pending request.
+pub fn flow_browser_secret<'h>(headers: &'h HeaderMap, flow: &str) -> Option<&'h str> {
+    extract_cookie_str(headers, &flow_cookie_name(flow))
+}
+
 /// Append `Set-Cookie` headers that immediately expire both auth cookies,
 /// effectively logging the user out on the browser side.
 pub fn append_clear_cookies(headers: &mut HeaderMap) {
@@ -364,6 +406,39 @@ mod tests {
             "the nonce is never read by script"
         );
         assert!(set.contains("challenge-value"));
+    }
+
+    // The pairing cookie was built by hand, without `Secure` and without
+    // the base path. Under `OXICLOUD_BASE_PATH` its path matched no request,
+    // so the browser that started a pairing never presented it and always
+    // looked like another one.
+    #[test]
+    fn the_flow_cookie_is_built_like_every_other_and_read_back() {
+        let flow = "0123456789abcdef0123";
+        let mut set = HeaderMap::new();
+        append_flow_cookie(&mut set, AI_FLOW_PATH, flow, "s3cret");
+        let set = set.get(SET_COOKIE).unwrap().to_str().unwrap();
+        assert_eq!(
+            set,
+            build_cookie(
+                "oxicloud_flow_0123456789abcdef",
+                "s3cret",
+                AI_FLOW_PATH,
+                900,
+                "Lax"
+            )
+        );
+        assert!(set.contains("HttpOnly") && set.contains("SameSite=Lax"));
+
+        let mut back = HeaderMap::new();
+        back.insert(
+            axum::http::header::COOKIE,
+            HeaderValue::from_static("a=b; oxicloud_flow_0123456789abcdef=s3cret; c=d"),
+        );
+        assert_eq!(flow_browser_secret(&back, flow), Some("s3cret"));
+        assert_eq!(flow_browser_secret(&back, "fedcba9876543210"), None);
+        // A flow comes from an address, so it can be anything.
+        assert_eq!(flow_browser_secret(&back, "ééééééééééééé"), None);
     }
 
     /// RFC 6265 path-matching drives these shapes: under a base path the

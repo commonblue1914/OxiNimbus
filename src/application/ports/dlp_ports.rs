@@ -161,6 +161,9 @@ pub enum EgressAudience {
     PublicLink,
     /// A user outside the organization (a guest invited by email).
     ExternalUser,
+    /// An AI app a member connected. The member may read the file; the
+    /// service the app sends it to is outside.
+    AiApp,
 }
 
 impl EgressAudience {
@@ -169,13 +172,14 @@ impl EgressAudience {
         match self {
             Self::PublicLink => "public_link",
             Self::ExternalUser => "external_user",
+            Self::AiApp => "ai_app",
         }
     }
 }
 
 /// What the authorization engine asks before a file leaves the
-/// organization. Only asked for the two outside audiences; members are
-/// never affected. Every refusal is audited by the implementation
+/// organization. Only asked for the outside audiences; members are never
+/// affected themselves. Every refusal is audited by the implementation
 /// (`dlp.denied`).
 #[async_trait]
 pub trait EgressGuardPort: Send + Sync + 'static {

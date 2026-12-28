@@ -518,6 +518,28 @@ Authorization: Bearer {{bob_access_token}}
 
 HTTP 403
 
+# 11n-quater — connecting an AI app (M4). A key is a top-level create too:
+#        nothing to check a grant on, so the gate is the nest's
+#        `MinRole::Internal`. A guest's few files are somebody else's, and
+#        not theirs to hand on to an app. The allowed caller succeeding is
+#        pinned in ai_connector.hurl.
+GET {{base_url}}/api/ai-connector
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
+POST {{base_url}}/api/ai-connector/keys
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "name": "rogue-key" }
+
+HTTP 403
+
+POST {{base_url}}/api/ai-connector/requests/abcdef/approve
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
 GET {{base_url}}/api/partners
 Authorization: Bearer {{alice_token}}
 

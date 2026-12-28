@@ -142,6 +142,9 @@ kills a helper that outlives the timeout and caps what it reads back. A
 helper that dies, runs out of memory or time is the file's fault, not an
 outage: the answer is `422 CannotPreview`, and the failure is logged.
 
+`helper_process.rs` holds this for both kinds of helper: the other one
+reads [the text of documents](content-extraction.md#documents-are-read-in-a-helper-process).
+
 What it draws:
 
 - **PDF** with [hayro](https://github.com/LaurenzV/hayro), a pure-Rust

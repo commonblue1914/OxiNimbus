@@ -1038,7 +1038,7 @@ mod wire_shape_tests {
 /// deliberately not a URL, so nothing in this response can aim a browser.
 #[derive(Debug, Serialize, ToSchema)]
 pub struct PendingFlowDto {
-    /// e.g. `"nextcloud_pairing"`.
+    /// `"nextcloud_pairing"` or `"ai_connector"`.
     pub kind: String,
     /// Seconds before the flow expires. Shown to the user, because the
     /// email path can easily outlive it and an expired flow cannot be

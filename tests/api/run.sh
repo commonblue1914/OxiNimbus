@@ -879,6 +879,9 @@ HURL_FILES=( \
   # they mean by default.
   "$API_DIR/office_editors.hurl" \
   "$API_DIR/office_saves.hurl" \
+  # M4: an AI app at /mcp. Own users; turns the default tenant's AI
+  # connector, secure view and data protection on and off again.
+  "$API_DIR/ai_connector.hurl" \
   `# Engages the operator write-lock, which refuses user writes and makes` \
   `# backend-writer jobs defer, so it runs near the end where the fewest` \
   `# scenarios sit behind it. It releases the gate twice (step 9 is an` \

@@ -20,6 +20,23 @@ pub fn ascii_ci_contains(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|w| w.eq_ignore_ascii_case(needle))
 }
 
+/// `text` with every run of white space as one space, for whoever looks for
+/// words that may be on two lines or in two cells of a table. Borrowed when
+/// it is on one line already.
+pub fn on_one_line(text: &str) -> std::borrow::Cow<'_, str> {
+    if !text.contains(['\n', '\t']) {
+        return text.into();
+    }
+    let mut line = String::with_capacity(text.len());
+    for word in text.split_whitespace() {
+        if !line.is_empty() {
+            line.push(' ');
+        }
+        line.push_str(word);
+    }
+    line.into()
+}
+
 /// Normalize an email address for **linking-equivalence comparison**
 /// (NOT for storage — never modify what the user typed when persisting
 /// or displaying).
@@ -187,6 +204,17 @@ mod tests {
         // downstream comparison will fail naturally.
         assert_eq!(normalize_email_for_link("not-an-email"), "not-an-email");
         assert_eq!(normalize_email_for_link("  MIXED-Case  "), "mixed-case");
+    }
+
+    // Guards words across a line break or in two cells: whoever searches for
+    // "account number" finds it either way.
+    #[test]
+    fn on_one_line_joins_lines_and_cells() {
+        assert_eq!(on_one_line("a\n\n b\tc  d\n"), "a b c d");
+        assert!(matches!(
+            on_one_line("a b"),
+            std::borrow::Cow::Borrowed("a b")
+        ));
     }
 
     #[test]

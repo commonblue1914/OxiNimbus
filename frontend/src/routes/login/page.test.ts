@@ -1,4 +1,4 @@
-import { it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 const { goto, pageState, session } = vi.hoisted(() => {
@@ -20,13 +20,13 @@ const { goto, pageState, session } = vi.hoisted(() => {
 vi.mock('$app/navigation', () => ({ goto }));
 vi.mock('$app/state', () => ({ page: pageState }));
 vi.mock('$lib/stores/session.svelte', () => ({ session }));
-vi.mock('$lib/api/endpoints/pendingFlow', () => ({
+// The real map from kind to page: a copy here would agree with itself.
+vi.mock('$lib/api/endpoints/pendingFlow', async (original) => ({
+	...(await original<typeof import('$lib/api/endpoints/pendingFlow')>()),
 	describePendingFlow: vi.fn().mockResolvedValue({
 		kind: 'nextcloud_pairing',
 		expires_in_secs: 600
-	}),
-	flowDestination: (kind: string, token: string) =>
-		kind === 'nextcloud_pairing' ? `/nextcloud/grant?flow=${token}` : null
+	})
 }));
 vi.mock('$lib/auth/logout', () => ({
 	clearLocalSession: vi.fn().mockResolvedValue({}),
@@ -44,6 +44,7 @@ vi.mock('$lib/api/endpoints/auth', () => ({
 
 import * as auth from '$lib/api/endpoints/auth';
 import * as logoutMod from '$lib/auth/logout';
+import { describePendingFlow } from '$lib/api/endpoints/pendingFlow';
 import { peekStashedFlow, stashPendingFlow } from '$lib/utils/pendingFlowStash';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import LoginPage from './+page.svelte';
@@ -226,6 +227,27 @@ it('forwards a pending flow to the magic-link send', async () => {
 	m(auth.sendMagicLink).mockResolvedValue('sent');
 	render(LoginPage);
 	await screen.findByTestId('login-form');
+	await fireEvent.input(screen.getByTestId('login-username-input'), {
+		target: { value: 'a@b.test' }
+	});
+	await fireEvent.click(screen.getByTestId('login-submit-btn'));
+	await waitFor(() => expect(auth.sendMagicLink).toHaveBeenCalledWith('a@b.test', 'deadbeef'));
+});
+
+/**
+ * The send took the flow from the URL alone, while the page also accepts one
+ * parked before a trip to the identity provider. Somebody who switched
+ * account during a pairing came back without `?flow=`, saw the banner and
+ * the clock, asked for a link by email, and the link had lost the pairing.
+ * Found while wiring the second kind of flow; the test above could not see
+ * it, because it puts the flow in the URL.
+ */
+it('forwards a parked flow to the magic-link send', async () => {
+	stashPendingFlow('deadbeef');
+	m(auth.sendMagicLink).mockResolvedValue('sent');
+	render(LoginPage);
+	// The banner means that the parked flow was found and unparked.
+	await screen.findByTestId('login-flow-notice');
 	await fireEvent.input(screen.getByTestId('login-username-input'), {
 		target: { value: 'a@b.test' }
 	});
@@ -563,4 +585,39 @@ it('shows the pairing banner and countdown on the identity screen', async () => 
 	expect(screen.getByTestId('login-flow-clock')).toBeTruthy();
 
 	document.cookie = 'oxicloud_csrf=; Path=/; Max-Age=0';
+});
+
+describe('an AI app is waiting', () => {
+	const aiFlow = (secs: number) =>
+		vi
+			.mocked(describePendingFlow)
+			.mockResolvedValueOnce({ kind: 'ai_connector', expires_in_secs: secs });
+
+	it('says so, with the clock, and goes on to the consent page', async () => {
+		aiFlow(600);
+		pageState.url = new URL('http://localhost/login?flow=deadbeef');
+		document.cookie = 'oxicloud_csrf=test-token; Path=/';
+		m(auth.fetchMe).mockResolvedValue({ id: '1', username: 'admin', email: 'a@b.test' });
+		render(LoginPage);
+
+		const notice = await screen.findByTestId('login-flow-notice');
+		expect(notice.textContent).toContain('Sign in to connect your AI app to OxiNimbus.');
+		expect(notice.textContent).not.toMatch(/nextcloud/i);
+		expect(screen.getByTestId('login-flow-clock')).toBeTruthy();
+
+		await fireEvent.click(await screen.findByTestId('login-identity-continue'));
+		await waitFor(() =>
+			expect(goto).toHaveBeenCalledWith('/connect-app?flow=deadbeef', { replaceState: true })
+		);
+		document.cookie = 'oxicloud_csrf=; Path=/; Max-Age=0';
+	});
+
+	it('sends the person back to the app once the time is up', async () => {
+		aiFlow(0);
+		pageState.url = new URL('http://localhost/login?flow=deadbeef');
+		render(LoginPage);
+		// The clock looks at the time once a second.
+		const expired = await screen.findByTestId('login-flow-expired', {}, { timeout: 3000 });
+		expect(expired.textContent).toContain('The request has expired. Start again from the app.');
+	});
 });

@@ -31,7 +31,10 @@ export function useCountdown() {
 	return {
 		/** Start (or restart) the clock from a remaining-seconds figure. */
 		start(secs: number) {
-			deadlineMs = Date.now() + secs * 1000;
+			// Both from one reading: `nowMs` is as old as the page, and the
+			// first second would show more time than there is.
+			nowMs = Date.now();
+			deadlineMs = nowMs + secs * 1000;
 		},
 		/** Seconds left, or `null` before the clock has been started. */
 		get remaining(): number | null {

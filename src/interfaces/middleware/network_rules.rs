@@ -25,6 +25,13 @@
 //! the result is gated), the OIDC back-channel logout (called by the
 //! identity provider), health and metrics.
 //!
+//! Gated elsewhere: `/mcp` and `/oauth/token`, which an AI app calls. It
+//! may run in its vendor's cloud, whose address says nothing about the
+//! person, so whether these rules apply to it is the organization's choice
+//! and the connector asks them itself (`AiConnectorService::admit`,
+//! `issue_tokens`). `/oauth/authorize` is where the person's own browser
+//! starts, so it is a sign-in door like the others.
+//!
 //! The client's address is `trusted_proxy::client_addr`, never the text
 //! form: an address that cannot be read is refused on a guarded door.
 //!
@@ -85,7 +92,7 @@ pub fn path_doors(path: &str) -> DoorSet {
                 .is_some_and(|token| !token.is_empty() && !token.contains('/'));
         return if signs_in { SIGN_IN } else { DoorSet::EMPTY };
     }
-    if path == "/api/setup" || under("/magic/v1") {
+    if path == "/api/setup" || under("/magic/v1") || path == "/oauth/authorize" {
         return SIGN_IN;
     }
     if under("/login/v2") || under("/index.php/login/v2") {
@@ -292,6 +299,7 @@ mod tests {
             "/login/v2",
             "/login/v2/poll",
             "/index.php/login/v2/flow/tok",
+            "/oauth/authorize",
         ] {
             assert_eq!(doors(path), SIGN_IN, "{path}");
         }

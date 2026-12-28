@@ -85,12 +85,12 @@ vi.mock('$lib/api/endpoints/admin', () => ({
 	verifyMigration: vi.fn()
 }));
 
-// The Policies tab mounts five cards that each load their own data. The pins
+// The Policies tab mounts six cards that each load their own data. The pins
 // for that tab (last section) are about whether the PAGE mounts one of them,
-// so all five are test doubles: the partner card's own, which always draws
+// so all six are test doubles: the partner card's own, which always draws
 // its mark (the real card hides itself when the feature is off, and would
 // make "absent" pass with the page's gate deleted), and a plain mark for its
-// four neighbours.
+// five neighbours.
 vi.mock(
 	'$lib/components/admin/PartnerOrganizationsCard.svelte',
 	async () => await import('$lib/components/admin/__mocks__/PartnerOrganizationsCard.svelte')
@@ -105,6 +105,10 @@ vi.mock(
 );
 vi.mock(
 	'$lib/components/admin/OfficeEditingCard.svelte',
+	async () => await import('$lib/components/__mocks__/CardStub.svelte')
+);
+vi.mock(
+	'$lib/components/admin/AiConnectorCard.svelte',
 	async () => await import('$lib/components/__mocks__/CardStub.svelte')
 );
 vi.mock(
@@ -624,13 +628,13 @@ it('mounts the partner organizations card on the Policies tab where partner shar
 	setTab('policies');
 	render(AdminPage);
 	expect(await screen.findByTestId('partner-organizations-card-stub')).toBeTruthy();
-	expect(screen.getAllByTestId('card-stub')).toHaveLength(4);
+	expect(screen.getAllByTestId('card-stub')).toHaveLength(5);
 });
 
 it('leaves the partner organizations card out where partner sharing is off', async () => {
 	setTab('policies');
 	render(AdminPage);
-	await waitFor(() => expect(screen.getAllByTestId('card-stub')).toHaveLength(4));
+	await waitFor(() => expect(screen.getAllByTestId('card-stub')).toHaveLength(5));
 	expect(screen.queryByTestId('partner-organizations-card-stub')).toBeNull();
 });
 

@@ -23,10 +23,18 @@
 //! parser what it reads the host as before it builds a public request
 //! (`ocm_http::public_url`).
 //!
+//! The same holds for the other address a stranger can put in front of the
+//! server: the document an AI app publishes about itself
+//! (`ai_client_metadata.rs`). Both build their client with
+//! [`client_builder`].
+//!
 //! See `docs/architecture/partner-sharing.md` § Outbound calls.
 
 use std::fmt;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+
+use bytes::{Bytes, BytesMut};
 
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
@@ -179,6 +187,43 @@ pub fn refusal_in(error: &(dyn std::error::Error + 'static)) -> Option<GuardRefu
         current = e.source();
     }
     None
+}
+
+/// The start of every HTTP client for an address the server was handed:
+/// straight there and nowhere else. `guarded`: public hosts over HTTPS
+/// only.
+pub fn client_builder(guarded: bool) -> reqwest::ClientBuilder {
+    let builder = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .referer(false)
+        .https_only(guarded);
+    if guarded {
+        builder.dns_resolver(Arc::new(PublicOnlyResolver))
+    } else {
+        builder
+    }
+}
+
+#[derive(Debug)]
+pub enum BodyError {
+    TooLarge,
+    Transport(reqwest::Error),
+}
+
+/// An answer's body, if it is no longer than `cap`.
+pub async fn read_capped(mut response: reqwest::Response, cap: usize) -> Result<Bytes, BodyError> {
+    if response.content_length().is_some_and(|n| n > cap as u64) {
+        return Err(BodyError::TooLarge);
+    }
+    let mut body = BytesMut::new();
+    while let Some(chunk) = response.chunk().await.map_err(BodyError::Transport)? {
+        if body.len() + chunk.len() > cap {
+            return Err(BodyError::TooLarge);
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body.freeze())
 }
 
 #[cfg(test)]

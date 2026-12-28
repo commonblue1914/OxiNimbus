@@ -40,6 +40,7 @@ use chrono::{DateTime, FixedOffset, Utc};
 use sqlx::PgPool;
 use std::io::{Read, Seek};
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 use tracing::info;
 
 use crate::application::ports::file_lifecycle::FileLifecycleHook;
@@ -48,8 +49,9 @@ use crate::infrastructure::repositories::pg::file_metadata_repository::FileMetad
 use crate::infrastructure::services::blob_handler::BlobHandler;
 use crate::infrastructure::services::blob_seek_reader::BlobSeekReader;
 use crate::infrastructure::services::document_date_extractor;
-use crate::infrastructure::services::document_format;
+use crate::infrastructure::services::document_format::{self, DocumentFormat};
 use crate::infrastructure::services::exif_service::{ExifMetadata, ExifService};
+use crate::infrastructure::services::search_index::document_reader::{DocumentReader, NotNow};
 
 pub struct MediaMetadataService {
     pool: Arc<PgPool>,
@@ -57,7 +59,14 @@ pub struct MediaMetadataService {
     /// hides both the chunk-manifest concatenation and the underlying
     /// `BlobStorageBackend` wrapper stack.
     dedup: Arc<BlobHandler>,
+    /// For the PDFs that say when they were made only once unpacked.
+    documents: Arc<DocumentReader>,
+    pdf_turns: Arc<Semaphore>,
 }
+
+/// PDFs unpacked at the same time. Each holds the file in memory and has a
+/// helper process, and uploads come by the hundred.
+const PDFS_AT_ONCE: usize = 1;
 
 /// Largest image read whole into memory for the EXIF pass.
 ///
@@ -78,7 +87,12 @@ enum MediaSourceInput {
 
 impl MediaMetadataService {
     pub fn new(pool: Arc<PgPool>, dedup: Arc<BlobHandler>) -> Self {
-        Self { pool, dedup }
+        Self {
+            pool,
+            dedup,
+            documents: Arc::new(DocumentReader::default()),
+            pdf_turns: Arc::new(Semaphore::new(PDFS_AT_ONCE)),
+        }
     }
 
     pub fn is_image_file(mime_type: &str) -> bool {
@@ -112,6 +126,8 @@ impl MediaMetadataService {
         Arc::new(Self {
             pool: self.pool.clone(),
             dedup: self.dedup.clone(),
+            documents: self.documents.clone(),
+            pdf_turns: self.pdf_turns.clone(),
         })
     }
 
@@ -202,6 +218,10 @@ impl MediaMetadataService {
                 )
             })?;
 
+        let meta = match meta {
+            Some(meta) => Some(meta),
+            None => self.date_of_packed_pdf(source_hash, mime_type).await?,
+        };
         let Some(meta) = meta else {
             return Ok(());
         };
@@ -214,6 +234,37 @@ impl MediaMetadataService {
             source_hash, meta.captured_at
         );
         Ok(())
+    }
+
+    /// The creation date of a PDF that has it in a compressed part, where
+    /// the bounded look at the file does not see it.
+    async fn date_of_packed_pdf(
+        &self,
+        source_hash: &str,
+        mime_type: &str,
+    ) -> Result<Option<ExifMetadata>, DomainError> {
+        if document_format::classify("", mime_type) != Some(DocumentFormat::Pdf)
+            || self.dedup.blob_size(source_hash).await?
+                > document_date_extractor::MAX_PDF_PARSE_BYTES
+        {
+            return Ok(None);
+        }
+        let _turn = self.pdf_turns.acquire().await.map_err(|e| {
+            DomainError::internal_error("MediaMetadataService", format!("turn: {e}"))
+        })?;
+        let content = self.dedup.read_blob_bytes(source_hash).await?;
+        let date = self
+            .documents
+            .pdf_creation_date(content)
+            .await
+            // Nothing was learned about the file, so not "it has no date".
+            .map_err(|NotNow| {
+                DomainError::internal_error("MediaMetadataService", "no PDF can be read now")
+            })?;
+        Ok(date.map(|date| ExifMetadata {
+            captured_at: Some(date),
+            ..Default::default()
+        }))
     }
 
     /// Drop the capture facts for one content hash.

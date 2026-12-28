@@ -2785,6 +2785,8 @@ impl FeaturesConfig {
             enable_markdown_collab: true,
             enable_shared_worker_bus: true,
             enable_ocm: true,
+            enable_ai_connector: true,
+            ai_connector_client_metadata: base.ai_connector_client_metadata,
             webdav_drive_listing_prefix: base.webdav_drive_listing_prefix,
             grant_cleanup: base.grant_cleanup,
             app_password_lifecycle: base.app_password_lifecycle,
@@ -3045,6 +3047,28 @@ pub struct FeaturesConfig {
     ///
     /// Env: `OXICLOUD_ENABLE_OCM` (default `false`).
     pub enable_ocm: bool,
+
+    /// The AI connector: an address (`/mcp`) where an AI app of any vendor
+    /// searches and reads files over the Model Context Protocol, with the
+    /// permissions of the person who connected it.
+    ///
+    /// On by default, and nothing is open yet: each organization is off
+    /// until its administrator turns it on. Off: `/mcp`, `/oauth/*` and
+    /// their two `/.well-known/` addresses answer 404 whatever an
+    /// organization chose; only `/oauth/authorize`, where a person's
+    /// browser arrives, sends it to a page that says so. See
+    /// `docs/architecture/ai-connector.md`.
+    ///
+    /// Env: `OXICLOUD_ENABLE_AI_CONNECTOR` (default `true`).
+    pub enable_ai_connector: bool,
+
+    /// Whether this server fetches what an AI app publishes about itself
+    /// (Client ID Metadata Documents), which is how Claude and ChatGPT say
+    /// who they are. Off, for a server that may not call out: such apps
+    /// register here instead, as the rest do.
+    ///
+    /// Env: `OXICLOUD_AI_CONNECTOR_CLIENT_METADATA` (default `true`).
+    pub ai_connector_client_metadata: bool,
 
     /// Background purge of expired `storage.role_grants` rows.
     ///
@@ -3833,6 +3857,8 @@ impl Default for FeaturesConfig {
             // Off until an operator asks for it: it opens unauthenticated
             // server-to-server endpoints and lets the server call out.
             enable_ocm: false,
+            enable_ai_connector: true,
+            ai_connector_client_metadata: true,
             grant_cleanup: GrantCleanupConfig::default(),
             app_password_lifecycle: AppPasswordLifecycleConfig::default(),
             notifications_retention_days: 30, // 30 days is the plan's default
@@ -5484,6 +5510,27 @@ impl AppConfig {
             config.features.enable_shared_worker_bus = val;
         }
 
+        // The AI connector. Strict for the same reason as partner sharing
+        // below: whoever set it means one of the two.
+        for (name, flag) in [
+            (
+                "OXICLOUD_ENABLE_AI_CONNECTOR",
+                &mut config.features.enable_ai_connector,
+            ),
+            (
+                "OXICLOUD_AI_CONNECTOR_CLIENT_METADATA",
+                &mut config.features.ai_connector_client_metadata,
+            ),
+        ] {
+            if let Ok(v) = env::var(name) {
+                *flag = match v.trim().to_ascii_lowercase().as_str() {
+                    "true" | "1" | "yes" | "on" => true,
+                    "false" | "0" | "no" | "off" => false,
+                    other => panic!("{name} must be true or false, got `{other}`"),
+                };
+            }
+        }
+
         // Partner sharing (Open Cloud Mesh). Strict on purpose: a typo must
         // not quietly leave the server-to-server endpoints open, or closed
         // for an operator who believes they are on.
@@ -6580,6 +6627,11 @@ impl AppConfig {
         // settings are tenant-scoped, its tokens name their tenant, and it
         // is off for each organization until an administrator turns it on.
         //
+        // The AI connector is NOT in this list either: its connections
+        // and settings are tenant-scoped, a key opens only the
+        // organization whose address it is used at, and it is off for
+        // each organization until an administrator turns it on.
+        //
         // Partner sharing (`enable_ocm`) is NOT in this list: its tables
         // are tenant-scoped, its housekeeping runs once per organization
         // and its doors are opened per hostname by the tenant layer.
@@ -6956,6 +7008,7 @@ mod tests {
         // M4: two organizations of one server are partners like two
         // servers are, so partner sharing stays the operator's choice.
         assert!(config.features.enable_ocm);
+        assert!(config.features.enable_ai_connector);
         assert!(config.features.enable_webdav);
         assert!(config.features.enable_nextcloud);
         assert!(config.nextcloud.enabled);

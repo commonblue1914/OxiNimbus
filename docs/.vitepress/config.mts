@@ -169,6 +169,7 @@ export default defineConfig({
             { text: "OIDC Config Examples", link: "/config/oidc-config-examples" },
             { text: "Admin Settings", link: "/config/admin-settings" },
             { text: "WOPI (Office Editing)", link: "/config/wopi" },
+            { text: "AI Apps (MCP)", link: "/config/ai-connector" },
           ],
         },
         {

@@ -386,6 +386,32 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         if path.starts_with("/wopi/edit/") || path == "/wopi/supported-extensions" {
             return method == Method::GET || method == Method::HEAD;
         }
+        // The AI connector (M4): the door AI apps call and the OAuth
+        // addresses through which a person lets one in. Connections,
+        // codes, tokens and the choice whether to have any of it (off
+        // until the tenant's administrator turns it on) are tenant-scoped
+        // under row-level security; a sign-in that waits in memory is
+        // kept with its tenant (`ai_sign_in_requests.rs`); what is read is
+        // read as the person. Verb by verb, as above; `/mcp` itself
+        // answers every verb but POST with 405, which its clients expect.
+        // See `docs/architecture/ai-connector.md`.
+        if path == "/mcp" {
+            return true;
+        }
+        if matches!(
+            path,
+            "/.well-known/oauth-protected-resource"
+                | "/.well-known/oauth-protected-resource/mcp"
+                | "/.well-known/oauth-authorization-server"
+        ) {
+            return matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
+        }
+        if path == "/oauth/authorize" {
+            return method == Method::GET || method == Method::HEAD;
+        }
+        if matches!(path, "/oauth/register" | "/oauth/token" | "/oauth/revoke") {
+            return method == Method::POST || method == Method::OPTIONS;
+        }
         // Otherwise only the SPA shell and its static assets: GET/HEAD,
         // and none of the protocol doors that share the origin.
         const PROTOCOL_DOORS: &[&str] = &[
@@ -398,6 +424,8 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
             "/ocm",
             "/ocm-provider",
             "/wopi",
+            "/mcp",
+            "/oauth",
             "/.well-known",
             "/magic",
         ];
@@ -495,6 +523,9 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         // organization's own, under `/api/admin/tenant`.
         "/api/partners",
         "/api/partner-shares",
+        // The AI connector (M4): the caller's own connections and keys,
+        // and consenting to an app. See `/mcp` above.
+        "/api/ai-connector",
     ];
     if ALLOWED.iter().any(|p| under(p)) {
         // Content-hash lookups are an existence oracle; kept off.
@@ -707,6 +738,16 @@ mod tests {
             (Method::POST, "/ocm-provider"),
             (Method::GET, "/ocm-provider/added-later"),
             (Method::GET, "/ocm/davious"),
+            // The AI connector: only the listed leaves with their verbs.
+            (Method::POST, "/mcp/added-later"),
+            (Method::GET, "/mcp/added-later"),
+            (Method::GET, "/oauth"),
+            (Method::GET, "/oauth/token"),
+            (Method::POST, "/oauth/authorize"),
+            (Method::POST, "/oauth/added-later"),
+            (Method::POST, "/.well-known/oauth-authorization-server"),
+            (Method::GET, "/.well-known/oauth-authorization-server/added"),
+            (Method::GET, "/.well-known/openid-configuration"),
         ] {
             assert!(!multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
             assert!(
@@ -738,6 +779,39 @@ mod tests {
             ("POST", "/api/admin/tenant/partners"),
         ] {
             assert!(multi_tenant_route_allowed(&verb(m), p, other()), "{m} {p}");
+        }
+    }
+
+    /// M4: an AI app reaches every tenant on that tenant's own hostname,
+    /// and a member manages their own connections there. The two halves
+    /// belong together: a consent page whose calls are refused leaves the
+    /// app waiting for ever.
+    #[test]
+    fn the_ai_connector_is_open_to_every_tenant() {
+        for (m, p) in [
+            (Method::POST, "/mcp"),
+            (Method::GET, "/mcp"),
+            (Method::OPTIONS, "/mcp"),
+            (Method::GET, "/.well-known/oauth-protected-resource"),
+            (Method::GET, "/.well-known/oauth-protected-resource/mcp"),
+            (Method::OPTIONS, "/.well-known/oauth-protected-resource/mcp"),
+            (Method::GET, "/.well-known/oauth-authorization-server"),
+            (Method::GET, "/oauth/authorize"),
+            (Method::POST, "/oauth/register"),
+            (Method::POST, "/oauth/token"),
+            (Method::OPTIONS, "/oauth/token"),
+            (Method::POST, "/oauth/revoke"),
+            (Method::GET, "/connect-app"),
+            (Method::GET, "/api/ai-connector"),
+            (Method::GET, "/api/ai-connector/connections"),
+            (Method::DELETE, "/api/ai-connector/connections/1"),
+            (Method::POST, "/api/ai-connector/keys"),
+            (Method::GET, "/api/ai-connector/requests/abc"),
+            (Method::POST, "/api/ai-connector/requests/abc/approve"),
+            (Method::POST, "/api/ai-connector/requests/abc/deny"),
+            (Method::PUT, "/api/admin/tenant/ai-connector"),
+        ] {
+            assert!(multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
         }
     }
 
