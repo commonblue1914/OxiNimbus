@@ -10,16 +10,8 @@ vi.mock('$lib/api/endpoints/vault', () => ({
 	createVaultKeys: vi.fn(),
 	replaceVaultKeyWrap: vi.fn()
 }));
-vi.mock('$lib/api/endpoints/vaultDrives', () => ({
-	fetchVaultDrives: vi.fn(),
-	createVaultDrive: vi.fn(),
-	fetchVaultChildren: vi.fn(),
-	createVaultFolder: vi.fn(),
-	uploadVaultFile: vi.fn(),
-	fetchVaultFile: vi.fn(),
-	updateVaultItem: vi.fn(),
-	deleteVaultItem: vi.fn()
-}));
+vi.mock('$lib/api/endpoints/vaultDrives');
+vi.mock('$lib/api/endpoints/recipients', () => ({ searchRecipients: vi.fn() }));
 const { session, dialogs } = vi.hoisted(() => ({
 	session: {
 		loaded: true,
@@ -64,6 +56,7 @@ vi.mock('$lib/stores/dialogs.svelte', () => {
 	};
 });
 
+import { searchRecipients } from '$lib/api/endpoints/recipients';
 import { fetchVaultKeys, fetchVaultStatus } from '$lib/api/endpoints/vault';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import { vault } from '$lib/stores/vault.svelte';
@@ -77,7 +70,11 @@ const PASSPHRASE = 'correct horse battery staple';
 const NOW = '2026-12-28T10:00:00Z';
 const LONG = { timeout: 20_000 };
 
+const BOB = '0b0b0b0b-8d1c-4d0e-9c69-0d6f6a1d2e22';
+
 let keys: NewVaultKeys;
+let bobsKeys: NewVaultKeys;
+let notBobsKeys: NewVaultKeys;
 let hasKeys = true;
 let enabled = true;
 let server: FakeVaultServer;
@@ -87,7 +84,12 @@ beforeAll(async () => {
 	setVaultTransport((request) => worker.handle(request));
 	keys = (await vaultCall({ op: 'create', userId: session.user.id, passphrase: PASSPHRASE }))
 		.request;
-}, 60_000);
+	bobsKeys = (await vaultCall({ op: 'create', userId: BOB, passphrase: 'bob has his own words' }))
+		.request;
+	notBobsKeys = (
+		await vaultCall({ op: 'create', userId: BOB, passphrase: 'somebody else made this' })
+	).request;
+}, 120_000);
 
 beforeEach(() => {
 	cleanup();
@@ -102,6 +104,22 @@ beforeEach(() => {
 	setVaultTransport((request) => worker.handle(request));
 	serverConfig.features = { ...serverConfig.features, vaults: true };
 	server = playVaultServer();
+	server.people.set(BOB, {
+		user_id: BOB,
+		username: 'bob',
+		format: bobsKeys.format,
+		kem_public: bobsKeys.kem_public,
+		sig_public: bobsKeys.sig_public,
+		key_proof: bobsKeys.key_proof
+	});
+	vi.mocked(searchRecipients).mockImplementation(async (query) =>
+		'bob'.startsWith(query.toLowerCase())
+			? [
+					{ type: 'group', id: 'b0b0b0b0-0000-4000-8000-000000000001', label: 'Bobsleigh team' },
+					{ type: 'user', id: BOB, label: 'Bob Example', sublabel: 'bob@example.test' }
+				]
+			: []
+	);
 
 	vi.mocked(fetchVaultStatus).mockImplementation(async () => ({ enabled, has_keys: hasKeys }));
 	vi.mocked(fetchVaultKeys).mockImplementation(async () => {
@@ -245,3 +263,131 @@ it('shows an item whose name does not open as unreadable, with delete as its onl
 	expect(screen.queryByTestId(`vaults-menu-${id}-rename`)).toBeNull();
 	expect(screen.queryByTestId(`vaults-menu-${id}-download`)).toBeNull();
 });
+
+async function openPeople() {
+	await press('vaults-people');
+	await screen.findByTestId(`vault-people-row-${session.user.id}`, undefined, LONG);
+}
+
+async function addBob() {
+	await type('vault-people-search', 'bo');
+	await press(
+		await screen.findByTestId(`vault-people-pick-${BOB}`).then(() => `vault-people-pick-${BOB}`)
+	);
+	await fireEvent.submit(screen.getByTestId('vault-people-add'));
+	await screen.findByTestId(`vault-people-row-${BOB}`, undefined, LONG);
+}
+
+it('adds a person with a checked key, offers people only, and says it is a first meeting', async () => {
+	await inNewVault('Project');
+	await openPeople();
+	await type('vault-people-search', 'bo');
+	await screen.findByTestId(`vault-people-pick-${BOB}`);
+	// A vault key is wrapped to one person's key: a group is not offered.
+	expect(screen.queryByText('Bobsleigh team')).toBeNull();
+	await addBob();
+
+	expect(screen.getByTestId('vault-people-note').textContent).toContain('compare security numbers');
+	expect(server.members.get(server.drives[0].drive_id)?.get(BOB)).toMatchObject({
+		role: 'editor',
+		wrapped_by: session.user.id
+	});
+	await press(`vault-people-number-${BOB}`);
+	const shown = await screen.findByTestId('vault-people-number-shown', undefined, LONG);
+	expect(shown.textContent).toMatch(/(\d{5} ){11}\d{5}/);
+	// The name went into no request.
+	expect(server.seen.join('\n')).not.toContain('Project');
+}, 30_000);
+
+// Taking somebody out must replace the key, and the page must write under
+// the new one at once: the server refuses anything under the old version.
+it('takes a person out by replacing the key, after saying what that does not undo', async () => {
+	await inNewVault('Project');
+	await openPeople();
+	await addBob();
+	await press(`vault-people-remove-${BOB}`);
+	await waitFor(() => expect(screen.queryByTestId(`vault-people-row-${BOB}`)).toBeNull(), LONG);
+
+	const asked = dialogs.opened.at(-1);
+	expect(asked?.danger).toBe(true);
+	expect(asked?.message).toContain('already read');
+	const drive = server.drives[0];
+	expect(drive.key_version).toBe(2);
+	expect(drive.key_history).toHaveLength(1);
+	expect(server.members.get(drive.drive_id)?.has(BOB)).toBe(false);
+
+	await press('vault-people-close');
+	await addFile(new File(['x'], 'after.txt'));
+	expect([...server.items.values()].map((i) => i.key_version)).toEqual([2]);
+}, 30_000);
+
+it('refuses to send a key when the server names another one than before', async () => {
+	await inNewVault('Project');
+	await openPeople();
+	await addBob();
+	// A key set in Bob's name that Bob did not make: sound in itself.
+	server.people.set(BOB, {
+		user_id: BOB,
+		username: 'bob',
+		format: notBobsKeys.format,
+		kem_public: notBobsKeys.kem_public,
+		sig_public: notBobsKeys.sig_public,
+		key_proof: notBobsKeys.key_proof
+	});
+	await press(`vault-people-number-${BOB}`);
+	const error = await screen.findByTestId('vault-people-error', undefined, LONG);
+	expect(error.textContent).toContain('different key for bob');
+	expect(error.textContent).toContain('nothing was sent');
+	expect(screen.queryByTestId('vault-people-number-shown')).toBeNull();
+}, 30_000);
+
+// What a role may do is the server's to enforce; the page must not offer
+// what will be refused, least of all a delete that cannot be taken back.
+it('offers a reader nothing that changes the vault, and lets them leave', async () => {
+	await inNewVault('Project');
+	await addFile(new File(['x'], 'shared.txt'));
+	const id = [...server.items.keys()][0];
+	const drive = server.drives[0];
+	// As if somebody else owned it and had added this person to read.
+	drive.role = 'viewer';
+	server.members.set(drive.drive_id, new Map([[BOB, { role: 'owner' }]]));
+
+	await press('vaults-crumb-all');
+	await screen.findByTestId(`vaults-shared-${drive.drive_id}`, undefined, LONG);
+	await press(`vaults-open-${drive.drive_id}`);
+	await screen.findByText('shared.txt', undefined, LONG);
+	expect(screen.queryByTestId('vaults-upload')).toBeNull();
+	expect(screen.queryByTestId('vaults-new-folder')).toBeNull();
+	await press(`vaults-menu-${id}`);
+	expect(screen.queryByTestId(`vaults-menu-${id}-download`)).not.toBeNull();
+	expect(screen.queryByTestId(`vaults-menu-${id}-rename`)).toBeNull();
+	expect(screen.queryByTestId(`vaults-menu-${id}-move`)).toBeNull();
+	expect(screen.queryByTestId(`vaults-menu-${id}-delete`)).toBeNull();
+
+	await openPeople();
+	expect(screen.queryByTestId('vault-people-add')).toBeNull();
+	expect(screen.queryByTestId(`vault-people-remove-${BOB}`)).toBeNull();
+	await press('vault-people-leave');
+	await screen.findByTestId('vaults-list', undefined, LONG);
+	await waitFor(
+		() => expect(screen.queryByTestId(`vaults-open-${drive.drive_id}`)).toBeNull(),
+		LONG
+	);
+	expect(drive.rotation_due).toBe(true);
+}, 30_000);
+
+it('tells an owner when the vault needs a new key, and clears it once changed', async () => {
+	await inNewVault('Project');
+	const drive = server.drives[0];
+	drive.rotation_due = true;
+	await press('vaults-crumb-all');
+	await screen.findByTestId(`vaults-due-${drive.drive_id}`, undefined, LONG);
+	await press(`vaults-open-${drive.drive_id}`);
+	await screen.findByTestId('vaults-due');
+	await openPeople();
+	await press(await screen.findByTestId('vault-people-rekey').then(() => 'vault-people-rekey'));
+	await waitFor(() => expect(drive.key_version).toBe(2), LONG);
+	await waitFor(() => expect(screen.queryByTestId('vault-people-due')).toBeNull(), LONG);
+	await press('vault-people-close');
+	expect(screen.queryByTestId('vaults-due')).toBeNull();
+}, 30_000);

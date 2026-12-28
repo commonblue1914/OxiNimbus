@@ -253,6 +253,8 @@ impl DriveManagementService {
         }
 
         self.refuse_if_personal(drive_id, "set_member_role").await?;
+        self.refuse_if_client_encrypted(drive_id, caller_id, "set_member_role")
+            .await?;
 
         // A public link is never a member, as it is never the owner of a
         // new drive (`create_shared_drive`): it would open every item in
@@ -369,6 +371,8 @@ impl DriveManagementService {
         }
 
         self.refuse_if_personal(drive_id, "remove_member").await?;
+        self.refuse_if_client_encrypted(drive_id, caller_id, "remove_member")
+            .await?;
 
         // D5: `forbid_owner_role_change` — locks the Owner roster
         // against non-admin callers. Fires when this would remove a
@@ -778,6 +782,37 @@ impl DriveManagementService {
             ));
         }
         Ok(())
+    }
+
+    /// A vault's members are changed through the vault doors alone
+    /// (`VaultDriveService`), for owners and administrators alike. A
+    /// member there is a grant AND a copy of the vault key made in an
+    /// owner's browser: a grant written here would list a person who can
+    /// open nothing, and a removal here would take a person off the list
+    /// while the key they know stays in use. See
+    /// `docs/architecture/vault-sharing.md`.
+    async fn refuse_if_client_encrypted(
+        &self,
+        drive_id: Uuid,
+        caller_id: Uuid,
+        op: &str,
+    ) -> Result<(), DomainError> {
+        let drive = self.drive_repo.get_by_id(drive_id).await.map_err(|e| {
+            DomainError::internal_error("Drive", format!("Failed to fetch drive: {e:?}"))
+        })?;
+        if drive.drive.protection == crate::domain::entities::drive::DriveProtection::Plain {
+            return Ok(());
+        }
+        tracing::info!(
+            target: "audit",
+            event = "drive_membership.rejected",
+            reason = "client_encrypted_drive",
+            operation = %op,
+            drive_id = %drive_id,
+            caller_id = %caller_id,
+            "👮🏻‍♂️ refused {op} on vault {drive_id}: its members change through the vault doors",
+        );
+        Err(DomainError::client_encrypted_unsupported("Drive"))
     }
 
     /// D5 `forbid_owner_role_change`. Fetches drive policies (one PK

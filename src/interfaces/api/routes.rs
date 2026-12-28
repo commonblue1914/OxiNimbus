@@ -746,7 +746,8 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
             crate::interfaces::api::handlers::vault_key_handler::routes()
                 // The doors into a drive whose content is encrypted in the
                 // browser. Same scope, declared per route there.
-                .merge(crate::interfaces::api::handlers::vault_drive_handler::routes()),
+                .merge(crate::interfaces::api::handlers::vault_drive_handler::routes())
+                .merge(crate::interfaces::api::handlers::vault_member_handler::routes()),
         )
         // Whether the organization has comments on (M4): a GET any member
         // may make, so the web app knows whether to show them.

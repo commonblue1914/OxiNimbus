@@ -22,7 +22,18 @@
 //! * every read and change needs the caller's grant on the item;
 //! * ids chosen by the browser are refused when taken, never reused;
 //! * a move stays inside the vault, and a folder never moves below itself;
-//! * quotas, exactly as for an ordinary upload.
+//! * quotas, exactly as for an ordinary upload;
+//! * a vault's members are people of the organization with a key set,
+//!   added and taken out by an owner who holds the key, and only here:
+//!   the ordinary drive-member doors refuse a vault
+//!   (`DriveManagementService`), because a grant without a copy of the
+//!   key opens nothing and a removal without a new key removes nobody;
+//! * a new key replaces the old one for every member in one transaction,
+//!   and goes to nobody outside the members list.
+//!
+//! What it cannot enforce, and the browser does: that a wrapped key is
+//! the vault's key, and that a public key belongs to the person the
+//! server says it does (`docs/architecture/vault-sharing.md`).
 //!
 //! `docs/architecture/vault-drives.md`.
 
@@ -31,8 +42,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::application::ports::vault_drive_ports::{
-    DriveKeyWrap, MoveOutcome, NewVaultDrive, VaultDrive, VaultDriveRepository, VaultItem,
-    VaultItemKind, check_enc_meta, check_file_header,
+    DriveKeyWrap, KEY_HASH_LEN, KEY_HISTORY_BOX_LEN, KeyPin, KeyRotation, MAX_VAULT_MEMBERS,
+    MemberChange, MemberKeyWrap, MoveOutcome, NewVaultDrive, PersonKeys, SIGNATURE_LEN, VaultDrive,
+    VaultDriveRepository, VaultItem, VaultItemKind, VaultMembers, check_enc_meta,
+    check_file_header, key_wrap_len, vault_role,
 };
 use crate::application::services::storage_usage_service::StorageUsageService;
 use crate::common::errors::DomainError;
@@ -526,6 +539,354 @@ impl VaultDriveService {
             bytes = freed,
             "🔐 vault item deleted for good"
         );
+        Ok(())
+    }
+
+    // ── sharing ─────────────────────────────────────────────────────────
+
+    /// The vault's top folder, for the grant check: a vault is asked
+    /// about through a folder like everything in it, so a plain drive's
+    /// id is "no such vault" here whatever the caller holds on it.
+    async fn vault_root(&self, drive_id: Uuid) -> Result<Uuid, DomainError> {
+        self.repo
+            .root_of_drive(drive_id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("Vault", drive_id.to_string()))
+    }
+
+    /// An owner who holds the key. The grant alone is not enough: an
+    /// owner grant can reach a person from outside these doors (a
+    /// successor named when an account closes), and somebody without the
+    /// key can hand out or replace only a key of their own making, which
+    /// would cut every member off from what is stored.
+    async fn require_key_holding_owner(
+        &self,
+        caller_id: Uuid,
+        action: &'static str,
+        drive_id: Uuid,
+    ) -> Result<(), DomainError> {
+        let root = self.vault_root(drive_id).await?;
+        self.authz
+            .require_in_vault(
+                Subject::User(caller_id),
+                Permission::Manage,
+                Resource::Folder(root),
+            )
+            .await?;
+        if !self.repo.holds_current_key(drive_id, caller_id).await? {
+            return Self::refuse(caller_id, action, "caller_has_no_key");
+        }
+        Ok(())
+    }
+
+    fn check_member_wrap(wrap: &MemberKeyWrap) -> Result<(), &'static str> {
+        let Some(&version) = wrap.wrap.first() else {
+            return Err("wrap_size");
+        };
+        let Some(expected) = key_wrap_len(version) else {
+            return Err("wrap_format");
+        };
+        if wrap.wrap.len() != expected {
+            return Err("wrap_size");
+        }
+        if wrap.signature.len() != SIGNATURE_LEN {
+            return Err("signature_size");
+        }
+        Ok(())
+    }
+
+    /// Membership changed: what the caches hold about this drive is old.
+    async fn forget_cached_roles(&self, drive_id: Uuid, user_id: Option<Uuid>) {
+        self.authz
+            .invalidate_drive_role_cache_for_drive(drive_id)
+            .await;
+        match user_id {
+            Some(user_id) => self.drive_repo.invalidate_readable_for_user(user_id).await,
+            None => self.drive_repo.invalidate_readable_all(),
+        }
+    }
+
+    fn settle(
+        caller_id: Uuid,
+        action: &'static str,
+        outcome: MemberChange,
+    ) -> Result<(), DomainError> {
+        match outcome {
+            MemberChange::Done => Ok(()),
+            MemberChange::NotAMember => {
+                Self::reject(caller_id, action, outcome.reason());
+                Err(DomainError::not_found("VaultMember", "not a member"))
+            }
+            other => Self::refuse(caller_id, action, other.reason()),
+        }
+    }
+
+    /// The public halves of another person's key set, to wrap a vault key
+    /// to them or to check a signature of theirs. Public by nature, but
+    /// only among the organization's own people: a guest holds no vault
+    /// and has nobody's key to check.
+    pub async fn person_keys(
+        &self,
+        caller_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<PersonKeys, DomainError> {
+        const ACTION: &str = "person_keys";
+        self.require_enabled(caller_id, ACTION)?;
+        if self.repo.is_internal_user(caller_id).await? != Some(true) {
+            Self::reject(caller_id, ACTION, "not_an_internal_user");
+            return Err(DomainError::not_found("VaultKeys", user_id.to_string()));
+        }
+        self.repo
+            .person_keys(user_id)
+            .await?
+            .ok_or_else(|| DomainError::not_found("VaultKeys", user_id.to_string()))
+    }
+
+    /// Who is in the vault. Every member may see the others: they hold
+    /// the same key.
+    pub async fn members(
+        &self,
+        caller_id: Uuid,
+        drive_id: Uuid,
+    ) -> Result<VaultMembers, DomainError> {
+        self.require_enabled(caller_id, "members")?;
+        let root = self.vault_root(drive_id).await?;
+        self.authz
+            .require_in_vault(
+                Subject::User(caller_id),
+                Permission::Read,
+                Resource::Folder(root),
+            )
+            .await?;
+        self.repo.members(drive_id).await
+    }
+
+    /// Adds a person, or hands the key to one who is listed without it.
+    pub async fn add_member(
+        &self,
+        caller_id: Uuid,
+        drive_id: Uuid,
+        role: &str,
+        key_version: i32,
+        wrap: MemberKeyWrap,
+    ) -> Result<(), DomainError> {
+        const ACTION: &str = "add_member";
+        self.require_enabled(caller_id, ACTION)?;
+        self.require_key_holding_owner(caller_id, ACTION, drive_id)
+            .await?;
+        let Some(role) = vault_role(role) else {
+            return Self::refuse(caller_id, ACTION, "role");
+        };
+        if wrap.user_id == caller_id {
+            return Self::refuse(caller_id, ACTION, "self");
+        }
+        if let Err(reason) = Self::check_member_wrap(&wrap) {
+            return Self::refuse(caller_id, ACTION, reason);
+        }
+        // An active person of the organization with a key set: a guest
+        // from outside is never a vault member.
+        if self.repo.is_internal_user(wrap.user_id).await? != Some(true) {
+            return Self::refuse(caller_id, ACTION, "not_an_internal_user");
+        }
+        if self.repo.key_set_format(wrap.user_id).await?.is_none() {
+            return Self::refuse(caller_id, ACTION, "no_key_set");
+        }
+        let member_id = wrap.user_id;
+        let outcome = self
+            .repo
+            .add_member(drive_id, role, wrap, key_version, caller_id)
+            .await?;
+        Self::settle(caller_id, ACTION, outcome)?;
+        self.forget_cached_roles(drive_id, Some(member_id)).await;
+        tracing::info!(
+            target: "audit",
+            event = "vault.member_added",
+            drive_id = %drive_id,
+            subject_id = %member_id,
+            role,
+            caller_id = %caller_id,
+            "🔐 vault member added"
+        );
+        Ok(())
+    }
+
+    pub async fn set_member_role(
+        &self,
+        caller_id: Uuid,
+        drive_id: Uuid,
+        user_id: Uuid,
+        role: &str,
+    ) -> Result<(), DomainError> {
+        const ACTION: &str = "set_member_role";
+        self.require_enabled(caller_id, ACTION)?;
+        self.require_key_holding_owner(caller_id, ACTION, drive_id)
+            .await?;
+        let Some(role) = vault_role(role) else {
+            return Self::refuse(caller_id, ACTION, "role");
+        };
+        let outcome = self
+            .repo
+            .set_member_role(drive_id, user_id, role, caller_id)
+            .await?;
+        Self::settle(caller_id, ACTION, outcome)?;
+        self.forget_cached_roles(drive_id, Some(user_id)).await;
+        tracing::info!(
+            target: "audit",
+            event = "vault.member_role_changed",
+            drive_id = %drive_id,
+            subject_id = %user_id,
+            role,
+            caller_id = %caller_id,
+            "🔐 vault member role changed"
+        );
+        Ok(())
+    }
+
+    /// Replaces the vault's key, and with `remove` takes a person out in
+    /// the same step. The only way an owner removes somebody: taking the
+    /// grant away and leaving the key they know in use would remove them
+    /// from the list and from nothing else.
+    pub async fn rotate_key(
+        &self,
+        caller_id: Uuid,
+        mut rotation: KeyRotation,
+    ) -> Result<(), DomainError> {
+        const ACTION: &str = "rotate_key";
+        self.require_enabled(caller_id, ACTION)?;
+        let drive_id = rotation.drive_id;
+        self.require_key_holding_owner(caller_id, ACTION, drive_id)
+            .await?;
+        rotation.by = caller_id;
+        if let Err(reason) = check_enc_meta(&rotation.enc_meta) {
+            return Self::refuse(caller_id, ACTION, reason);
+        }
+        if rotation.previous_key.len() != KEY_HISTORY_BOX_LEN
+            || rotation.previous_key.first() != Some(&1)
+        {
+            return Self::refuse(caller_id, ACTION, "previous_key");
+        }
+        if rotation.wraps.is_empty() || rotation.wraps.len() > MAX_VAULT_MEMBERS {
+            return Self::refuse(caller_id, ACTION, "wraps");
+        }
+        for wrap in &rotation.wraps {
+            if let Err(reason) = Self::check_member_wrap(wrap) {
+                return Self::refuse(caller_id, ACTION, reason);
+            }
+        }
+        if rotation.remove == Some(caller_id) {
+            return Self::refuse(caller_id, ACTION, "self");
+        }
+        let (removed, key_version, copies) =
+            (rotation.remove, rotation.key_version, rotation.wraps.len());
+        let outcome = self.repo.rotate_key(rotation).await?;
+        Self::settle(caller_id, ACTION, outcome)?;
+        self.forget_cached_roles(drive_id, removed).await;
+        if let Some(removed) = removed {
+            tracing::info!(
+                target: "audit",
+                event = "vault.member_removed",
+                drive_id = %drive_id,
+                subject_id = %removed,
+                caller_id = %caller_id,
+                "🔐 vault member removed"
+            );
+        }
+        tracing::info!(
+            target: "audit",
+            event = "vault.key_replaced",
+            drive_id = %drive_id,
+            key_version,
+            copies,
+            caller_id = %caller_id,
+            "🔐 vault key replaced"
+        );
+        Ok(())
+    }
+
+    /// The caller leaves a vault. They cannot make a key for the others,
+    /// so the vault is marked and an owner's browser replaces it.
+    pub async fn leave(&self, caller_id: Uuid, drive_id: Uuid) -> Result<(), DomainError> {
+        const ACTION: &str = "leave";
+        self.require_enabled(caller_id, ACTION)?;
+        let root = self.vault_root(drive_id).await?;
+        self.authz
+            .require_in_vault(
+                Subject::User(caller_id),
+                Permission::Read,
+                Resource::Folder(root),
+            )
+            .await?;
+        let outcome = self.repo.remove_member(drive_id, caller_id).await?;
+        Self::settle(caller_id, ACTION, outcome)?;
+        self.forget_cached_roles(drive_id, Some(caller_id)).await;
+        tracing::info!(
+            target: "audit",
+            event = "vault.member_left",
+            drive_id = %drive_id,
+            caller_id = %caller_id,
+            "🔐 vault member left"
+        );
+        Ok(())
+    }
+
+    /// A member replaces their copy of the key with one they wrapped and
+    /// signed themselves, once their browser has opened the copy another
+    /// person made. From then on opening the vault needs nobody else's
+    /// public key, so it survives that person's account being deleted.
+    pub async fn adopt_key(
+        &self,
+        caller_id: Uuid,
+        drive_id: Uuid,
+        key_version: i32,
+        wrap: MemberKeyWrap,
+    ) -> Result<(), DomainError> {
+        const ACTION: &str = "adopt_key";
+        self.require_enabled(caller_id, ACTION)?;
+        let root = self.vault_root(drive_id).await?;
+        self.authz
+            .require_in_vault(
+                Subject::User(caller_id),
+                Permission::Read,
+                Resource::Folder(root),
+            )
+            .await?;
+        if wrap.user_id != caller_id {
+            return Self::refuse(caller_id, ACTION, "not_own_copy");
+        }
+        if let Err(reason) = Self::check_member_wrap(&wrap) {
+            return Self::refuse(caller_id, ACTION, reason);
+        }
+        if !self
+            .repo
+            .replace_own_wrap(drive_id, wrap, key_version)
+            .await?
+        {
+            return Self::refuse(caller_id, ACTION, "no_copy_to_replace");
+        }
+        Ok(())
+    }
+
+    /// What the caller recorded about other people's public keys.
+    pub async fn pins(&self, caller_id: Uuid) -> Result<Vec<KeyPin>, DomainError> {
+        self.require_enabled(caller_id, "pins")?;
+        self.repo.pins(caller_id).await
+    }
+
+    pub async fn put_pin(&self, caller_id: Uuid, pin: KeyPin) -> Result<(), DomainError> {
+        const ACTION: &str = "put_pin";
+        self.require_enabled(caller_id, ACTION)?;
+        if pin.key_hash.len() != KEY_HASH_LEN || pin.signature.len() != SIGNATURE_LEN {
+            return Self::refuse(caller_id, ACTION, "pin_size");
+        }
+        if self.repo.is_internal_user(caller_id).await? != Some(true) {
+            Self::reject(caller_id, ACTION, "not_an_internal_user");
+            return Err(DomainError::not_found("VaultPin", "unavailable"));
+        }
+        let subject_id = pin.subject_id;
+        if !self.repo.put_pin(caller_id, pin).await? {
+            Self::reject(caller_id, ACTION, "no_such_person");
+            return Err(DomainError::not_found("VaultPin", subject_id.to_string()));
+        }
         Ok(())
     }
 }

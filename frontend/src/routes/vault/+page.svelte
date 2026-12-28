@@ -14,7 +14,12 @@
 	 *
 	 * A vault has no trash, no versions, no search and no previews. Delete
 	 * is for good, and the confirmation says so.
-	 * Design: `docs/architecture/vault-drives.md`.
+	 *
+	 * A vault can have other people in it (`VaultPeople.svelte`). What this
+	 * page offers follows the person's role, as the server enforces it: a
+	 * viewer reads, an editor also adds, renames and moves, and only an
+	 * owner deletes or changes who is in the vault.
+	 * Design: `docs/architecture/vault-drives.md`, `vault-sharing.md`.
 	 */
 	import { onMount } from 'svelte';
 	import { resolve } from '$app/paths';
@@ -53,6 +58,7 @@
 		type Vault,
 		type VaultEntry
 	} from '$lib/vault/vaultFiles';
+	import VaultPeople from './VaultPeople.svelte';
 
 	interface Crumb {
 		id: string;
@@ -85,11 +91,15 @@
 	let moveFolders = $state.raw<VaultEntry[]>([]);
 	let moveLoading = $state(false);
 
+	let peopleOpen = $state(false);
+
 	const unlocking = useAsyncAction(message);
 	const moveAction = useAsyncAction(message);
 
 	const folderId = $derived(trail.at(-1)?.id ?? current?.rootFolderId ?? null);
 	const moveTarget = $derived(moveTrail.at(-1)?.id ?? current?.rootFolderId ?? null);
+	const canWrite = $derived(current !== null && current.role !== 'viewer');
+	const canDelete = $derived(current?.role === 'owner');
 
 	function message(e: unknown): string {
 		if (e instanceof VaultLockedError) {
@@ -135,6 +145,15 @@
 		if (e instanceof ApiError && e.status === 404) {
 			return t('vaults.err_gone', 'That is no longer there. Reload the list.');
 		}
+		if (e instanceof ApiError && e.message.includes('key_version_mismatch')) {
+			return t(
+				'vaults.err_key_replaced',
+				'This vault got a new key while you had it open. Go back to your vaults and open it again.'
+			);
+		}
+		if (e instanceof ApiError && e.status === 403) {
+			return t('vaults.err_role', 'You may not do that in this vault.');
+		}
 		return errorMessage(e);
 	}
 
@@ -156,8 +175,28 @@
 		trail = [];
 		entries = [];
 		moving = null;
+		peopleOpen = false;
 		problem = null;
 		progress = null;
+	}
+
+	function closedMessage(c: ClosedVault): string {
+		switch (c.problem) {
+			case 'key_changed':
+				return t(
+					'vaults.closed_key_changed',
+					'The server now gives a different key for the person who shared it than the one this browser saw before. Talk to them and tell your administrator.'
+				);
+			case 'sharer_gone':
+				return t(
+					'vaults.closed_sharer_gone',
+					'The person who shared it has no vault key any more, so their copy cannot be checked. Ask an owner of the vault to give you the key again.'
+				);
+			case 'unsupported':
+				return message(new VaultError('unsupported'));
+			default:
+				return message(new VaultError('tampered'));
+		}
 	}
 
 	async function loadVaults() {
@@ -257,7 +296,7 @@
 			title: t('vaults.new_title', 'New vault'),
 			message: t(
 				'vaults.new_message',
-				'Give the vault a name. Only you can read the name and what you put in the vault.'
+				'Give the vault a name. Only you, and people you add to it later, can read the name and what is in the vault.'
 			),
 			placeholder: t('vaults.name_placeholder', 'Name'),
 			confirmText: t('vaults.create', 'Create vault'),
@@ -450,6 +489,8 @@
 					run: () => void download(e)
 				});
 			}
+		}
+		if (e.name !== null && canWrite) {
 			items.push(
 				{
 					key: 'rename',
@@ -465,13 +506,16 @@
 				}
 			);
 		}
-		items.push({
-			key: 'delete',
-			label: t('vaults.delete', 'Delete'),
-			icon: 'trash',
-			danger: true,
-			run: () => void remove(e)
-		});
+		// Only an owner deletes: there is no trash to take a mistake back from.
+		if (canDelete) {
+			items.push({
+				key: 'delete',
+				label: t('vaults.delete', 'Delete'),
+				icon: 'trash',
+				danger: true,
+				run: () => void remove(e)
+			});
+		}
 		return items;
 	}
 
@@ -506,6 +550,17 @@
 		<Icon name="lock" />
 		<span>{v.name ?? t('vaults.unreadable_vault', 'Unreadable name')}</span>
 	</button>
+	{#if v.role !== 'owner'}
+		<span class="section-cell__sub" data-testid="vaults-shared-{v.driveId}">
+			{v.role === 'viewer'
+				? t('vaults.shared_viewer', 'Shared with you. You can read.')
+				: t('vaults.shared_editor', 'Shared with you. You can add and change.')}
+		</span>
+	{:else if v.rotationDue}
+		<span class="section-cell__sub" data-testid="vaults-due-{v.driveId}">
+			{t('vaults.due_short', 'Needs a new key: open it and look under People.')}
+		</span>
+	{/if}
 {/snippet}
 
 {#snippet vaultUsedCell(v: Vault)}
@@ -570,15 +625,18 @@
 {/snippet}
 
 {#snippet entryActionsCell(e: VaultEntry)}
-	<ActionMenu
-		items={menuFor(e)}
-		label={t(
-			'vaults.actions_for',
-			{ name: e.name ?? t('vaults.unreadable', 'Unreadable item') },
-			'Actions for {{name}}'
-		)}
-		testId="vaults-menu-{e.id}"
-	/>
+	{@const items = menuFor(e)}
+	{#if items.length > 0}
+		<ActionMenu
+			{items}
+			label={t(
+				'vaults.actions_for',
+				{ name: e.name ?? t('vaults.unreadable', 'Unreadable item') },
+				'Actions for {{name}}'
+			)}
+			testId="vaults-menu-{e.id}"
+		/>
+	{/if}
 {/snippet}
 
 <ContentSection title={t('vaults.title', 'Vaults')}>
@@ -706,7 +764,10 @@
 				<EmptyState
 					icon="lock"
 					title={t('vaults.empty_title', 'No vaults yet')}
-					hint={t('vaults.empty_hint', 'Create one to keep files that only you can read.')}
+					hint={t(
+						'vaults.empty_hint',
+						'Create one to keep files that only you, and people you add, can read.'
+					)}
 				/>
 			{:else}
 				{#if vaults.length > 0}
@@ -729,7 +790,7 @@
 							{ date: formatDate(c.createdAt) },
 							'A vault created on {{date}} could not be opened with your key.'
 						)}
-						{message(new VaultError(c.problem === 'unsupported' ? 'unsupported' : 'tampered'))}
+						{closedMessage(c)}
 					</p>
 				{/each}
 			{/if}
@@ -770,24 +831,34 @@
 		<div class="section-card" data-testid="vaults-folder">
 			<div class="vaults__bar">
 				<div class="vaults__tools">
+					{#if canWrite}
+						<Button
+							variant="primary"
+							small
+							icon="plus"
+							disabled={progress !== null}
+							data-testid="vaults-upload"
+							onclick={() => fileInput?.click()}
+						>
+							{t('vaults.add_files', 'Add files')}
+						</Button>
+						<Button
+							small
+							icon="folder-plus"
+							disabled={progress !== null}
+							data-testid="vaults-new-folder"
+							onclick={() => void newFolder()}
+						>
+							{t('vaults.new_folder', 'New folder')}
+						</Button>
+					{/if}
 					<Button
-						variant="primary"
 						small
-						icon="plus"
-						disabled={progress !== null}
-						data-testid="vaults-upload"
-						onclick={() => fileInput?.click()}
+						icon="users"
+						data-testid="vaults-people"
+						onclick={() => (peopleOpen = true)}
 					>
-						{t('vaults.add_files', 'Add files')}
-					</Button>
-					<Button
-						small
-						icon="folder-plus"
-						disabled={progress !== null}
-						data-testid="vaults-new-folder"
-						onclick={() => void newFolder()}
-					>
-						{t('vaults.new_folder', 'New folder')}
+						{t('vaults.people.open', 'People')}
 					</Button>
 				</div>
 				<input
@@ -800,6 +871,19 @@
 				/>
 			</div>
 
+			{#if current.rotationDue}
+				<p class="section-result section-result--warn" role="status" data-testid="vaults-due">
+					{current.role === 'owner'
+						? t(
+								'vaults.due_owner',
+								'Somebody who had this vault’s key is no longer in it. Open People and change the key.'
+							)
+						: t(
+								'vaults.due_member',
+								'Somebody who had this vault’s key is no longer in it. An owner should change the key.'
+							)}
+				</p>
+			{/if}
 			{#if progress}
 				<p class="section-cell__sub" role="status" data-testid="vaults-progress">
 					{t(
@@ -830,7 +914,9 @@
 				<EmptyState
 					icon="folder"
 					title={t('vaults.folder_empty_title', 'Nothing here yet')}
-					hint={t('vaults.folder_empty_hint', 'Add files or make a folder.')}
+					hint={canWrite
+						? t('vaults.folder_empty_hint', 'Add files or make a folder.')
+						: t('vaults.folder_empty_viewer', 'Nobody has put anything in here.')}
 				/>
 			{:else}
 				<DataTable
@@ -910,6 +996,22 @@
 		</Button>
 	{/snippet}
 </Modal>
+
+<VaultPeople
+	vault={current}
+	open={peopleOpen && current !== null}
+	onclose={() => (peopleOpen = false)}
+	onkey={(keyVersion) => {
+		if (current) current = { ...current, keyVersion, rotationDue: false };
+	}}
+	onleft={() => {
+		// Off the list at once, not when the server has answered again.
+		const left = current?.driveId;
+		vaults = vaults.filter((v) => v.driveId !== left);
+		peopleOpen = false;
+		leaveVault();
+	}}
+/>
 
 <style>
 	.vaults__lead {

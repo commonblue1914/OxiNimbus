@@ -212,8 +212,33 @@ Chosen differently from the sketch above, and why:
 - **Ids chosen by the browser**, so that keys and names are bound to ids
   that exist before the first request.
 
-Next: shared vaults (wraps for other members, checking their keys, a new
-key version when a member leaves).
+### As built: shared vaults (OxiNimbus, 2026-12-28)
+
+A vault can have other people in it:
+[`docs/architecture/vault-sharing.md`](../architecture/vault-sharing.md).
+A member is a drive grant and a copy of the vault key; another person's
+public key is checked against a signed record of the key seen first, with
+a security number to compare; taking somebody out replaces the key in the
+same step.
+
+Chosen, and what was set aside:
+
+- **Trust on first use with a number to compare**, not a key directory
+  with a transparency log: the log needs an auditor outside the server,
+  which a self-hosted instance does not have.
+- **A changed key is refused**, with no "accept anyway": key sets are not
+  replaced today, so there is no honest reason for one to change.
+- **Old content is not re-sealed on removal.** The removed person could
+  read it while a member; re-sealing every file in the owner's browser
+  is long, must survive being interrupted, and is left for later.
+- **Leaving marks the vault** instead of replacing the key: the server
+  cannot make a key, and the leaver's browser should not choose the key
+  of a vault it is leaving.
+- **People only.** A group would need a group key and a rule for who
+  holds it; a link would put the key in the link (phase E).
+
+Next (phase E): links with the key in the link, encrypted comments,
+passkey unlock.
 
 Keep unlocked secrets out of localStorage, logs and notification payloads.
 Clear in-memory handles on logout, account switch and locking; persist only

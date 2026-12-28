@@ -296,6 +296,28 @@ function keyProofMessage(
 	);
 }
 
+/**
+ * Whether `keyProof` is the signature of `sigPublic`'s owner over these
+ * public halves, for this person. It ties the receiving key to the signing
+ * key, so a server cannot pair one person's signing key with a receiving
+ * key of its own. It does not say the pair belongs to the person: that is
+ * what comparing security numbers is for (`vaultSharingCrypto.ts`).
+ */
+export async function verifyKeyProof(person: {
+	userId: string;
+	format: number;
+	kemPublic: Uint8Array<ArrayBuffer>;
+	sigPublic: Uint8Array<ArrayBuffer>;
+	keyProof: Uint8Array<ArrayBuffer>;
+}): Promise<boolean> {
+	if (person.sigPublic.length !== ED25519_LEN || person.keyProof.length !== 64) return false;
+	return verifySignature(
+		person.sigPublic,
+		person.keyProof,
+		keyProofMessage(person.format, person.userId, person.kemPublic, person.sigPublic)
+	);
+}
+
 // ── secrets to wrapping keys ────────────────────────────────────────────
 
 /**

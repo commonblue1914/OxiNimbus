@@ -9,6 +9,8 @@
 //! * `PATCH  /api/vault/items/{kind}/{id}`       rename or move
 //! * `DELETE /api/vault/items/{kind}/{id}`       delete for good
 //!
+//! Members and keys of a shared vault: `vault_member_handler`.
+//!
 //! Thin: authenticate, decode, then `VaultDriveService`, which holds
 //! every permission check. These are the only doors into a vault; the
 //! ordinary file doors refuse it. All of it is `security` scope, like the
@@ -32,7 +34,7 @@ use uuid::Uuid;
 
 use crate::application::dtos::vault_drive_dto::{
     CreateVaultDriveDto, CreateVaultFolderDto, UpdateVaultItemDto, UploadVaultFileQuery,
-    VaultDriveDto, VaultItemDto,
+    VaultDriveDto, VaultItemDto, VaultKeyHistoryDto,
 };
 use crate::application::ports::scope_ports::{Condition, Scope};
 use crate::application::ports::vault_drive_ports::{
@@ -74,7 +76,7 @@ pub fn routes() -> GatedRouter<Arc<AppState>> {
         )
 }
 
-fn bad_request(what: &'static str) -> AppError {
+pub(super) fn bad_request(what: &'static str) -> AppError {
     AppError::new(
         StatusCode::BAD_REQUEST,
         format!("Invalid vault request: {what}"),
@@ -82,7 +84,7 @@ fn bad_request(what: &'static str) -> AppError {
     )
 }
 
-fn decode(field: &'static str, value: &str) -> Result<Vec<u8>, AppError> {
+pub(super) fn decode(field: &'static str, value: &str) -> Result<Vec<u8>, AppError> {
     B64.decode(value.trim()).map_err(|_| bad_request(field))
 }
 
@@ -103,6 +105,16 @@ fn drive_to_dto(d: VaultDrive) -> VaultDriveDto {
         quota_bytes: d.quota_bytes,
         used_bytes: d.used_bytes,
         created_at: d.created_at,
+        role: d.role,
+        rotation_due: d.rotation_due,
+        key_history: d
+            .key_history
+            .into_iter()
+            .map(|h| VaultKeyHistoryDto {
+                key_version: h.key_version,
+                sealed: B64.encode(&h.sealed),
+            })
+            .collect(),
     }
 }
 

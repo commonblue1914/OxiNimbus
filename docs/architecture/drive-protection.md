@@ -107,6 +107,8 @@ query, not a query per row.
   It reads no content.
 - Rows that existed before a drive became protected (possible only in a
   test) keep their derived data in the database. No door returns it.
+- Who is in a protected drive, and why the ordinary member doors refuse
+  one, is [Vault Sharing](./vault-sharing.md).
 - Creating and using a protected drive is [Vault Drives](./vault-drives.md);
   the keys are [Vault Keys](./vault-keys.md).
 

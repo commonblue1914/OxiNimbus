@@ -150,6 +150,12 @@ pub struct VaultDrive {
     pub used_bytes: i64,
     pub created_at: DateTime<Utc>,
     pub wrap: DriveKeyWrap,
+    /// The caller's role on the vault's drive: `owner`, `editor`, `viewer`.
+    pub role: String,
+    /// See [`VaultMembers::rotation_due`]. Only an owner can act on it.
+    pub rotation_due: bool,
+    /// Earlier keys, newest first, each sealed under its successor.
+    pub key_history: Vec<KeyHistoryBox>,
 }
 
 pub struct NewVaultDrive {
@@ -184,6 +190,129 @@ pub struct VaultItemPlace {
     pub drive_id: Uuid,
     /// `None` for a vault's top folder.
     pub parent_id: Option<Uuid>,
+}
+
+/// Version byte, nonce and the AES-256-GCM box of a 32-byte key: an
+/// earlier vault key sealed under the key that replaced it.
+pub const KEY_HISTORY_BOX_LEN: usize = 1 + 12 + 32 + 16;
+/// SHA-256 over a person's public halves.
+pub const KEY_HASH_LEN: usize = 32;
+/// A rotation rewraps the key to every member in one request. A vault is
+/// for a team, not an organization: past this an owner splits it.
+pub const MAX_VAULT_MEMBERS: usize = 200;
+
+/// An earlier vault key, sealed under the key of `key_version + 1`.
+#[derive(Debug, Clone)]
+pub struct KeyHistoryBox {
+    pub key_version: i32,
+    pub sealed: Vec<u8>,
+}
+
+/// The roles a vault member can hold. The others have no meaning where
+/// the server can show no preview and take no comment.
+pub fn vault_role(role: &str) -> Option<&'static str> {
+    match role {
+        "viewer" => Some("viewer"),
+        "editor" => Some("editor"),
+        "owner" => Some("owner"),
+        _ => None,
+    }
+}
+
+/// The public halves of a person's vault key set, for whoever wraps a
+/// vault key to them or checks a signature of theirs.
+#[derive(Debug, Clone)]
+pub struct PersonKeys {
+    pub user_id: Uuid,
+    pub username: String,
+    pub format: i16,
+    pub kem_public: Vec<u8>,
+    pub sig_public: Vec<u8>,
+    pub key_proof: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultMember {
+    pub user_id: Uuid,
+    pub username: String,
+    /// `owner`, `editor` or `viewer`; another role's name when a grant
+    /// was written around the vault doors.
+    pub role: String,
+    /// Holds a copy of the vault's current key. `false`: sees the vault
+    /// in no list and can open nothing until an owner hands them the key.
+    pub has_key: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct VaultMembers {
+    pub members: Vec<VaultMember>,
+    /// Somebody who held the key no longer should: the mark on the vault,
+    /// or a copy of the current key held by a person without a grant.
+    pub rotation_due: bool,
+}
+
+/// A vault key wrapped to one member, in a request that hands out a key.
+#[derive(Debug, Clone)]
+pub struct MemberKeyWrap {
+    pub user_id: Uuid,
+    pub wrap: Vec<u8>,
+    pub signature: Vec<u8>,
+}
+
+/// A vault's next key, as an owner's browser made it.
+#[derive(Debug, Clone)]
+pub struct KeyRotation {
+    pub drive_id: Uuid,
+    /// The new version: the current one plus one.
+    pub key_version: i32,
+    /// The vault's name, sealed again under the new key.
+    pub enc_meta: Vec<u8>,
+    /// The key being replaced, sealed under the new one.
+    pub previous_key: Vec<u8>,
+    /// The new key for every person who stays, the caller included.
+    pub wraps: Vec<MemberKeyWrap>,
+    /// Taken out in the same transaction, so there is no moment at which
+    /// they are out and the old key is still the current one.
+    pub remove: Option<Uuid>,
+    pub by: Uuid,
+}
+
+/// Why a membership change did not happen. Stable keys: audit `reason`s.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MemberChange {
+    Done,
+    /// The vault's key was replaced since the browser read it.
+    KeyVersionMismatch,
+    /// The wraps are not for exactly the people who stay.
+    WrapsDoNotMatchMembers,
+    /// A wrap is not for the key set its receiver has.
+    WrapNotForKeySet,
+    /// The vault would have no active owner.
+    LastOwner,
+    NotAMember,
+    TooManyMembers,
+}
+
+impl MemberChange {
+    pub fn reason(self) -> &'static str {
+        match self {
+            MemberChange::Done => "done",
+            MemberChange::KeyVersionMismatch => "key_version_mismatch",
+            MemberChange::WrapsDoNotMatchMembers => "wraps_do_not_match_members",
+            MemberChange::WrapNotForKeySet => "wrap_not_for_key_set",
+            MemberChange::LastOwner => "last_owner",
+            MemberChange::NotAMember => "not_a_member",
+            MemberChange::TooManyMembers => "too_many_members",
+        }
+    }
+}
+
+/// What one person recorded about another's public key.
+#[derive(Debug, Clone)]
+pub struct KeyPin {
+    pub subject_id: Uuid,
+    pub key_hash: Vec<u8>,
+    pub signature: Vec<u8>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -268,6 +397,73 @@ pub trait VaultDriveRepository: Send + Sync {
     /// Deletes a file, or a folder with everything in it. Returns the
     /// bytes of ciphertext no longer counted, or `None` when it was gone.
     async fn delete_item(&self, kind: VaultItemKind, id: Uuid) -> Result<Option<i64>, DomainError>;
+
+    // ── sharing ─────────────────────────────────────────────────────────
+
+    /// The vault whose top folder this is. `None`: not a vault's top folder.
+    async fn drive_of_root(&self, root_folder_id: Uuid) -> Result<Option<Uuid>, DomainError>;
+
+    async fn root_of_drive(&self, drive_id: Uuid) -> Result<Option<Uuid>, DomainError>;
+
+    /// `None` unless the person belongs to the organization and has a
+    /// vault key set. A deactivated account still answers: what it signed
+    /// before must stay checkable. Whether it may RECEIVE a key is asked
+    /// where one is handed out.
+    async fn person_keys(&self, user_id: Uuid) -> Result<Option<PersonKeys>, DomainError>;
+
+    /// Whether the person holds a copy of the vault's current key.
+    async fn holds_current_key(&self, drive_id: Uuid, user_id: Uuid) -> Result<bool, DomainError>;
+
+    async fn members(&self, drive_id: Uuid) -> Result<VaultMembers, DomainError>;
+
+    /// Grant and key copy in one transaction, under the drive's lock. A
+    /// person who is a member already gets the new role and the new copy.
+    async fn add_member(
+        &self,
+        drive_id: Uuid,
+        role: &'static str,
+        wrap: MemberKeyWrap,
+        key_version: i32,
+        by: Uuid,
+    ) -> Result<MemberChange, DomainError>;
+
+    /// A new role for a person who holds the key already.
+    async fn set_member_role(
+        &self,
+        drive_id: Uuid,
+        user_id: Uuid,
+        role: &'static str,
+        by: Uuid,
+    ) -> Result<MemberChange, DomainError>;
+
+    /// Takes a person's grant and key copies away WITHOUT a new key. The
+    /// vault is marked: an owner's browser replaces the key next. For a
+    /// person leaving by themselves, who cannot make a key for the rest.
+    async fn remove_member(
+        &self,
+        drive_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<MemberChange, DomainError>;
+
+    /// The new key replaces the old one for everybody at once, or not at
+    /// all: version, name, history, every member's copy and, when asked,
+    /// one person's removal, in one transaction under the drive's lock.
+    async fn rotate_key(&self, rotation: KeyRotation) -> Result<MemberChange, DomainError>;
+
+    /// Replaces the person's copy of the current key with one they made
+    /// and signed themselves. `false` when they hold no copy at that
+    /// version, or it is not for their key set.
+    async fn replace_own_wrap(
+        &self,
+        drive_id: Uuid,
+        wrap: MemberKeyWrap,
+        key_version: i32,
+    ) -> Result<bool, DomainError>;
+
+    async fn pins(&self, user_id: Uuid) -> Result<Vec<KeyPin>, DomainError>;
+
+    /// `false` when the subject is not a person of this organization.
+    async fn put_pin(&self, user_id: Uuid, pin: KeyPin) -> Result<bool, DomainError>;
 }
 
 #[cfg(test)]

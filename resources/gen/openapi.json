@@ -26319,6 +26319,411 @@
         }
       }
     },
+    "/api/vault/drives/{id}/key": {
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "rotate_vault_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RotateVaultKeyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The vault has a new key. Every copy of the old one is gone from the server, and the person named in `remove` is no longer a member"
+          },
+          "400": {
+            "description": "A field has the wrong size or format, the version is not the next one, a copy is for somebody who is not a member, the caller's own copy is missing, the vault would have no active owner, or the caller holds no copy of the key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such vault for the caller, the caller is not an owner, the person to remove is not a member, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/drives/{id}/leave": {
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "leave_vault",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "The caller is no longer a member. The vault is marked for a new key"
+          },
+          "400": {
+            "description": "The caller is the vault's only active owner",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such vault for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/drives/{id}/members": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "list_vault_members",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The people in the vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultMembersDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such vault for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "add_vault_member",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AddVaultMemberDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The person is a member and holds a copy of the key"
+          },
+          "400": {
+            "description": "A field has the wrong size or format, the person has no vault key set or is a guest, the key was replaced in the meantime, or the caller holds no copy of the key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such vault for the caller, the caller is not an owner, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/drives/{id}/members/{user_id}": {
+      "patch": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "set_vault_member_role",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "A member",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetVaultMemberRoleDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Role changed"
+          },
+          "400": {
+            "description": "Unknown role, the vault would have no active owner, or the caller holds no copy of the key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such vault or member for the caller, the caller is not an owner, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/drives/{id}/own-key": {
+      "put": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "adopt_vault_key",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdoptVaultKeyDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The caller's copy of the key is now one the caller made and signed"
+          },
+          "400": {
+            "description": "A field has the wrong size or format, or the caller holds no copy of the key at that version",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such vault for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
     "/api/vault/files": {
       "post": {
         "tags": [
@@ -27000,6 +27405,181 @@
         }
       }
     },
+    "/api/vault/people/{user_id}/keys": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "get_vault_person_keys",
+        "parameters": [
+          {
+            "name": "user_id",
+            "in": "path",
+            "description": "A person of the caller's organization",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The person's public keys. The browser checks `key_proof` and compares the key with the one it saw before",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultPersonKeysDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such person, they have no vault key set, the caller is a guest, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/vault/pins": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "list_vault_key_pins",
+        "responses": {
+          "200": {
+            "description": "The public keys the caller has seen for other people, each signed by the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VaultKeyPinDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/vault/pins/{subject_id}": {
+      "put": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "put_vault_key_pin",
+        "parameters": [
+          {
+            "name": "subject_id",
+            "in": "path",
+            "description": "The person whose key was seen",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutVaultKeyPinDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Recorded"
+          },
+          "400": {
+            "description": "A field has the wrong size or format",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such person, the caller is a guest, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
     "/api/vault/status": {
       "get": {
         "tags": [
@@ -27422,6 +28002,41 @@
           }
         }
       },
+      "AddVaultMemberDto": {
+        "type": "object",
+        "description": "`POST /api/vault/drives/{id}/members`.",
+        "required": [
+          "user_id",
+          "role",
+          "key_version",
+          "wrap",
+          "signature"
+        ],
+        "properties": {
+          "key_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The vault's key version the wrap was made for. Refused when the\nkey was replaced in the meantime."
+          },
+          "role": {
+            "type": "string",
+            "description": "`owner`, `editor` or `viewer`."
+          },
+          "signature": {
+            "type": "string",
+            "description": "Base64, 64 bytes: the caller's signature over the wrap."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wrap": {
+            "type": "string",
+            "description": "Base64: the vault key wrapped to this person's public key."
+          }
+        },
+        "additionalProperties": false
+      },
       "AddressBookResponse": {
         "type": "object",
         "description": "Address book entry with `is_readonly` and `is_system` flags.",
@@ -27658,6 +28273,28 @@
             }
           }
         }
+      },
+      "AdoptVaultKeyDto": {
+        "type": "object",
+        "description": "`PUT /api/vault/drives/{id}/own-key`: the caller's copy of the vault\nkey, wrapped again by the caller.",
+        "required": [
+          "key_version",
+          "wrap",
+          "signature"
+        ],
+        "properties": {
+          "key_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "signature": {
+            "type": "string"
+          },
+          "wrap": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
       },
       "AiConnectionDto": {
         "type": "object",
@@ -36761,6 +37398,22 @@
           }
         }
       },
+      "PutVaultKeyPinDto": {
+        "type": "object",
+        "required": [
+          "key_hash",
+          "signature"
+        ],
+        "properties": {
+          "key_hash": {
+            "type": "string"
+          },
+          "signature": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
       "QuarantineItemDto": {
         "type": "object",
         "description": "An upload the scanner refused, kept for the organization's\nadministrators to release or delete.",
@@ -37212,6 +37865,47 @@
           "owner",
           "secure_viewer"
         ]
+      },
+      "RotateVaultKeyDto": {
+        "type": "object",
+        "description": "`POST /api/vault/drives/{id}/key`: replace the vault's key.",
+        "required": [
+          "key_version",
+          "enc_meta",
+          "previous_key",
+          "wraps"
+        ],
+        "properties": {
+          "enc_meta": {
+            "type": "string",
+            "description": "Base64: the vault's name, sealed again under the new key."
+          },
+          "key_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The new version: the current one plus one."
+          },
+          "previous_key": {
+            "type": "string",
+            "description": "Base64, 61 bytes: the key being replaced, sealed under the new one."
+          },
+          "remove": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Present: this person is taken out of the vault in the same step."
+          },
+          "wraps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultMemberWrapDto"
+            },
+            "description": "The new key for every person who keeps access, the caller\nincluded. A member left out stays listed without a key."
+          }
+        },
+        "additionalProperties": false
       },
       "RunStatus": {
         "type": "string",
@@ -38677,6 +39371,20 @@
             ],
             "format": "int64",
             "description": "Bytes the tenant may store, files plus versions. `null` or `0`\nlifts the quota (unlimited); a negative number is refused."
+          }
+        },
+        "additionalProperties": false
+      },
+      "SetVaultMemberRoleDto": {
+        "type": "object",
+        "description": "`PATCH /api/vault/drives/{id}/members/{user_id}`.",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "type": "string",
+            "description": "`owner`, `editor` or `viewer`."
           }
         },
         "additionalProperties": false
@@ -40619,7 +41327,10 @@
           "signature",
           "wrapped_by",
           "used_bytes",
-          "created_at"
+          "created_at",
+          "role",
+          "rotation_due",
+          "key_history"
         ],
         "properties": {
           "created_at": {
@@ -40637,6 +41348,13 @@
             "type": "integer",
             "format": "int32"
           },
+          "key_history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultKeyHistoryDto"
+            },
+            "description": "Earlier keys, newest first. Each opens with the key one version\nabove it, so a member who holds the current key reaches all of\nthem. Empty until a key has been replaced."
+          },
           "key_version": {
             "type": "integer",
             "format": "int32",
@@ -40650,10 +41368,18 @@
             "format": "int64",
             "description": "Bytes of ciphertext the vault may hold. Absent: no limit of its own."
           },
+          "role": {
+            "type": "string",
+            "description": "The caller's role in the vault: `owner`, `editor` or `viewer`."
+          },
           "root_folder_id": {
             "type": "string",
             "format": "uuid",
             "description": "The vault's top folder: list it to see what is inside."
+          },
+          "rotation_due": {
+            "type": "boolean",
+            "description": "Somebody who held this vault's key lost access. An owner's browser\nreplaces the key; for everybody else this is information."
           },
           "signature": {
             "type": "string"
@@ -40769,6 +41495,48 @@
         },
         "additionalProperties": false
       },
+      "VaultKeyHistoryDto": {
+        "type": "object",
+        "description": "An earlier vault key, sealed in the browser under the key that\nreplaced it.",
+        "required": [
+          "key_version",
+          "sealed"
+        ],
+        "properties": {
+          "key_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The version of the key inside."
+          },
+          "sealed": {
+            "type": "string",
+            "description": "Base64, 61 bytes."
+          }
+        }
+      },
+      "VaultKeyPinDto": {
+        "type": "object",
+        "description": "What the caller recorded about another person's public key\n(`GET /api/vault/pins`, `PUT /api/vault/pins/{subject_id}`).",
+        "required": [
+          "subject_id",
+          "key_hash",
+          "signature"
+        ],
+        "properties": {
+          "key_hash": {
+            "type": "string",
+            "description": "Base64, 32 bytes: SHA-256 over the subject's public halves."
+          },
+          "signature": {
+            "type": "string",
+            "description": "Base64, 64 bytes: the caller's own signature. The browser checks\nit and ignores a pin it did not sign."
+          },
+          "subject_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "VaultKeyWrapDto": {
         "type": "object",
         "description": "One wrapped copy of the master key, as stored.",
@@ -40870,6 +41638,110 @@
             "items": {
               "$ref": "#/components/schemas/VaultKeyWrapDto"
             }
+          }
+        }
+      },
+      "VaultMemberDto": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "username",
+          "role",
+          "has_key"
+        ],
+        "properties": {
+          "has_key": {
+            "type": "boolean",
+            "description": "`false`: listed, but holds no copy of the current key and can open\nnothing until an owner hands it over."
+          },
+          "role": {
+            "type": "string",
+            "description": "`owner`, `editor` or `viewer`."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
+          }
+        }
+      },
+      "VaultMemberWrapDto": {
+        "type": "object",
+        "description": "One member's copy of a new vault key.",
+        "required": [
+          "user_id",
+          "wrap",
+          "signature"
+        ],
+        "properties": {
+          "signature": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "wrap": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "VaultMembersDto": {
+        "type": "object",
+        "description": "`GET /api/vault/drives/{id}/members`.",
+        "required": [
+          "members",
+          "rotation_due"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultMemberDto"
+            }
+          },
+          "rotation_due": {
+            "type": "boolean"
+          }
+        }
+      },
+      "VaultPersonKeysDto": {
+        "type": "object",
+        "description": "The public halves of a person's vault key set\n(`GET /api/vault/people/{user_id}/keys`).",
+        "required": [
+          "user_id",
+          "username",
+          "format",
+          "kem_public",
+          "sig_public",
+          "key_proof"
+        ],
+        "properties": {
+          "format": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kem_public": {
+            "type": "string",
+            "description": "Base64: the X25519 and ML-KEM public keys."
+          },
+          "key_proof": {
+            "type": "string",
+            "description": "Base64, 64 bytes: the person's signature tying the two together.\nThe browser checks it; the server cannot make one."
+          },
+          "sig_public": {
+            "type": "string",
+            "description": "Base64, 32 bytes: the Ed25519 public key."
+          },
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "username": {
+            "type": "string"
           }
         }
       },
