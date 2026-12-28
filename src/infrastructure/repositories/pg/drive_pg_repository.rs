@@ -125,6 +125,74 @@ impl DrivePgRepository {
         self.default_drive_cache.invalidate_all();
     }
 
+    /// The effective policies of the drive each of these files is in, in
+    /// one query for a whole page. A file that is not there (or not this
+    /// organization's) is missing from the answer, so a caller that needs a
+    /// yes takes a missing one as a no.
+    pub async fn policies_of_files(
+        &self,
+        file_ids: &[Uuid],
+    ) -> Result<
+        std::collections::HashMap<Uuid, crate::domain::entities::drive::DrivePolicies>,
+        DriveRepositoryError,
+    > {
+        self.policies_of(
+            "policies_of_files",
+            "SELECT r.id, d.effective_policies AS policies \
+               FROM storage.files r \
+               JOIN storage.drives_effective d ON d.id = r.drive_id \
+              WHERE r.id = ANY($1)",
+            file_ids,
+        )
+        .await
+    }
+
+    /// As [`Self::policies_of_files`], for folders.
+    pub async fn policies_of_folders(
+        &self,
+        folder_ids: &[Uuid],
+    ) -> Result<
+        std::collections::HashMap<Uuid, crate::domain::entities::drive::DrivePolicies>,
+        DriveRepositoryError,
+    > {
+        self.policies_of(
+            "policies_of_folders",
+            "SELECT r.id, d.effective_policies AS policies \
+               FROM storage.folders r \
+               JOIN storage.drives_effective d ON d.id = r.drive_id \
+              WHERE r.id = ANY($1)",
+            folder_ids,
+        )
+        .await
+    }
+
+    async fn policies_of(
+        &self,
+        context: &'static str,
+        sql: &'static str,
+        ids: &[Uuid],
+    ) -> Result<
+        std::collections::HashMap<Uuid, crate::domain::entities::drive::DrivePolicies>,
+        DriveRepositoryError,
+    > {
+        if ids.is_empty() {
+            return Ok(std::collections::HashMap::new());
+        }
+        let rows = sqlx::query(sql)
+            .bind(ids)
+            .fetch_all(self.pool.as_ref())
+            .await
+            .map_err(|e| Self::map_sqlx_err(context, e))?;
+        rows.iter()
+            .map(|row| {
+                let id: Uuid = row
+                    .try_get("id")
+                    .map_err(|e| Self::map_sqlx_err(context, e))?;
+                Ok((id, policies_from_row(row)))
+            })
+            .collect()
+    }
+
     fn map_sqlx_err(context: &'static str, e: sqlx::Error) -> DriveRepositoryError {
         if let sqlx::Error::Database(ref dberr) = e
             && let Some(code) = dberr.code()

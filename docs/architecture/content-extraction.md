@@ -14,12 +14,61 @@ plan and its decisions are in `docs/plan/m3-content-protection.md` § B.
 
 | Extractor | Version tag | Reads |
 |---|---|---|
-| Built-in (`basic`, always present) | `rust-native-1` | Plain text and code, the text layer of PDFs, OOXML (Word, Excel, PowerPoint), OpenDocument |
+| Built-in (`basic`, always present) | `rust-native-2` | Plain text and code, the text layer of PDFs, OOXML (Word, Excel, PowerPoint), OpenDocument |
 | Apache Tika (`tika`, optional) | `tika-1` | Everything Tika parses, including OCR of pictures and scanned PDFs (the `-full` image ships Tesseract), legacy Office, RTF, mail, EPUB |
 
-The built-in extractor runs in-process. Tika runs as its own service
-(Apache-2.0, nothing linked into the MIT core) and is reached over HTTP
-with `reqwest`, which was already a dependency.
+The built-in extractor reads plain text in the server and documents in a
+helper process (below). Tika runs as its own service (Apache-2.0, nothing
+linked into the MIT core) and is reached over HTTP with `reqwest`, which
+was already a dependency.
+
+## Documents are read in a helper process
+
+PDF and Office parsers take whatever people upload, and a hostile file can
+use up the stack, the memory or hours of time. So the server starts a copy
+of its own binary for each document, as
+[secure view](secure-view.md#drawing-pages) does for each page
+(`helper_process.rs` has what both share, `document_reader.rs` the rest).
+The helper gets the file on stdin and nothing of the server's environment,
+can write no file, and is limited to:
+
+| Limit | Value |
+|---|---|
+| Time, by the clock and on the CPU | 30 s |
+| Address space | 1 GiB, or 32 × the file's size if that is more |
+| Helpers at once | one for the indexing worker, two for AI apps, one for creation dates |
+
+When the machine or the container runs short of memory before that, the
+kernel is told to take the helper first, not the server.
+
+None of these is a setting. How a helper ends decides what is recorded:
+
+- It answers, crashes, or runs into a limit: that is the file's result
+  (`failed` for the last two), for good.
+- It cannot be started, or the server is being stopped: nothing is
+  recorded, the file is indexed by name and queued again with the same
+  backoff as for Tika (below). No other helper is started for 30 s.
+
+A document an AI app asks for before the worker got to it is read the same
+way (`ai_text_reader.rs`): one at a time per person, and until the work
+has ended, whether or not anybody still waits. So is the creation date of a
+PDF that has it in a compressed part (`document_date_extractor.rs`), because
+a small file can unpack to any size.
+
+## What the text looks like
+
+Paragraphs, slides and table rows are lines; other white space is one
+space. In plain text the line breaks of the file stay. What looks for
+words across lines (data protection, previews) uses `on_one_line`.
+
+- **Excel**: every visible and hidden sheet in the workbook's order, first
+  `# ` and its name, then one line per row with a tab between cells.
+  Numbers are written without rounding noise, dates as `2026-12-27`,
+  formulas as their last result. A row's gaps are kept up to 20 empty
+  cells.
+- **Plain text** is read by its byte order mark, else as UTF-8, else as
+  Windows-1252. A UTF-8 file with a few bad bytes stays UTF-8. A file with
+  NUL bytes and no such mark is no text.
 
 ## Two keys
 
@@ -67,7 +116,12 @@ indexed by name only and never sent.
 
 Each verdict goes to `storage.blob_extracted_text`, keyed by tenant and
 blob hash, with its status (`ok`, `empty`, `failed`, `too_large`) and the
-extractor's version tag:
+extractor's version tag. `cut_off` says whether the file has more text than
+is kept: the reader sets it, because the length of the text does not tell.
+It is also set when a part of a document, or some text in it, could not be
+read; a document that gave nothing but that is `failed`, not `empty`. For
+text Tika read before there was that column it is unknown, and such text counts as
+cut from half the cap up.
 
 - A Tika verdict replaces the built-in extractor's `empty` or `failed`
   row; it never replaces an `ok` row.
@@ -77,7 +131,10 @@ extractor's version tag:
   parse, or one that took longer than `OXICLOUD_TIKA_TIMEOUT_SECS` while
   Tika still answered, counts as that file's failure.
 - Rows with a version tag the server does not know are deleted at
-  startup and re-extracted.
+  startup, and their files queued in the same transaction. The worker does
+  not start before that has worked. Raise `INDEX_SCHEMA_VERSION` together
+  with `EXTRACTOR_VERSION` all the same: files that had no row (a new kind
+  of file the extractor reads) are only queued by an index rebuild.
 - Identical content in two organizations is extracted once per
   organization; one organization's text is never served to another.
 
@@ -116,6 +173,7 @@ When Tika is unavailable:
 - At most 8 Tika calls per drain batch. OCR takes seconds per page, so a
   batch stops there and leaves its other rows queued; the next tenant
   gets its turn in the same tick.
+- A batch also stops after 60 s of reading, for the same reason.
 - The Tika response body is capped at 16 MiB or 16 × the text cap,
   whichever is larger; over it the file counts as too large. Extracted
   text is capped by `OXICLOUD_CONTENT_INDEX_MAX_TEXT_BYTES` (1 MiB), as
@@ -160,7 +218,11 @@ checks before reading content.
 ## Tests
 
 - Unit tests: the client against fake servers on loopback (every status
-  row above), `plan_for`, the backoff, the switch service.
+  row above), `plan_for`, the backoff, the switch service; every format's
+  text and cut flag; helpers that hang, crash or do not start.
+- `tests/document_text_helper.rs`: documents through the real helper, among
+  them a PDF that draws itself. `tests/api/broken_pdf_resilience.hurl`
+  uploads the same file to a server and finds the next one by its text.
 - Multi-tenant gate (`tests/multitenant/run.sh`, steps 90–94) against
   `fake-tika`, a test binary (`src/bin/fake-tika.rs`, feature
   `test_utils`) that returns the text after `OCRTEXT:` in the upload and

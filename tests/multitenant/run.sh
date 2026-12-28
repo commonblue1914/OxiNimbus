@@ -450,7 +450,7 @@ db_sql -c "SELECT string_agg(t.slug || ':' || e.status, ',' ORDER BY t.slug)
 db_sql -c "SELECT count(*) FROM storage.search_index_dirty
             WHERE tenant_id IN ('$TENANT_A', '$TENANT_B')" | grep -qx 0
 # The on-disk index is the tenant-aware schema.
-test "$(cat "$WORK/storage/.search-index/oxicloud-index.version")" = 3
+test "$(cat "$WORK/storage/.search-index/oxicloud-index.version")" = 4
 for needle in 'content search outside a tenant scope' 'Content-index drain failed' \
               'Content-index drain: listing tenants failed'; do
   if grep -q "$needle" "$WORK/server.log"; then echo "server log: $needle"; exit 1; fi
@@ -725,6 +725,30 @@ for needle in 'tenancy.office_editing_set' 'wopi.request_refused.*token_of_anoth
   grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
 done
 echo "   ok: B's editor, lock and save stayed B's; A's were untouched"
+
+echo "── 86 AI apps: each organization's switch, keys and sign-ins are its own (M4)"
+# Behind an https address, or signing in would not be offered.
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server OXICLOUD_BASE_URL=https://platform.test
+hurl --test "${VARS[@]}" 86_ai_connector.hurl
+# One settings row each; A's key and app, B's key; every token and code
+# is of its connection's organization.
+db_sql -c "SELECT string_agg(t.slug || ':' || s.enabled, ',' ORDER BY t.slug)
+             FROM storage.tenant_ai_connector_settings s JOIN auth.tenants t ON t.id = s.tenant_id" \
+  | grep -qx 'tenant-a:false,tenant-b:true'
+db_sql -c "SELECT string_agg(t.slug || ':' || c.kind, ',' ORDER BY t.slug, c.kind)
+             FROM auth.ai_connections c JOIN auth.tenants t ON t.id = c.tenant_id" \
+  | grep -qx 'tenant-a:app,tenant-a:key,tenant-b:key'
+db_sql -c "SELECT count(*) FROM auth.ai_connection_tokens k JOIN auth.ai_connections c ON c.id = k.connection_id
+            WHERE k.tenant_id <> c.tenant_id" | grep -qx 0
+db_sql -c "SELECT count(*) FROM auth.ai_sign_in_codes WHERE tenant_id <> '$TENANT_A'" | grep -qx 0
+# Nothing an app was given can be read back from the database.
+db_sql -c "SELECT count(*) FROM auth.ai_connection_tokens WHERE octet_length(token_hash) <> 32" | grep -qx 0
+for needle in 'tenancy.ai_connector_set' 'ai_connector.connected' 'ai_connector.file_read' \
+              'ai_connector.rejected.*token_unknown' 'ai_connector.sign_in_rejected.*grant_unknown'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+echo "   ok: nothing an AI app was given at A opened anything at B"
 
 echo "── 83 partner organizations: A and B share through Open Cloud Mesh, L gets nothing (M4)"
 # An organization is known to its partners by `<hostname>:<public port>`,

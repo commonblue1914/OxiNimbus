@@ -26,6 +26,7 @@ so there are no upstream defaults to match; the defaults below are ours.
 | A member of the organization (any role) | no, never checked |
 | An external user (a guest invited by email: outside the Internal group) | yes |
 | A public-link visitor (`Subject::Token`) | yes |
+| A member's [AI app](ai-connector.md) | yes, unless the organization says that its AI apps count as inside |
 
 WebDAV, CalDAV, CardDAV and the Nextcloud API admit internal users only
 (the router's `require_internal_user_layer`), and there is no public-link
@@ -70,7 +71,8 @@ refused):
   most sensitive label among its matching rules.
 - **`unreadable`** decides for a file with no text to check: a picture
   without OCR, video, an archive, an encrypted file, a file over the
-  extraction size limit, or text cut at the extraction cap (1 MiB).
+  extraction size limit, or one with more text than the extraction cap
+  (1 MiB).
   `block` (the default) keeps it inside; `allow` lets it out unless a
   label keeps it in. The default was chosen to fail closed; an
   organization that shares many photos by link will want `allow`.
@@ -94,8 +96,16 @@ already reads every new content once, by content hash, to index it. With
 a policy on, it evaluates the same text and records a verdict in
 `storage.dlp_content_verdicts`, keyed by (organization, content hash,
 policy version): `clean`, `matched` (with the label and the match count
-per rule) or `unreadable`, and whether the text was cut at the cap
-(`partial`). Matched text is never stored, only counts.
+per rule) or `unreadable`, and whether the file has more text than was
+checked (`partial`: the reader says so, see
+[Content Extraction](content-extraction.md#what-is-stored)). Matched text
+is never stored, only counts.
+
+The rules see the text on one line, so a keyword or a card number that is
+broken over two lines is found. The number detectors (`card_number`,
+`iban`, `us_ssn`) also look at each line and table cell by itself, because
+a number next to other numbers in a table would otherwise run into them;
+the higher count stands.
 
 - A content whose blob could not be **read** gets no verdict (a read
   failure is not "no text") and is queued again with a backoff.
@@ -103,6 +113,10 @@ per rule) or `unreadable`, and whether the text was cut at the cap
   contents by hash from a stored cursor (`rescan_cursor`, 50 per batch, 4
   batches per tick): cached text is evaluated in place; content never
   extracted is queued for extraction, and its verdict follows.
+- After an upgrade that **reads more** out of files, every file is read and
+  checked again (the worker's startup, `EXTRACTOR_VERSION`). Until its turn
+  a file keeps the verdict it has. AI apps wait for the new one: they get
+  text only when the verdict is newer than the text.
 - Until a content has a verdict for the current version it counts as not
   checked (`not_scanned`) and stays inside. A newly uploaded file is
   therefore held back from outsiders for the seconds it takes to index.
@@ -141,8 +155,8 @@ current version), in file-id order, with match counts.
 2. A label by hand that keeps files in: `labelled`.
 3. No verdict for the current version: `not_scanned`.
 4. A rule's label that keeps files in: `matched_rule`.
-5. With `unreadable: block`: no text, `unreadable`; text cut at the cap,
-   `partly_read`.
+5. With `unreadable: block`: no text, `unreadable`; more text than was
+   checked, `partly_read`.
 6. Otherwise the file may leave.
 
 With a policy on, an earlier **version** of a file never goes out
@@ -182,6 +196,12 @@ it (one streamed `ltree` walk that stops at the first file kept in):
 | batch ZIP (`/api/batch/download`) | the folder is left out of the ZIP |
 | `GET /api/files/{id}/versions/{v}/content` for an outside caller | `403 DataProtectionBlocked` |
 
+An [AI app](ai-connector.md) comes in as a member, whom the engine does
+not hold up, so `AiFilesService` asks for itself, for every file in every
+answer: a file kept inside is missing from search and folders, and
+reading it is refused with the reason. The text is taken by the content hash
+that was judged.
+
 A folder link made before the policy still lands (its folder may hold
 files that can leave); what it shows and serves is filtered as above.
 Upload-only drop links hand nothing out and are not checked.
@@ -190,7 +210,7 @@ Upload-only drop links hand nothing out and are not checked.
 
 | `event` | `reason` | When |
 |---|---|---|
-| `dlp.denied` | `matched_rule`, `labelled`, `not_scanned`, `unreadable`, `partly_read`, `old_version`, `dlp_unavailable` | a file or folder was kept from an outside caller; fields `audience` (`public_link`, `external_user`), the subject, the resource and the file |
+| `dlp.denied` | `matched_rule`, `labelled`, `not_scanned`, `unreadable`, `partly_read`, `old_version`, `dlp_unavailable` | a file or folder was kept from an outside caller; fields `audience` (`public_link`, `external_user`, `ai_app`), the subject, the resource and the file |
 | `dlp.label_set` | | a label was set, changed or removed (`from`, `to`, `review`) |
 | `tenancy.dlp_policy_set` | | an organization's policy changed (version, counts) |
 | `tenancy.dlp_policy_rejected` | `invalid`, `unavailable`, `label_in_use` | a policy change was refused |

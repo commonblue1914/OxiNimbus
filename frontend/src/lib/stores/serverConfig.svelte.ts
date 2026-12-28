@@ -68,7 +68,9 @@ const DEFAULT_FEATURES: ServerFeatures = {
 	// Sharing with partner organizations is off unless the operator turned
 	// it on (and a server older than the flag has none of it), so the
 	// fallback must not show its screens: every one of them would 404.
-	partner_sharing: false
+	partner_sharing: false,
+	// The same: a server older than the flag has no AI connector.
+	ai_connector: false
 };
 
 /** Pre-load default for the auth tunables. `8` matches the server's

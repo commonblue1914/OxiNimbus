@@ -621,11 +621,13 @@ pub fn categories_for_filter(filter: SearchTypeFilter) -> &'static [ResourceCate
         // broken type detection needs a way to list these; left out of the
         // SPA's own picker until someone asks for it.
         F::Unknown => &[C::Unknown],
-        // Neither maps to a `storage.files` value — they select which UNION
-        // branches run instead. Named rather than left to a catch-all so the
+        // None of these maps to a `storage.files` value — they select which
+        // UNION branches run instead. Named rather than left to a catch-all so the
         // reader sees that the omission is deliberate, and so a new variant
         // cannot hide in this arm.
-        F::All | F::Folder => &[],
+        // `File` is the mirror of `Folder`: every file, no folder, so it
+        // narrows nothing here either.
+        F::All | F::Folder | F::File => &[],
     }
 }
 
@@ -770,6 +772,7 @@ mod tests {
         const FILTERS: &[F] = &[
             F::All,
             F::Folder,
+            F::File,
             F::Image,
             F::Video,
             F::Audio,
@@ -816,9 +819,10 @@ mod tests {
                 .collect();
             assert_eq!(category_orders_for_filter(f), from_categories, "{f:?}");
         }
-        // The two that map to no column value at all.
+        // The three that map to no column value at all.
         assert!(category_orders_for_filter(F::All).is_empty());
         assert!(category_orders_for_filter(F::Folder).is_empty());
+        assert!(category_orders_for_filter(F::File).is_empty());
     }
 
     #[test]

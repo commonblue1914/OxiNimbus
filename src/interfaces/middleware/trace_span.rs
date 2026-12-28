@@ -46,6 +46,8 @@
 //! - `http::wopi` — WOPI host protocol (M365 / Collabora).
 //! - `http::ocm` — Open Cloud Mesh: what a partner organization's server
 //!   calls (`/ocm/*`, `/.well-known/ocm`).
+//! - `http::mcp` — the AI connector: what an AI app calls (`/mcp`,
+//!   `/oauth/*`, `/.well-known/oauth-*`).
 //! - `http::probe` — `/health`, `/ready`, `/version`, `/openapi.json`.
 //! - `http::web` — HTML pages + magic-link redemption.
 //! - `http::static` — `ServeDir` fallback (CSS/JS/images at bare URLs).

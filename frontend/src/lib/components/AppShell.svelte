@@ -275,37 +275,52 @@
 	 * credentials exist", and the list someone opens when something
 	 * feels wrong is the session list.
 	 *
-	 * Unlike the admin links these are not feature-gated — every
-	 * account has all four sections. What varies INSIDE a section
+	 * Every account has the first four sections. What varies INSIDE one
 	 * (no password form where password login is disabled, connect vs
 	 * disconnect for SSO) is the section's own business.
+	 *
+	 * AI apps is the exception: it is there when the operator has the
+	 * connector on, and never for guests, whom the server refuses. That
+	 * the ORGANIZATION has it off is no reason to hide it: what someone
+	 * connected before is still theirs to remove.
 	 */
-	const PROFILE_LINKS = $derived.by<NavLink[]>(() => [
-		{
-			href: '/profile',
-			label: t('profile.section_account', 'Account'),
-			icon: 'id-card',
-			section: 'profile-account'
-		},
-		{
-			href: '/profile/authentication',
-			label: t('profile.section_authentication', 'Authentication'),
-			icon: 'lock',
-			section: 'profile-authentication'
-		},
-		{
-			href: '/profile/sessions',
-			label: t('profile.section_sessions', 'Sessions'),
-			icon: 'desktop',
-			section: 'profile-sessions'
-		},
-		{
-			href: '/profile/app-passwords',
-			label: t('profile.section_app_passwords', 'App passwords'),
-			icon: 'key',
-			section: 'profile-app-passwords'
+	const PROFILE_LINKS = $derived.by<NavLink[]>(() => {
+		const links: NavLink[] = [
+			{
+				href: '/profile',
+				label: t('profile.section_account', 'Account'),
+				icon: 'id-card',
+				section: 'profile-account'
+			},
+			{
+				href: '/profile/authentication',
+				label: t('profile.section_authentication', 'Authentication'),
+				icon: 'lock',
+				section: 'profile-authentication'
+			},
+			{
+				href: '/profile/sessions',
+				label: t('profile.section_sessions', 'Sessions'),
+				icon: 'desktop',
+				section: 'profile-sessions'
+			},
+			{
+				href: '/profile/app-passwords',
+				label: t('profile.section_app_passwords', 'App passwords'),
+				icon: 'key',
+				section: 'profile-app-passwords'
+			}
+		];
+		if (serverConfig.features.ai_connector && !session.isExternalUser) {
+			links.push({
+				href: '/profile/ai-apps',
+				label: t('profile.section_ai_apps', 'AI apps'),
+				icon: 'puzzle-piece',
+				section: 'profile-ai-apps'
+			});
 		}
-	]);
+		return links;
+	});
 
 	const ADMIN_LINKS = $derived.by<NavLink[]>(() => {
 		const links: NavLink[] = [

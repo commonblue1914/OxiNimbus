@@ -56,6 +56,9 @@ const proxy = {
 	'/carddav': p(BACKEND),
 	'/wopi': p(BACKEND),
 	'/magic': p(BACKEND),
+	// AI apps are given the base URL, which in dev is Vite's.
+	'/mcp': p(BACKEND),
+	'/oauth': p(BACKEND),
 	// NC desktop sync-client login flow v2 — the server composes a
 	// browser URL on its own base_url (which in dev points at Vite),
 	// so the browser lands on `localhost:5173/login/v2/flow/<token>`

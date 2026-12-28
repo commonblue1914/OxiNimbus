@@ -4904,6 +4904,7 @@ dependencies = [
  "dashmap",
  "diffy",
  "dotenvy",
+ "encoding_rs",
  "extism",
  "fast_image_resize",
  "fastcdc",

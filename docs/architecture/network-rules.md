@@ -128,11 +128,19 @@ The live-updates socket (`/api/rt/ws`) authenticates itself outside the
 policy gate, so it calls `check_socket_upgrade` after its own
 authentication, with the caller's kind read live.
 
+An [AI app](ai-connector.md) calls `/mcp` and, for its tokens,
+`/oauth/token`, with a credential neither gate knows. `AiConnectorService`
+asks for itself, on every call and with the app's own address: it has to
+satisfy the rules for `web` and for `sync` both, unless the organization
+chose that its AI apps may come from anywhere. `/oauth/authorize`, where the
+person's browser starts, is `sign_in`.
+
 Not gated, on purpose:
 
 | Door | Why |
 |---|---|
 | The web app's static files | no data |
+| `/oauth/register`, `/oauth/revoke`, `/.well-known/oauth-*` | hand out no access and no data; the first stores nothing, the second only ends a connection |
 | `/wopi/*` | called by the office server, not the person; its token comes from the gated `/api/wopi/editor-url` |
 | `/api/auth/refresh` | only renews a session; every call made with it is gated |
 | The OIDC back-channel logout | called by the identity provider |

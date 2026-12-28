@@ -134,7 +134,8 @@ container creation time for video, and documents — OOXML
 `docProps/core.xml` → `dcterms:created`, ODF `meta.xml` →
 `meta:creation-date`, and a PDF's `/Info` → `/CreationDate`, read from the
 trailer window or, when it sits inside a compressed object stream, through
-the object model.
+the object model, in a
+[helper process](content-extraction.md#documents-are-read-in-a-helper-process).
 
 **Still NULL for everything else**, which is most content by count: an
 archive, a binary, a plain text file or a source file claims no creation date,

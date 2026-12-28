@@ -138,7 +138,8 @@ function resetFeatures() {
 		markdown_collab: false,
 		shared_worker_bus: true,
 		recent_changes: true,
-		partner_sharing: false
+		partner_sharing: false,
+		ai_connector: false
 	};
 }
 
@@ -344,6 +345,23 @@ it('keeps /contacts gated on features.contacts, NOT features.carddav', () => {
 	serverConfig.features = { ...serverConfig.features, carddav: false, contacts: true };
 	render(AppShell, { props: { children } });
 	expect(screen.queryByTestId('appshell-nav-contacts-link')).toBeTruthy();
+});
+
+// My Profile's one conditional entry. The server refuses guests, and nothing
+// can be connected where the operator has the connector off, so in either
+// case the link would lead to a page with nothing to do.
+it.each([
+	['shows', true, false],
+	['hides', false, false],
+	['hides', true, true]
+])('%s AI apps in My Profile (feature %s, guest %s)', (outcome, on, guest) => {
+	pageState.url = new URL('http://localhost/profile/app-passwords');
+	serverConfig.features = { ...serverConfig.features, ai_connector: on };
+	session.me = { full: { user: { ...session.user, is_external: guest } } } as never;
+	render(AppShell, { props: { children } });
+	expect(screen.getByTestId('appshell-nav-profile-app-passwords-link')).toBeTruthy();
+	const link = screen.queryByTestId('appshell-nav-profile-ai-apps-link');
+	expect(link?.getAttribute('href') ?? null).toBe(outcome === 'shows' ? '/profile/ai-apps' : null);
 });
 
 // ── Drop onto a drive in the sidebar picker ──────────────────────────

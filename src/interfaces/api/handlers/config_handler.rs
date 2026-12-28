@@ -346,6 +346,10 @@ pub struct FeaturesDto {
     /// `FeaturesConfig::enable_ocm` and
     /// `docs/architecture/partner-sharing.md`.
     pub partner_sharing: bool,
+    /// Whether the operator has the AI connector on. Whether the caller's
+    /// organization uses it is `GET /api/ai-connector`. See
+    /// `FeaturesConfig::enable_ai_connector`.
+    pub ai_connector: bool,
     /// What the loaded IP→country database calls itself, or absent when no
     /// database is configured.
     ///
@@ -475,6 +479,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ServerConfig
             // The services, not the flag: the flag with nothing behind it
             // (the OpenAPI generator's state) offers nothing.
             partner_sharing: f.enable_ocm && state.partner_service.is_some(),
+            ai_connector: f.enable_ai_connector,
             // Named so the About dialog credits the vendor whose data is
             // ACTUALLY loaded, rather than the one we happen to document.
             geoip_database: state.ip_geolocation.as_ref().map(|g| g.database_type()),

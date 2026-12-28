@@ -475,44 +475,55 @@ fn web_routes_embedded(shell: Option<Arc<AppShell>>) -> Router<Arc<AppState>> {
 /// Intercept `GET /login` and 302 to `/api/auth/oidc/authorize` when OIDC is
 /// the only working method (see `AuthApplicationService::auto_redirect_to_oidc`).
 ///
-/// Loop-guards mirror the SPA:
-/// - `?error=…` — the IdP bounced us back; falling through lets the SPA render
-///   the error rather than looping straight back to the failing IdP.
-/// - `?oidc_code=…` — the callback landing carries the exchange code; the SPA
-///   must handle it, not another authorize round-trip.
+/// When it does not, see [`sso_only_target`].
 async fn oidc_standalone_login_redirect(
     State(state): State<Arc<AppState>>,
     req: Request,
     next: Next,
 ) -> Response {
     if req.method() == axum::http::Method::GET && req.uri().path() == "/login" {
-        let has_loop_guard_param = req
-            .uri()
-            .query()
-            .map(|q| {
-                q.split('&')
-                    .any(|p| p.starts_with("error=") || p.starts_with("oidc_code="))
-            })
-            .unwrap_or(false);
+        let sso_only = state
+            .auth_service
+            .as_ref()
+            .is_some_and(|svc| svc.auth_application_service.auto_redirect_to_oidc());
 
-        let should_redirect = !has_loop_guard_param
-            && state
-                .auth_service
-                .as_ref()
-                .map(|svc| svc.auth_application_service.auto_redirect_to_oidc())
-                .unwrap_or(false);
-
-        if should_redirect {
+        if sso_only && let Some(target) = sso_only_target(req.uri().query()) {
             // Browser-facing Location header — must carry the deployment
             // base path (the `/login` match above is nest-stripped, this
             // is not).
-            return Redirect::temporary(
-                &state.core.config.prefixed_path("/api/auth/oidc/authorize"),
-            )
-            .into_response();
+            return Redirect::temporary(&state.core.config.prefixed_path(&target)).into_response();
         }
     }
     next.run(req).await
+}
+
+/// Where a server with SSO alone sends `/login?{query}`, or `None` when the
+/// page itself has something to do.
+///
+/// Loop-guards mirror the SPA:
+/// - `?error=…` — the IdP bounced us back; falling through lets the SPA render
+///   the error rather than looping straight back to the failing IdP.
+/// - `?login_error=…` — the same, said by our own callback.
+/// - `?oidc_code=…` — the callback landing carries the exchange code; the SPA
+///   must handle it, not another authorize round-trip.
+///
+/// `?flow=…` (a Nextcloud client or an AI app waits for this sign-in) goes
+/// along: the authorize endpoint keeps it and the callback brings it back.
+fn sso_only_target(query: Option<&str>) -> Option<String> {
+    const AUTHORIZE: &str = "/api/auth/oidc/authorize";
+    let mut params = query.unwrap_or_default().split('&');
+    if params.clone().any(|p| {
+        ["error=", "login_error=", "oidc_code="]
+            .iter()
+            .any(|guard| p.starts_with(guard))
+    }) {
+        return None;
+    }
+    // As it came: it was in an address, so it can go into one.
+    Some(match params.find(|p| p.starts_with("flow=")) {
+        Some(flow) => format!("{AUTHORIZE}?{flow}"),
+        None => AUTHORIZE.to_string(),
+    })
 }
 
 /// Build the `content-security-policy` header value served on every response.
@@ -732,6 +743,31 @@ fn find_ci(haystack: &str, needle: &str) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // On a server with SSO alone, `/login?flow=…` went to the identity
+    // provider without the flow, so whoever came to connect a client landed
+    // in their files with the client still waiting. And a refusal by our
+    // own callback (`login_error`) was not shown: the browser went round
+    // again, straight back to the provider that had just signed it in.
+    #[test]
+    fn sso_only_sign_in_keeps_the_flow_and_shows_refusals() {
+        let to = sso_only_target;
+        let authorize = "/api/auth/oidc/authorize";
+        assert_eq!(to(None).as_deref(), Some(authorize));
+        assert_eq!(to(Some("redirect=/files")).as_deref(), Some(authorize));
+        assert_eq!(
+            to(Some("a=b&flow=ab12")).as_deref(),
+            Some("/api/auth/oidc/authorize?flow=ab12")
+        );
+        for stays in [
+            "error=x",
+            "login_error=no_account",
+            "oidc_code=x&flow=ab12",
+            "flow=ab12&login_error=callback_failed",
+        ] {
+            assert_eq!(to(Some(stays)), None, "{stays}");
+        }
+    }
 
     /// Regression pin. `/_app/immutable/*` used to wear a status-blind
     /// `SetResponseHeaderLayer::overriding`, so a MISS under that prefix

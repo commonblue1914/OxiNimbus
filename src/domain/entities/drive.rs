@@ -478,6 +478,18 @@ impl DrivePolicies {
             .collect()
     }
 
+    /// Whether this drive's rules keep what is in it from anybody who is
+    /// not one of its members: no sharing of single items at all, or none
+    /// with people outside the organization.
+    ///
+    /// Asked where content would leave by a way that is no grant and no
+    /// link, so that neither gate above sees it: an AI app that reads for
+    /// one of the drive's members, while the organization counts AI apps
+    /// as outside (`ai_files_service`).
+    pub fn keeps_content_in(&self) -> bool {
+        self.forbid_sharing || self.forbid_external_sharing
+    }
+
     /// D5 `forbid_public_links` gate, used by every entry point that
     /// mints an anonymous token-share on a resource in this drive
     /// (`share_service::create_shared_link` today; future protocol

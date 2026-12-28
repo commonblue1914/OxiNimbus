@@ -38,6 +38,8 @@ const SHELL_ROUTES: { path: string; name: string }[] = [
   { path: '/profile/authentication', name: 'profile authentication' },
   { path: '/profile/sessions', name: 'profile sessions' },
   { path: '/profile/app-passwords', name: 'profile app passwords' },
+  // Also while AI apps are off for the organization: the page then says so.
+  { path: '/profile/ai-apps', name: 'profile ai apps' },
   { path: '/groups', name: 'groups' },
   { path: '/admin', name: 'admin' },
 ];

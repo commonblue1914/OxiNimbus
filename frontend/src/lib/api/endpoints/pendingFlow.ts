@@ -2,9 +2,9 @@
  * Pending-flow continuation: what a login should resume after it finishes.
  *
  * A pending flow is a job started elsewhere that needs the user to be
- * signed in before it can complete. Today the only kind is a NextCloud
- * client pairing; a later one might issue an API key or authorise
- * something else.
+ * signed in before it can complete: pairing a NextCloud client, or an AI
+ * app that asks to read files. Only the pairing is finished through this
+ * module; an AI app's request has its own (`aiConnector.ts`).
  *
  * **The destination comes from `FLOW_DESTINATIONS`, never from the
  * server.** The caller supplies only a token, the server says only what
@@ -35,7 +35,8 @@ import type {
  * understand must not strand the user.
  */
 const FLOW_DESTINATIONS: Record<string, (token: string) => string> = {
-	nextcloud_pairing: (token) => `/nextcloud/grant?flow=${encodeURIComponent(token)}`
+	nextcloud_pairing: (token) => `/nextcloud/grant?flow=${encodeURIComponent(token)}`,
+	ai_connector: (token) => `/connect-app?flow=${encodeURIComponent(token)}`
 };
 
 /** The route a flow continues at, or `null` for a kind we do not know. */

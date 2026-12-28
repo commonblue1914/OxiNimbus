@@ -227,6 +227,155 @@ export type AdminUsersPageResponse = {
 };
 
 /**
+ * An AI app or key that can read the person's files.
+ */
+export type AiConnectionDto = {
+    /**
+     * Where the app takes its answers; `localhost` for an app on the
+     * person's own computer. `null` for a key.
+     */
+    app_host?: string | null;
+    created_at: string;
+    /**
+     * When a key ends; `null` for one that does not, and for an app.
+     */
+    expires_at?: string | null;
+    id: string;
+    kind: AiConnectionKind;
+    /**
+     * Up to a few minutes old.
+     */
+    last_used_at?: string | null;
+    /**
+     * What the app calls itself, or what the person called the key.
+     */
+    name: string;
+};
+
+export type AiConnectionKind = 'app' | 'key';
+
+/**
+ * `GET /api/ai-connector`: whether, and where, the caller can connect an
+ * AI app.
+ */
+export type AiConnectorDto = {
+    /**
+     * Hosts of the apps the organization allows; `localhost` stands for
+     * apps on the person's own computer. Empty: any.
+     */
+    allowed_apps: Array<string>;
+    /**
+     * False when the operator or the organization has it off. Connections
+     * are kept but do not work.
+     */
+    enabled: boolean;
+    /**
+     * Whether the person may make connection keys.
+     */
+    personal_keys: boolean;
+    /**
+     * Whether an app can have the person sign in. Needs a public HTTPS
+     * address; without one, only keys work.
+     */
+    sign_in: boolean;
+    /**
+     * The address to paste into an AI app.
+     */
+    url: string;
+};
+
+/**
+ * `GET /api/admin/tenant/ai-connector`.
+ */
+export type AiConnectorSettingsDto = {
+    /**
+     * Hosts of the apps people may connect; `localhost` stands for apps
+     * on their own computer. Empty: any.
+     */
+    allowed_apps: Array<string>;
+    /**
+     * Whether the operator has the connector on. While false the setting
+     * is kept but nothing can be connected.
+     */
+    available: boolean;
+    enabled: boolean;
+    /**
+     * Whether network rules bind AI apps too.
+     */
+    network: AiNetwork;
+    /**
+     * Whether people may make connection keys. Off also stops the ones
+     * they have. A key works in any app, whatever `allowed_apps` says.
+     */
+    personal_keys: boolean;
+    /**
+     * What happens with files data protection keeps inside.
+     */
+    protected_files: AiProtectedFiles;
+    /**
+     * Whether an app can have a person sign in here; see
+     * `AiConnectorDto`.
+     */
+    sign_in: boolean;
+    /**
+     * When it was last changed; `null` if never set.
+     */
+    updated_at?: string | null;
+    /**
+     * The administrator who last changed it; `null` if never set.
+     */
+    updated_by?: string | null;
+    /**
+     * The address people paste into an AI app.
+     */
+    url: string;
+};
+
+/**
+ * Where an AI app may call from while the organization has network rules.
+ */
+export type AiNetwork = 'follow' | 'anywhere';
+
+/**
+ * What happens with files data protection keeps inside the organization.
+ */
+export type AiProtectedFiles = 'block' | 'allow';
+
+/**
+ * Where the browser goes next: back to the app, with the answer.
+ */
+export type AiSignInAnswerDto = {
+    /**
+     * An `https://` address the app listed, or `http://` on the person's
+     * own computer.
+     */
+    redirect_to: string;
+};
+
+/**
+ * `GET /api/ai-connector/requests/{flow}`: which app asks to read the
+ * person's files.
+ */
+export type AiSignInRequestDto = {
+    /**
+     * Where the answer goes; `localhost` for an app on the person's own
+     * computer. This one is certain.
+     */
+    app_host: string;
+    /**
+     * What the app calls itself. Its own claim: anyone can call an app
+     * anything.
+     */
+    app_name: string;
+    expires_in_secs: number;
+    /**
+     * The host the app publishes its description on. `null` when the app
+     * only told us about itself.
+     */
+    publisher_host?: string | null;
+};
+
+/**
  * One allowed range, as the administrator wrote it.
  */
 export type AllowedRange = {
@@ -1433,6 +1582,18 @@ export type CreateUploadResponseDto = {
     expires_at: number;
     total_chunks: number;
     upload_id: string;
+};
+
+/**
+ * A new key. The key itself is shown this once; the server keeps only
+ * its hash.
+ */
+export type CreatedAiKeyDto = {
+    connection: AiConnectionDto;
+    /**
+     * Goes into the app's `Authorization: Bearer …` header.
+     */
+    key: string;
 };
 
 /**
@@ -3093,6 +3254,12 @@ export type FavoritesResourceItemDto = {
  * "unknown").
  */
 export type FeaturesDto = {
+    /**
+     * Whether the operator has the AI connector on. Whether the caller's
+     * organization uses it is `GET /api/ai-connector`. See
+     * `FeaturesConfig::enable_ai_connector`.
+     */
+    ai_connector: boolean;
     /**
      * CalDAV protocol surface (`/caldav*` + well-known discovery).
      * See `FeaturesConfig::enable_caldav`.
@@ -4887,6 +5054,21 @@ export type NetworkRulesDto = {
 };
 
 /**
+ * Body of `POST /api/ai-connector/keys`.
+ */
+export type NewAiKeyDto = {
+    /**
+     * `null` or absent: until it is disconnected or lies unused for 90
+     * days.
+     */
+    expires_in_days?: number | null;
+    /**
+     * 1 to 100 characters, for the person to tell their keys apart.
+     */
+    name: string;
+};
+
+/**
  * What "New document" makes.
  */
 export type NewDocumentFormat = 'opendocument' | 'microsoft';
@@ -6050,7 +6232,7 @@ export type PendingFlowDto = {
      */
     expires_in_secs: number;
     /**
-     * e.g. `"nextcloud_pairing"`.
+     * `"nextcloud_pairing"` or `"ai_connector"`.
      */
     kind: string;
 };
@@ -7422,7 +7604,7 @@ export type SearchSuggestionsDto = {
  * through [`category_orders_for_filter`], which is exhaustive over this enum
  * so a new variant is a compile error there.
  */
-export type SearchTypeFilter = 'all' | 'folder' | 'image' | 'video' | 'audio' | 'document' | 'archive' | 'code' | 'font' | 'unknown';
+export type SearchTypeFilter = 'all' | 'folder' | 'file' | 'image' | 'video' | 'audio' | 'document' | 'archive' | 'code' | 'font' | 'unknown';
 
 /**
  * A file as a secure viewer sees it.
@@ -7834,6 +8016,21 @@ export type SessionsPageDto = {
     limit: number;
     offset: number;
     sessions: Array<SessionSummaryDto>;
+};
+
+/**
+ * Body of `PUT /api/admin/tenant/ai-connector`. Replaces the whole
+ * setting.
+ */
+export type SetAiConnectorSettingsDto = {
+    /**
+     * Host names such as `claude.ai`, or `localhost`. Empty: any app.
+     */
+    allowed_apps?: Array<string>;
+    enabled: boolean;
+    network: AiNetwork;
+    personal_keys: boolean;
+    protected_files: AiProtectedFiles;
 };
 
 /**
@@ -11631,6 +11828,70 @@ export type AcquireBackendWriteLockResponses = {
 
 export type AcquireBackendWriteLockResponse = AcquireBackendWriteLockResponses[keyof AcquireBackendWriteLockResponses];
 
+export type GetAiConnectorSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/ai-connector';
+};
+
+export type GetAiConnectorSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetAiConnectorSettingsResponses = {
+    /**
+     * What this organization allows AI apps
+     */
+    200: AiConnectorSettingsDto;
+};
+
+export type GetAiConnectorSettingsResponse = GetAiConnectorSettingsResponses[keyof GetAiConnectorSettingsResponses];
+
+export type SetAiConnectorSettingsData = {
+    body: SetAiConnectorSettingsDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/ai-connector';
+};
+
+export type SetAiConnectorSettingsErrors = {
+    /**
+     * An app that is not a host name, or too many
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * Not this shape
+     */
+    422: unknown;
+};
+
+export type SetAiConnectorSettingsError = SetAiConnectorSettingsErrors[keyof SetAiConnectorSettingsErrors];
+
+export type SetAiConnectorSettingsResponses = {
+    /**
+     * Stored. Nothing is disconnected: what is no longer allowed stops working, and works again if the choice is taken back
+     */
+    200: AiConnectorSettingsDto;
+};
+
+export type SetAiConnectorSettingsResponse = SetAiConnectorSettingsResponses[keyof SetAiConnectorSettingsResponses];
+
 export type GetAntivirusSettingData = {
     body?: never;
     path?: never;
@@ -13265,6 +13526,273 @@ export type SendWebhookTestResponses = {
 };
 
 export type SendWebhookTestResponse = SendWebhookTestResponses[keyof SendWebhookTestResponses];
+
+export type GetAiConnectorData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/ai-connector';
+};
+
+export type GetAiConnectorErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not for guests
+     */
+    403: unknown;
+};
+
+export type GetAiConnectorResponses = {
+    /**
+     * Whether the caller can connect AI apps, and the address to give them
+     */
+    200: AiConnectorDto;
+};
+
+export type GetAiConnectorResponse = GetAiConnectorResponses[keyof GetAiConnectorResponses];
+
+export type ListAiConnectionsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/ai-connector/connections';
+};
+
+export type ListAiConnectionsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not for guests
+     */
+    403: unknown;
+};
+
+export type ListAiConnectionsResponses = {
+    /**
+     * The AI apps and keys that can read the caller's files, newest first. Also while the connector is off, so that they can be removed
+     */
+    200: Array<AiConnectionDto>;
+};
+
+export type ListAiConnectionsResponse = ListAiConnectionsResponses[keyof ListAiConnectionsResponses];
+
+export type DeleteAiConnectionData = {
+    body?: never;
+    path: {
+        /**
+         * The connection's id
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/ai-connector/connections/{id}';
+};
+
+export type DeleteAiConnectionErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not for guests
+     */
+    403: unknown;
+    /**
+     * The caller has no such connection
+     */
+    404: ApiErrorBody;
+};
+
+export type DeleteAiConnectionError = DeleteAiConnectionErrors[keyof DeleteAiConnectionErrors];
+
+export type DeleteAiConnectionResponses = {
+    /**
+     * Disconnected: its key or tokens stop working at once
+     */
+    204: void;
+};
+
+export type DeleteAiConnectionResponse = DeleteAiConnectionResponses[keyof DeleteAiConnectionResponses];
+
+export type CreateAiKeyData = {
+    body: NewAiKeyDto;
+    path?: never;
+    query?: never;
+    url: '/api/ai-connector/keys';
+};
+
+export type CreateAiKeyErrors = {
+    /**
+     * No name, a lifetime that is not allowed, or too many connections
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The connector or its keys are switched off, or not for guests
+     */
+    403: ApiErrorBody;
+    /**
+     * Not this shape
+     */
+    422: unknown;
+};
+
+export type CreateAiKeyError = CreateAiKeyErrors[keyof CreateAiKeyErrors];
+
+export type CreateAiKeyResponses = {
+    /**
+     * The key. It is not shown again
+     */
+    201: CreatedAiKeyDto;
+};
+
+export type CreateAiKeyResponse = CreateAiKeyResponses[keyof CreateAiKeyResponses];
+
+export type GetAiRequestData = {
+    body?: never;
+    path: {
+        /**
+         * The request, from the sign-in page's address
+         */
+        flow: string;
+    };
+    query?: never;
+    url: '/api/ai-connector/requests/{flow}';
+};
+
+export type GetAiRequestErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * `AiAppNotAllowed`, or not for guests
+     */
+    403: ApiErrorBody;
+    /**
+     * `AiRequestGone` or `AiConnectorOff`
+     */
+    404: ApiErrorBody;
+    /**
+     * `AiRequestOtherBrowser`: it did not start in this browser
+     */
+    409: ApiErrorBody;
+    /**
+     * `AiAppUnreadable`: what the app publishes about itself cannot be read or does not fit the request
+     */
+    502: ApiErrorBody;
+};
+
+export type GetAiRequestError = GetAiRequestErrors[keyof GetAiRequestErrors];
+
+export type GetAiRequestResponses = {
+    /**
+     * Which app asks, and where the answer goes
+     */
+    200: AiSignInRequestDto;
+};
+
+export type GetAiRequestResponse = GetAiRequestResponses[keyof GetAiRequestResponses];
+
+export type ApproveAiRequestData = {
+    body?: never;
+    path: {
+        /**
+         * The request
+         */
+        flow: string;
+    };
+    query?: never;
+    url: '/api/ai-connector/requests/{flow}/approve';
+};
+
+export type ApproveAiRequestErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * `AiAppNotAllowed`, or not for guests
+     */
+    403: ApiErrorBody;
+    /**
+     * `AiRequestGone` or `AiConnectorOff`
+     */
+    404: ApiErrorBody;
+    /**
+     * `AiRequestOtherBrowser` or `AiTooManyConnections`
+     */
+    409: ApiErrorBody;
+    /**
+     * `AiAppUnreadable`
+     */
+    502: ApiErrorBody;
+};
+
+export type ApproveAiRequestError = ApproveAiRequestErrors[keyof ApproveAiRequestErrors];
+
+export type ApproveAiRequestResponses = {
+    /**
+     * Send the browser to this address: it takes the app its code
+     */
+    200: AiSignInAnswerDto;
+};
+
+export type ApproveAiRequestResponse = ApproveAiRequestResponses[keyof ApproveAiRequestResponses];
+
+export type DenyAiRequestData = {
+    body?: never;
+    path: {
+        /**
+         * The request
+         */
+        flow: string;
+    };
+    query?: never;
+    url: '/api/ai-connector/requests/{flow}/deny';
+};
+
+export type DenyAiRequestErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * `AiAppNotAllowed`, or not for guests
+     */
+    403: ApiErrorBody;
+    /**
+     * `AiRequestGone` or `AiConnectorOff`
+     */
+    404: ApiErrorBody;
+    /**
+     * `AiRequestOtherBrowser`
+     */
+    409: ApiErrorBody;
+    /**
+     * `AiAppUnreadable`
+     */
+    502: ApiErrorBody;
+};
+
+export type DenyAiRequestError = DenyAiRequestErrors[keyof DenyAiRequestErrors];
+
+export type DenyAiRequestResponses = {
+    /**
+     * Send the browser to this address: it tells the app
+     */
+    200: AiSignInAnswerDto;
+};
+
+export type DenyAiRequestResponse = DenyAiRequestResponses[keyof DenyAiRequestResponses];
 
 export type ListAppPasswordsData = {
     body?: never;

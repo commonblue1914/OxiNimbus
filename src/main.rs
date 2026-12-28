@@ -218,20 +218,16 @@ fn make_socket(addr: &SocketAddr, reuse_port: bool) -> std::io::Result<Socket> {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    // ── Secure-view page renderer (M3 phase F) ───────────────────────
+    // ── Helper processes ─────────────────────────────────────────────
     //
-    // The server starts itself again under this hidden argument to draw
-    // one watermarked page of an untrusted file in a separate process
-    // with its own limits. First, before configuration, logging or a
-    // runtime: the helper needs none of them, and must not open the
-    // database or a socket. See
-    // `infrastructure/services/secure_view/child.rs`.
-    if std::env::args_os().nth(1).as_deref()
-        == Some(std::ffi::OsStr::new(
-            oxicloud::infrastructure::services::secure_view::child::SUBCOMMAND,
-        ))
-    {
-        std::process::exit(oxicloud::infrastructure::services::secure_view::child::run());
+    // The server starts itself again under a hidden argument to read one
+    // untrusted file (draw a watermarked page of it, take its text) in a
+    // separate process with its own limits. First, before configuration,
+    // logging or a runtime: a helper needs none of them, and must not open
+    // the database or a socket. See
+    // `infrastructure/services/helper_process.rs`.
+    if let Some(code) = oxicloud::infrastructure::services::helper_process::run_if_asked() {
+        std::process::exit(code);
     }
 
     // ── Operator subcommand dispatch ─────────────────────────────────
@@ -1402,6 +1398,18 @@ async fn run(config: common::config::AppConfig) -> Result<(), Box<dyn std::error
             interfaces::api::handlers::ocm_handler::ocm_routes()
                 .with_state(app_state.clone())
                 .layer(access_log!("http::ocm")),
+        );
+
+        // The AI connector (M4): the address AI apps call, and the OAuth
+        // addresses through which a person lets one in. Mounted whatever
+        // `OXICLOUD_ENABLE_AI_CONNECTOR` says, as above: off means 404
+        // from the handlers. No session layer on purpose, and no session
+        // or app password opens `/mcp`; it takes only the credentials the
+        // connector hands out (`interfaces/mcp/door.rs`).
+        app = app.merge(
+            interfaces::mcp::mcp_routes()
+                .with_state(app_state.clone())
+                .layer(access_log!("http::mcp")),
         );
 
         app = app

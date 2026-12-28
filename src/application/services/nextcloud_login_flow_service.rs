@@ -501,7 +501,7 @@ fn prune_expired(state: &mut FlowState, ttl: Duration) {
     }
 }
 
-fn random_hex(len: usize) -> String {
+pub(crate) fn random_hex(len: usize) -> String {
     let mut bytes = vec![0u8; len.div_ceil(2)];
     rand_core::OsRng.fill_bytes(&mut bytes);
     let mut out = hex::encode(bytes);

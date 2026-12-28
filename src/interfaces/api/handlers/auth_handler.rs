@@ -2366,6 +2366,18 @@ pub async fn describe_pending_flow(
     State(state): State<Arc<AppState>>,
     axum::extract::Path(token): axum::extract::Path<String>,
 ) -> Result<Json<crate::application::dtos::user_dto::PendingFlowDto>, AppError> {
+    // An AI app's request first: it needs no Nextcloud compatibility.
+    if let Some(left) = state
+        .applications
+        .ai_connector_service
+        .request_expires_in(&token)
+    {
+        return Ok(Json(crate::application::dtos::user_dto::PendingFlowDto {
+            kind: "ai_connector".to_string(),
+            expires_in_secs: left.as_secs(),
+        }));
+    }
+
     let nextcloud = state.nextcloud.as_ref().ok_or_else(|| {
         AppError::new(
             axum::http::StatusCode::SERVICE_UNAVAILABLE,
@@ -2435,16 +2447,9 @@ pub async fn pending_flow_options(
     let profile =
         crate::application::services::nextcloud_client_profile::profile_for(client_ua.as_deref());
 
-    let presented = flow_browser_nonce(&headers, &token);
-    let claim = nextcloud
-        .login_flow
-        .claim_browser(&token, presented.as_deref());
+    let presented = cookie_auth::flow_browser_secret(&headers, &token);
+    let claim = nextcloud.login_flow.claim_browser(&token, presented);
     let browser_matches = matches!(claim, BrowserClaim::Claimed { .. } | BrowserClaim::Matches);
-    let set_cookie = match &claim {
-        BrowserClaim::Claimed { nonce } => Some(flow_cookie(&token, nonce)),
-        _ => None,
-    };
-
     let (drives, home_idx) = drives_and_home(&state, user.id).await?;
 
     let mut out: Vec<crate::application::dtos::user_dto::PendingFlowDriveDto> = drives
@@ -2485,12 +2490,13 @@ pub async fn pending_flow_options(
     // browser can never present, and every later request looks like a
     // different browser.
     let mut response = axum::response::IntoResponse::into_response(body);
-    if let Some(cookie) = set_cookie
-        && let Ok(value) = axum::http::HeaderValue::from_str(&cookie)
-    {
-        response
-            .headers_mut()
-            .append(axum::http::header::SET_COOKIE, value);
+    if let BrowserClaim::Claimed { nonce } = &claim {
+        cookie_auth::append_flow_cookie(
+            response.headers_mut(),
+            cookie_auth::PAIRING_FLOW_PATH,
+            &token,
+            nonce,
+        );
     }
     Ok(response)
 }
@@ -2540,21 +2546,6 @@ pub async fn deny_pending_flow(
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// The binding cookie for one flow.
-///
-/// `HttpOnly` and `SameSite=Lax`: the nonce is never read by script, and
-/// Lax still arrives on the top-level navigation that brings a user back
-/// from an IdP or an email link — which is exactly when the binding has to
-/// be presented.
-///
-/// Scoped to the flow endpoints so it is not sent anywhere else, and capped
-/// near the flow's own lifetime: a binding that outlived its flow would be a
-/// cookie with nothing left to protect.
-fn flow_cookie(token: &str, nonce: &str) -> String {
-    let name = format!("oxicloud_flow_{}", &token[..token.len().min(16)]);
-    format!("{name}={nonce}; Path=/api/auth/pending-flow; HttpOnly; SameSite=Lax; Max-Age=900")
-}
-
 /// The caller's default drive, and the drives they can reach.
 ///
 /// One home answer shared by the two pairing endpoints: the options
@@ -2591,22 +2582,6 @@ async fn drives_and_home(
         .await;
 
     Ok((drives, home_idx))
-}
-
-/// Read this flow's browser nonce from the cookie jar.
-///
-/// Named per flow so two concurrent pairings in one browser cannot
-/// overwrite each other's binding.
-fn flow_browser_nonce(headers: &axum::http::HeaderMap, token: &str) -> Option<String> {
-    let name = format!("oxicloud_flow_{}", &token[..token.len().min(16)]);
-    headers
-        .get(axum::http::header::COOKIE)?
-        .to_str()
-        .ok()?
-        .split(';')
-        .filter_map(|c| c.trim().split_once('='))
-        .find(|(k, _)| *k == name)
-        .map(|(_, v)| v.to_string())
 }
 
 /// POST /api/auth/pending-flow/{token}/grant — complete a pairing.
@@ -2660,10 +2635,8 @@ pub async fn grant_pending_flow(
         ));
     }
 
-    let presented = flow_browser_nonce(&headers, &token);
-    let claim = nextcloud
-        .login_flow
-        .claim_browser(&token, presented.as_deref());
+    let presented = cookie_auth::flow_browser_secret(&headers, &token);
+    let claim = nextcloud.login_flow.claim_browser(&token, presented);
     if matches!(claim, BrowserClaim::Mismatch) && !request.confirmed_other_browser {
         tracing::info!(
             target: "audit",

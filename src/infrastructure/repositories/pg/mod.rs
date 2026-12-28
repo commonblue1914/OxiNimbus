@@ -1,4 +1,5 @@
 mod address_book_pg_repository;
+pub mod ai_connector_pg_repository;
 pub mod antivirus_setting_pg_repository;
 mod app_password_pg_repository;
 pub mod blob_reference_sources;
