@@ -42,6 +42,8 @@
 #   - Viewer CAN read drive content (positive role-bundle check)
 #   - Non-member sees 404 on every member-mutation verb AND on
 #     GET /members (anti-enum: no existence leak)
+#   - The same refusals by grant id, `DELETE /api/grants/{id}`, each
+#     with a look at the members after it (Steps 16b, 25b, 29c)
 #
 # **Known gap** surfaced by Step 26d: today's folder rename uses
 # `Permission::Update`, which is in Editor's bundle. The plan
@@ -349,6 +351,100 @@ Content-Type: application/json
 { "role": "editor" }
 
 HTTP 400
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 16b — The same removal by grant id: DELETE /api/grants/{id}.
+#            That door deleted the grant first and asked the drive's
+#            rules after, so the refusal came back and the drive had
+#            lost its owner all the same. Each refusal below is
+#            therefore followed by a look at the members.
+# ─────────────────────────────────────────────────────────────
+GET {{base_url}}/api/drives/{{alice_shared_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$" count == 1
+[Captures]
+alice_owner_grant_id: jsonpath "$[0].id"
+
+DELETE {{base_url}}/api/grants/{{alice_owner_grant_id}}
+Authorization: Bearer {{alice_token}}
+
+HTTP 400
+
+GET {{base_url}}/api/drives/{{alice_shared_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$" count == 1
+jsonpath "$[0].id" == "{{alice_owner_grant_id}}"
+jsonpath "$[0].role" == "owner"
+
+# An owner whose own grant has ended does not make up for her: the drive
+# would be left to somebody who can't manage it. Both rows were counted.
+POST {{base_url}}/api/drives/{{alice_shared_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+Content-Type: application/json
+{ "subject": { "type": "user", "id": "{{admin_user_id}}" }, "role": "owner", "expires_at": 1000000000 }
+
+HTTP 201
+
+DELETE {{base_url}}/api/grants/{{alice_owner_grant_id}}
+Authorization: Bearer {{alice_token}}
+
+HTTP 400
+
+DELETE {{base_url}}/api/drives/{{alice_shared_drive_id}}/members/user/{{alice_user_id}}
+Authorization: Bearer {{alice_token}}
+
+HTTP 400
+
+# Nor can she be ended in place: still an owner, until a date long past.
+# Only a change to another role was checked.
+PATCH {{base_url}}/api/drives/{{alice_shared_drive_id}}/members/user/{{alice_user_id}}
+Authorization: Bearer {{alice_token}}
+Content-Type: application/json
+{ "role": "owner", "expires_at": 1000000000 }
+
+HTTP 400
+
+GET {{base_url}}/api/drives/{{alice_shared_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[?(@.subject.id=='{{alice_user_id}}')].role" == "owner"
+jsonpath "$[?(@.subject.id=='{{alice_user_id}}')].expires_at" not exists
+
+# The ended one can go: Alice remains.
+DELETE {{base_url}}/api/drives/{{alice_shared_drive_id}}/members/user/{{admin_user_id}}
+Authorization: Bearer {{alice_token}}
+
+HTTP 204
+
+# A personal drive's owner, by grant id: 405 as in Step 7, and still there.
+GET {{base_url}}/api/drives/{{admin_drive_id}}/members
+Authorization: Bearer {{admin_token}}
+
+HTTP 200
+[Captures]
+admin_owner_grant_id: jsonpath "$[0].id"
+
+DELETE {{base_url}}/api/grants/{{admin_owner_grant_id}}
+Authorization: Bearer {{admin_token}}
+
+HTTP 405
+
+GET {{base_url}}/api/drives/{{admin_drive_id}}/members
+Authorization: Bearer {{admin_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$" count == 1
+jsonpath "$[0].id" == "{{admin_owner_grant_id}}"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -727,6 +823,29 @@ Authorization: Bearer {{bob_token}}
 HTTP 403
 
 
+# 25b — Nor by grant id. This door answered with a refusal too, and
+#       removed the member anyway (see Step 16b). Dave, with no role on
+#       the drive, is Step 29c.
+GET {{base_url}}/api/drives/{{team_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Captures]
+carol_grant_id: jsonpath "$[?(@.subject.id=='{{carol_user_id}}')].id"
+
+DELETE {{base_url}}/api/grants/{{carol_grant_id}}
+Authorization: Bearer {{bob_token}}
+
+HTTP 403
+
+GET {{base_url}}/api/drives/{{team_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[?(@.subject.id=='{{carol_user_id}}')].role" == "owner"
+
+
 # ─────────────────────────────────────────────────────────────
 # Step 26 — Editor CANNOT edit drive members + CANNOT rename
 #           the drive (rename = PUT on the drive's root folder).
@@ -873,6 +992,42 @@ DELETE {{base_url}}/api/drives/{{team_drive_id}}/members/user/{{carol_user_id}}
 Authorization: Bearer {{dave_token}}
 
 HTTP 404
+
+
+# The same by grant id: 404, and Carol is still an owner.
+DELETE {{base_url}}/api/grants/{{carol_grant_id}}
+Authorization: Bearer {{dave_token}}
+
+HTTP 404
+
+GET {{base_url}}/api/drives/{{team_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[?(@.subject.id=='{{carol_user_id}}')].role" == "owner"
+
+
+# 29c-2 — An owner CAN remove a member by grant id. Carol goes and comes
+#         back, so the roster is what the next steps expect.
+DELETE {{base_url}}/api/grants/{{carol_grant_id}}
+Authorization: Bearer {{alice_token}}
+
+HTTP 204
+
+GET {{base_url}}/api/drives/{{team_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+
+HTTP 200
+[Asserts]
+jsonpath "$[*].subject.id" not contains "{{carol_user_id}}"
+
+POST {{base_url}}/api/drives/{{team_drive_id}}/members
+Authorization: Bearer {{alice_token}}
+Content-Type: application/json
+{ "subject": { "type": "user", "id": "{{carol_user_id}}" }, "role": "owner" }
+
+HTTP 201
 
 
 # 29d — Non-member GET members → 404 too (anti-enum: no member-list leak).

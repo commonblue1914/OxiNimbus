@@ -1,9 +1,10 @@
-use sqlx::{PgPool, Row};
+use sqlx::{PgPool, Row, postgres::PgRow};
 use std::sync::Arc;
 use uuid::Uuid;
 
+use super::transaction_utils::retry_on_deadlock;
 use crate::{
-    application::ports::share_ports::ShareStoragePort,
+    application::ports::share_ports::{LinkChange, ShareStoragePort},
     common::errors::DomainError,
     domain::entities::share::{DropLimits, Share, ShareItemType, SharePermission},
 };
@@ -65,7 +66,7 @@ impl SharePgRepository {
     /// Maps a [`sqlx::postgres::PgRow`] to the domain [`Share`] entity.
     /// Expects columns: id, item_id, item_name, item_type, token, password_hash,
     /// expires_at (derived from role_grants subquery), created_at, created_by, access_count.
-    fn row_to_entity(row: &sqlx::postgres::PgRow) -> Result<Share, DomainError> {
+    fn row_to_entity(row: &PgRow) -> Result<Share, DomainError> {
         let id: Uuid = row
             .try_get("id")
             .map_err(|e| DomainError::internal_error("Share", format!("Failed to read id: {e}")))?;
@@ -148,7 +149,9 @@ impl SharePgRepository {
             item_type,
             token,
             password_hash,
-            expires_at.map(|v| v as u64),
+            // A date before 1970 is long past. A bare cast would wrap it to
+            // the far future, and `Share::is_expired` would call it open.
+            expires_at.map(|v| v.max(0) as u64),
             created_at as u64,
             created_by,
             access_count as u64,
@@ -175,6 +178,98 @@ impl SharePgRepository {
             .map_err(|e| {
                 DomainError::internal_error("Share", format!("Failed to look up token: {e}"))
             })
+    }
+
+    /// One attempt at [`ShareStoragePort::change_link`], in a transaction of
+    /// its own. Answers the link as `share_columns!` reads it, or `None` if
+    /// there is no such link.
+    async fn write_change(
+        &self,
+        id: Uuid,
+        change: &LinkChange,
+    ) -> Result<Option<PgRow>, sqlx::Error> {
+        let big = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
+        let mut tx = self.db_pool.begin().await?;
+        let item_id: Option<String> = sqlx::query_scalar(
+            r#"
+            UPDATE storage.shares SET
+                password_hash = CASE WHEN $2 THEN $3 ELSE password_hash END,
+                max_downloads = CASE WHEN $4 THEN $5 ELSE max_downloads END
+            WHERE id = $1
+            RETURNING item_id
+            "#,
+        )
+        .bind(id)
+        .bind(change.password_hash.is_some())
+        .bind(change.password_hash.as_ref().and_then(Option::as_deref))
+        .bind(change.max_downloads.is_some())
+        .bind(change.max_downloads.flatten().map(i64::from))
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some(item_id) = item_id else {
+            return Ok(None);
+        };
+
+        // An upload-only link: its end date and limits are in its own row.
+        sqlx::query(
+            r#"
+            UPDATE storage.share_drops SET
+                expires_at      = COALESCE($2, expires_at),
+                max_file_bytes  = COALESCE($3, max_file_bytes),
+                max_total_bytes = CASE WHEN $4 THEN $5 ELSE max_total_bytes END,
+                max_files       = CASE WHEN $6 THEN $7 ELSE max_files END
+            WHERE share_id = $1
+            "#,
+        )
+        .bind(id)
+        .bind(change.expires_at)
+        .bind(change.max_file_bytes.map(big))
+        .bind(change.max_total_bytes.is_some())
+        .bind(change.max_total_bytes.flatten().map(big))
+        .bind(change.max_files.is_some())
+        .bind(
+            change
+                .max_files
+                .flatten()
+                .map(|v| i32::try_from(v).unwrap_or(i32::MAX)),
+        )
+        .execute(&mut *tx)
+        .await?;
+
+        // A read link: its end date is on the token's grant on its item.
+        // One made before the grant doors refused link tokens may hold more
+        // grants. Whether the link may have this date was decided for its
+        // own item, so the others are brought forward to an earlier date
+        // with it (ending a link ends all of it) and never pushed back. The
+        // id is parsed here: the column holds it as the client wrote it.
+        if let Some(expires_at) = change.expires_at {
+            let item = Uuid::parse_str(&item_id).map_err(|e| sqlx::Error::Decode(e.into()))?;
+            sqlx::query(
+                r#"
+                UPDATE storage.role_grants SET expires_at = $2
+                 WHERE subject_type = 'token' AND subject_id = $1
+                   AND (resource_id = $3 OR expires_at IS NULL OR expires_at > $2)
+                "#,
+            )
+            .bind(id)
+            .bind(expires_at)
+            .bind(item)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        let row = sqlx::query(concat!(
+            "SELECT ",
+            share_columns!(),
+            " FROM storage.shares s
+              LEFT JOIN storage.share_drops d ON d.share_id = s.id
+             WHERE s.id = $1"
+        ))
+        .bind(id)
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        Ok(Some(row))
     }
 
     /// Create an upload-only link: the share row and its limits, in one
@@ -238,47 +333,6 @@ impl SharePgRepository {
         tx.commit().await.map_err(db("commit"))?;
         self.find_share_by_id_for_user(share.id(), share.created_by())
             .await
-    }
-
-    /// Change an upload-only link's expiry and limits. `None` leaves a
-    /// field as it is; `Some(None)` clears an optional one.
-    pub async fn update_drop(
-        &self,
-        share_id: Uuid,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-        max_file_bytes: Option<u64>,
-        max_total_bytes: Option<Option<u64>>,
-        max_files: Option<Option<u32>>,
-    ) -> Result<(), DomainError> {
-        let big = |v: u64| i64::try_from(v).unwrap_or(i64::MAX);
-        sqlx::query(
-            r#"
-            UPDATE storage.share_drops SET
-                expires_at      = COALESCE($2, expires_at),
-                max_file_bytes  = COALESCE($3, max_file_bytes),
-                max_total_bytes = CASE WHEN $4 THEN $5 ELSE max_total_bytes END,
-                max_files       = CASE WHEN $6 THEN $7 ELSE max_files END
-            WHERE share_id = $1
-            "#,
-        )
-        .bind(share_id)
-        .bind(expires_at)
-        .bind(max_file_bytes.map(big))
-        .bind(max_total_bytes.is_some())
-        .bind(max_total_bytes.flatten().map(big))
-        .bind(max_files.is_some())
-        .bind(
-            max_files
-                .flatten()
-                .map(|v| i32::try_from(v).unwrap_or(i32::MAX)),
-        )
-        .execute(&*self.db_pool)
-        .await
-        .map_err(|e| {
-            tracing::error!("Database error updating drop: {}", e);
-            DomainError::internal_error("Share", format!("Failed to update drop: {e}"))
-        })?;
-        Ok(())
     }
 }
 
@@ -493,42 +547,20 @@ impl ShareStoragePort for SharePgRepository {
         rows.iter().map(Self::row_to_entity).collect()
     }
 
-    async fn update_share(&self, share: &Share) -> Result<Share, DomainError> {
-        let row = sqlx::query(
-            r#"
-            UPDATE storage.shares SET
-                item_name     = $2,
-                password_hash = $3,
-                access_count  = $4,
-                max_downloads = $5
-            WHERE id = $1
-            RETURNING
-                id, item_id, item_name, item_type, token, password_hash,
-                (SELECT MIN(EXTRACT(EPOCH FROM ag.expires_at)::BIGINT)
-                 FROM storage.role_grants ag
-                 WHERE ag.subject_type = 'token' AND ag.subject_id = storage.shares.id) AS expires_at,
-                created_at, created_by, access_count, max_downloads, download_count, permission
-            "#,
-        )
-        .bind(share.id())
-        .bind(share.item_name())
-        .bind(share.password_hash())
-        .bind(share.access_count() as i64)
-        .bind(share.max_downloads().map(i64::from))
-        .fetch_optional(&*self.db_pool)
-        .await
-        .map_err(|e| {
-            tracing::error!("Database error updating share: {}", e);
-            DomainError::internal_error("Share", format!("Failed to update share: {e}"))
-        })?;
-
-        match row {
-            Some(r) => Self::row_to_entity(&r),
-            None => Err(DomainError::not_found(
-                "Share",
-                format!("Share with ID {} not found for update", share.id()),
-            )),
-        }
+    async fn change_link(&self, id: Uuid, change: LinkChange) -> Result<Share, DomainError> {
+        // This locks the link and then its grant; what removes a grant (an
+        // item's delete, the clean-up of ended ones) locks them the other
+        // way round, because a trigger takes the link after it.
+        let row = retry_on_deadlock("shares.change_link", || self.write_change(id, &change))
+            .await
+            .map_err(|e| {
+                tracing::error!("Database error changing share: {}", e);
+                DomainError::internal_error("Share", format!("Failed to change share: {e}"))
+            })?
+            .ok_or_else(|| {
+                DomainError::not_found("Share", format!("Share with ID {id} not found for update"))
+            })?;
+        Self::row_to_entity(&row)
     }
 
     async fn find_shares_by_user(
@@ -570,5 +602,306 @@ impl ShareStoragePort for SharePgRepository {
             rows.iter().map(Self::row_to_entity).collect();
 
         Ok((shares?, total))
+    }
+}
+
+#[cfg(feature = "integration_tests")]
+// With the feature on, CI's `cargo test --tests` builds the lib as a plain
+// dependency of the `tests/` binaries, where these helpers look unused.
+#[allow(dead_code, unused_imports)]
+mod integration_tests {
+    //! What a change to a link writes, against a real database. Each test
+    //! owns its link (a fresh row on an item that need not exist) and reads
+    //! back only that one: these modules share one Postgres.
+    use super::*;
+    use crate::integration_test_support::test_db_url;
+    use chrono::{DateTime, Utc};
+    use sqlx::postgres::PgPoolOptions;
+
+    async fn pool() -> Arc<PgPool> {
+        Arc::new(
+            PgPoolOptions::new()
+                .max_connections(4)
+                .connect(&test_db_url())
+                .await
+                .expect("connect to integration-test PostgreSQL"),
+        )
+    }
+
+    async fn link(repo: &SharePgRepository, item: String) -> Share {
+        let link = Share::new(
+            item,
+            Some("report.txt".to_string()),
+            ShareItemType::File,
+            Uuid::new_v4(),
+            None,
+        )
+        .unwrap();
+        repo.save_share(&link).await.expect("seed link")
+    }
+
+    /// An upload-only link with a password, 10 bytes a file and 50 in all.
+    async fn drop_link(repo: &SharePgRepository) -> Share {
+        let link = Share::new(
+            Uuid::new_v4().to_string(),
+            Some("Inbox".to_string()),
+            ShareItemType::Folder,
+            Uuid::new_v4(),
+            Some("hash".to_string()),
+        )
+        .unwrap()
+        .with_permission(SharePermission::UploadOnly);
+        let limits = DropLimits {
+            max_file_bytes: 10,
+            max_total_bytes: Some(50),
+            max_files: None,
+            bytes_received: 0,
+            files_received: 0,
+        };
+        repo.save_drop_share(&link, &limits, None)
+            .await
+            .expect("seed drop")
+    }
+
+    async fn seed_grant(pool: &PgPool, link: &Share, item: Uuid, ends: Option<DateTime<Utc>>) {
+        sqlx::query(
+            "INSERT INTO storage.role_grants
+               (subject_type, subject_id, resource_type, resource_id, role, granted_by, expires_at)
+             VALUES ('token', $1, 'file', $2, 'viewer', $3, $4)",
+        )
+        .bind(link.id())
+        .bind(item)
+        .bind(link.created_by())
+        .bind(ends)
+        .execute(pool)
+        .await
+        .expect("seed grant");
+    }
+
+    /// `d` days from a fixed moment far ahead, so no test link has ended.
+    fn day(d: i64) -> Option<DateTime<Utc>> {
+        DateTime::from_timestamp(4_000_000_000 + d * 86_400, 0)
+    }
+
+    /// Found in review, 2026-12: a change wrote the whole row back as it had
+    /// read it, so a second change that did not mention the password took
+    /// off the one stored in between, on a drive that demands one.
+    #[tokio::test]
+    async fn a_change_writes_only_what_it_sets() {
+        let pool = pool().await;
+        let repo = SharePgRepository::new(pool.clone());
+        let id = link(&repo, Uuid::new_v4().to_string()).await.id();
+
+        let set = repo
+            .change_link(
+                id,
+                LinkChange {
+                    password_hash: Some(Some("hash".to_string())),
+                    max_downloads: Some(Some(3)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            (set.password_hash(), set.max_downloads()),
+            (Some("hash"), Some(3))
+        );
+
+        let untouched = repo.change_link(id, LinkChange::default()).await.unwrap();
+        assert_eq!(untouched.password_hash(), Some("hash"));
+        assert_eq!(untouched.max_downloads(), Some(3));
+        assert_eq!(untouched.item_name(), Some("report.txt"));
+
+        let uncapped = repo
+            .change_link(
+                id,
+                LinkChange {
+                    max_downloads: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(uncapped.password_hash(), Some("hash"));
+        assert_eq!(uncapped.max_downloads(), None);
+
+        let open = repo
+            .change_link(
+                id,
+                LinkChange {
+                    password_hash: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(open.password_hash(), None);
+
+        repo.delete_share_for_user(id, open.created_by())
+            .await
+            .expect("cleanup");
+    }
+
+    /// Found in review, 2026-12: a change was two writes, so an error in the
+    /// second left the first in place: a link without its password, or with
+    /// its download limit gone, and none of the end date it was allowed for.
+    /// The limit of 0 stands in for any such error: the service refuses it,
+    /// and here the table does.
+    #[tokio::test]
+    async fn a_change_that_fails_leaves_the_link_as_it_was() {
+        let repo = SharePgRepository::new(pool().await);
+        let id = drop_link(&repo).await.id();
+        let refused = repo
+            .change_link(
+                id,
+                LinkChange {
+                    password_hash: Some(None),
+                    max_total_bytes: Some(Some(0)),
+                    ..Default::default()
+                },
+            )
+            .await;
+        assert!(refused.is_err());
+        let after = repo.change_link(id, LinkChange::default()).await.unwrap();
+        assert_eq!(after.password_hash(), Some("hash"));
+        assert_eq!(after.drop_limits().unwrap().max_total_bytes, Some(50));
+
+        repo.delete_share_for_user(id, after.created_by())
+            .await
+            .expect("cleanup");
+    }
+
+    /// The end date and limits of an upload-only link are beside the link,
+    /// and only what the change sets is written.
+    #[tokio::test]
+    async fn a_change_reaches_the_limits_of_an_upload_only_link() {
+        let repo = SharePgRepository::new(pool().await);
+        let id = drop_link(&repo).await.id();
+        let changed = repo
+            .change_link(
+                id,
+                LinkChange {
+                    expires_at: day(1),
+                    max_files: Some(Some(7)),
+                    max_total_bytes: Some(None),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        let limits = changed.drop_limits().unwrap();
+        assert_eq!(
+            (
+                limits.max_file_bytes,
+                limits.max_total_bytes,
+                limits.max_files
+            ),
+            (10, None, Some(7))
+        );
+        assert_eq!(changed.expires_at(), day(1).map(|d| d.timestamp() as u64));
+        assert_eq!(changed.password_hash(), Some("hash"));
+
+        repo.delete_share_for_user(id, changed.created_by())
+            .await
+            .expect("cleanup");
+    }
+
+    /// Found in review, 2026-12: a change takes the link and then its grant,
+    /// and whatever removes a grant takes them the other way round. When
+    /// they met, PostgreSQL ended the change and the caller got an error.
+    #[tokio::test]
+    async fn a_change_that_meets_the_grants_removal_is_tried_again() {
+        let pool = pool().await;
+        let repo = Arc::new(SharePgRepository::new(pool.clone()));
+        let item = Uuid::new_v4();
+        let link = link(&repo, item.to_string()).await;
+        seed_grant(&pool, &link, item, day(0)).await;
+
+        let mut other = pool.begin().await.unwrap();
+        sqlx::query("UPDATE storage.role_grants SET granted_at = granted_at WHERE subject_id = $1")
+            .bind(link.id())
+            .execute(&mut *other)
+            .await
+            .expect("take the grant");
+        let change = LinkChange {
+            expires_at: day(3),
+            ..Default::default()
+        };
+        let (writer, id) = (repo.clone(), link.id());
+        let changing = tokio::spawn(async move { writer.change_link(id, change).await });
+        // Long enough for the change to hold the link and wait for the
+        // grant. On a slower machine nothing meets and the test proves
+        // nothing, but it does not fail.
+        tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+        let _ = sqlx::query("UPDATE storage.shares SET item_name = item_name WHERE id = $1")
+            .bind(link.id())
+            .execute(&mut *other)
+            .await;
+        drop(other);
+
+        let changed = changing.await.unwrap().expect("the change is stored");
+        assert_eq!(changed.expires_at(), day(3).map(|d| d.timestamp() as u64));
+
+        repo.delete_share_for_user(link.id(), link.created_by())
+            .await
+            .expect("cleanup");
+    }
+
+    /// Found in review, 2026-12: the end date of a link went to every grant
+    /// its token holds, while only the link's own item had been checked. A
+    /// second grant dates from before the grant doors refused tokens. Such
+    /// a link still closes at the earliest of its dates, and the answer
+    /// says so rather than repeat the date that was asked for.
+    #[tokio::test]
+    async fn a_later_end_date_goes_to_the_links_own_item_only() {
+        let pool = pool().await;
+        let repo = SharePgRepository::new(pool.clone());
+        let (own, other, endless) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+        // As a client may write it: the column keeps the id as it came.
+        let link = link(&repo, own.to_string().to_uppercase()).await;
+        for (item, ends) in [(own, day(0)), (other, day(0)), (endless, None)] {
+            seed_grant(&pool, &link, item, ends).await;
+        }
+        let ends = async |item: Uuid| -> Option<DateTime<Utc>> {
+            sqlx::query_scalar(
+                "SELECT expires_at FROM storage.role_grants
+                  WHERE subject_type = 'token' AND subject_id = $1 AND resource_id = $2",
+            )
+            .bind(link.id())
+            .bind(item)
+            .fetch_one(&*pool)
+            .await
+            .expect("grant row")
+        };
+        let set = async |d: i64| {
+            let change = LinkChange {
+                expires_at: day(d),
+                ..Default::default()
+            };
+            repo.change_link(link.id(), change)
+                .await
+                .unwrap()
+                .expires_at()
+        };
+        let secs = |d: i64| day(d).map(|ends| ends.timestamp() as u64);
+
+        // Later: the other grant stays where it was, and the one without an
+        // end date gets this one, which is earlier than never.
+        assert_eq!(set(5).await, secs(0));
+        assert_eq!(
+            (ends(own).await, ends(other).await, ends(endless).await),
+            (day(5), day(0), day(5))
+        );
+        // Earlier than all of them: ending a link ends all of it.
+        assert_eq!(set(-5).await, secs(-5));
+        assert_eq!(
+            (ends(own).await, ends(other).await, ends(endless).await),
+            (day(-5), day(-5), day(-5))
+        );
+
+        repo.delete_share_for_user(link.id(), link.created_by())
+            .await
+            .expect("cleanup");
     }
 }

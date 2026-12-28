@@ -725,6 +725,7 @@ HURL_FILES=( \
   # default back; after the other share scenarios so a failure midway
   # cannot close the links they depend on.
   "$API_DIR/link_controls_and_drops.hurl" \
+  "$API_DIR/link_changes.hurl" \
   "$API_DIR/permissions.hurl" \
   "$API_DIR/grants.hurl" \
   "$API_DIR/grant_cleanup.hurl" \
@@ -768,6 +769,9 @@ HURL_FILES=( \
   # departed user's drives to a successor (the admin by default), so the
   # fixtures' files end up in the admin's drive list, not deleted.
   "$API_DIR/owner_departure.hurl" \
+  # Every door that can take the last active owner off a shared drive. Own
+  # users, groups and drives, deleted at the end.
+  "$API_DIR/drives_active_owner.hurl" \
   "$API_DIR/admin_role_hierarchy.hurl" \
   "$API_DIR/gate_matrix.hurl" \
   "$API_DIR/dto_shape_regression_guards.hurl" \

@@ -54,6 +54,8 @@
 #      NO ring; the right password does.
 #   7. The ring APPENDS — after unlocking a second share the
 #      first still works.
+#   7b. Ending the shares by their end date closes them at once, and
+#      a later date opens them again at once.
 #   8. Revoking the shares kills access even though the ring
 #      still names them: authority lives in the grant, not the
 #      cookie.
@@ -760,6 +762,98 @@ cookie "oxi_shares" exists
 #     shares is the entire reason it is a ring and not one cookie
 #     per share.
 # ─────────────────────────────────────────────────────────────
+GET {{base_url}}/api/files/{{inside_file_id}}
+
+HTTP 200
+
+
+GET {{base_url}}/api/files/{{inside_file_id}}/thumbnail/preview
+
+HTTP 200
+
+
+# ─────────────────────────────────────────────────────────────
+# 7b — An end date in the past ends a share as surely as deleting
+#      it, and as soon. The date is written on the token's grant,
+#      by the share repository and not by the engine that caches
+#      its answers per grant, so the service has to flush them
+#      (`update_shared_link`). It did not always: the visitor below
+#      loaded this thumbnail a few requests ago, and went on seeing
+#      it until the cached answer ran out, 30 s later. The same goes
+#      for the way back.
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/auth/login
+Content-Type: application/json
+{ "username": "{{username}}", "password": "{{password}}" }
+
+HTTP 200
+[Captures]
+admin_token: jsonpath "$.access_token"
+
+
+PUT {{base_url}}/api/shares/{{open_share_id}}
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "expires_at": 1000000000 }
+
+HTTP 200
+
+
+PUT {{base_url}}/api/shares/{{pw_share_id}}
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "expires_at": 1000000000 }
+
+HTTP 200
+
+
+POST {{base_url}}/api/auth/logout
+Authorization: Bearer {{admin_token}}
+
+HTTP 200
+
+
+GET {{base_url}}/api/auth/me
+
+HTTP 403
+
+
+GET {{base_url}}/api/files/{{inside_file_id}}/thumbnail/preview
+
+HTTP 404
+
+
+POST {{base_url}}/api/auth/login
+Content-Type: application/json
+{ "username": "{{username}}", "password": "{{password}}" }
+
+HTTP 200
+[Captures]
+admin_token: jsonpath "$.access_token"
+
+
+PUT {{base_url}}/api/shares/{{open_share_id}}
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "expires_at": 33000000000 }
+
+HTTP 200
+
+
+PUT {{base_url}}/api/shares/{{pw_share_id}}
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "expires_at": 33000000000 }
+
+HTTP 200
+
+
+POST {{base_url}}/api/auth/logout
+Authorization: Bearer {{admin_token}}
+
+HTTP 200
+
+
 GET {{base_url}}/api/files/{{inside_file_id}}
 
 HTTP 200

@@ -506,7 +506,7 @@ against the same table.
 | Remove sole owner of personal drive | Refuse. The only deletion path for a personal drive is user-deletion via cascade. |
 | Delete personal drive | Refuse from the API. Only ON DELETE CASCADE (user deletion) drops it. |
 | Rename personal or shared drive | Allowed for any owner-role caller. The drive's display name lives on its root folder (§3) — rename via `PATCH /api/folders/<root_folder_id>`, not a drive-specific endpoint. |
-| Remove last owner of shared drive | Refuse — drive must always have ≥1 owner. App-layer check on `DELETE FROM role_grants WHERE resource_type='drive' AND resource_id=$drive AND role='owner'`. |
+| Remove last owner of shared drive | Refuse — drive must always have ≥1 active owner (`docs/architecture/owner-departure.md` § What an active owner is). App-layer check on `DELETE FROM role_grants WHERE resource_type='drive' AND resource_id=$drive AND role='owner'`. |
 
 ### 7. Quota model
 
@@ -751,7 +751,7 @@ Enforcement points (one place per policy — single grep target):
 |---|---|
 | `forbid_sharing` | `grant_handler` — `create_grant` before a recipient is provisioned, and `write_role`, where `POST /api/grants` and `PUT /api/grants/role` both write a grant on a file or folder |
 | `forbid_external_sharing` | `grant_handler` (`create_grant` for an email address, `write_role` for a user, both grant doors) and `DriveManagementService::set_member_role` (Drive resource + the membership endpoints) |
-| `forbid_public_links` | `share_service::create_shared_link` and `grant_handler::write_role` (when subject is `Token`). A link token is refused as a grant subject, and as a drive member, even with the policy off (`refuse_link_token_grant`): the link rules live at `/api/shares` |
+| `forbid_public_links` | `share_service::require_link_allowed` (a new link, and a change that opens an existing one wider) and `grant_handler::write_role` (when subject is `Token`). A link token is refused as a grant subject, and as a drive member, even with the policy off (`refuse_link_token_grant`): the link rules live at `/api/shares` |
 | `forbid_cross_drive_move` | `file_management_service::move_file_with_perms` and `folder_service::move_folder_with_perms` — refuse when `src.drive_id != dst.drive_id` |
 | `forbid_owner_role_change` | `DriveManagementService::set_member_role` (refuses Owner-role writes + demotions of current Owners) and `::remove_member` (refuses removals of Owners) — non-admin callers only |
 | `read_only` | `PgAclEngine::check_inner` — every permission except `Read` is refused on File/Folder/Drive resources in the drive (compliance-grade freeze). Background trash-retention purge (`trash_db_repository::delete_expired_bulk`) filters out read-only drives at SELECT time so the JVM-side gate has a matching database-side gate: neither surface can mutate a frozen drive. Cached in `drive_policies_cache` (30 s TTL, invalidated on every policy PATCH). Admin escape hatch remains via `admin_guard` on `PATCH /api/drives/{id}/policies` — bypasses `authz.require` so admin can always un-freeze. |

@@ -138,6 +138,41 @@ pub struct UpdateShareDto {
     pub max_files: Option<Option<u32>>,
 }
 
+impl UpdateShareDto {
+    /// Whether this change opens `link` wider than it is now: a later end
+    /// date, no password where there was one, or a higher or removed limit.
+    ///
+    /// Such a change is held to what a new link would need
+    /// (`ShareService::require_link_allowed`). A change that only narrows
+    /// the link, or replaces its password, is not.
+    pub fn widens(&self, link: &Share) -> bool {
+        let drop = link.drop_limits();
+        // Compared as dates, not as whole seconds: rounding the request
+        // down would let a link creep forward a fraction at a time.
+        raises(
+            link.expires_at().map(epoch_to_datetime),
+            self.expires_at.map(Some),
+        ) || (link.has_password() && self.password.as_deref() == Some(""))
+            || raises(link.max_downloads(), self.max_downloads)
+            || raises(
+                drop.map(|d| d.max_file_bytes),
+                self.max_file_bytes.map(Some),
+            )
+            || raises(drop.and_then(|d| d.max_total_bytes), self.max_total_bytes)
+            || raises(drop.and_then(|d| d.max_files), self.max_files)
+    }
+}
+
+/// Whether `requested` lifts the limit `current`. For both, an inner `None`
+/// is "no limit", the widest there is; an absent request changes nothing.
+fn raises<T: PartialOrd>(current: Option<T>, requested: Option<Option<T>>) -> bool {
+    match (current, requested) {
+        (None, _) | (_, None) => false,
+        (Some(_), Some(None)) => true,
+        (Some(current), Some(Some(requested))) => requested > current,
+    }
+}
+
 pub(crate) fn present_option<'de, T, D>(deserializer: D) -> Result<Option<T>, D::Error>
 where
     T: Deserialize<'de>,
@@ -183,6 +218,101 @@ impl ShareDto {
 #[cfg(test)]
 mod tests {
     use super::UpdateShareDto;
+    use crate::domain::entities::share::{DropLimits, Share, ShareItemType, SharePermission};
+    use uuid::Uuid;
+
+    fn link() -> Share {
+        Share::new(
+            Uuid::nil().to_string(),
+            None,
+            ShareItemType::Folder,
+            Uuid::nil(),
+            None,
+        )
+        .unwrap()
+    }
+
+    fn widens(link: &Share, change: &str) -> bool {
+        serde_json::from_str::<UpdateShareDto>(change)
+            .unwrap()
+            .widens(link)
+    }
+
+    /// Reported 2026-12: a link that had ended could be given a new end
+    /// date where a new link was refused, because a change to a link met
+    /// only two of the rules a new one meets. What counts as opening a
+    /// link wider is decided here, one line per control.
+    #[test]
+    fn a_change_that_opens_a_read_link_wider_is_told_from_one_that_narrows_it() {
+        let limited = link()
+            .with_expires_at(Some(1_000))
+            .with_max_downloads(Some(3))
+            .with_password(Some("hash".to_string()));
+        for wider in [
+            r#"{"expires_at":1001}"#,
+            r#"{"expires_at":"1970-01-01T00:16:40.5Z"}"#,
+            r#"{"max_downloads":4}"#,
+            r#"{"max_downloads":null}"#,
+            r#"{"password":""}"#,
+            // One widening part is enough, whatever comes with it.
+            r#"{"expires_at":1,"max_downloads":null}"#,
+        ] {
+            assert!(widens(&limited, wider), "{wider}");
+        }
+        for not_wider in [
+            "{}",
+            r#"{"expires_at":1000}"#,
+            r#"{"expires_at":999,"max_downloads":3,"password":"another"}"#,
+            r#"{"max_downloads":2}"#,
+            // `null` is read as "not mentioned" for these two.
+            r#"{"expires_at":null,"password":null}"#,
+        ] {
+            assert!(!widens(&limited, not_wider), "{not_wider}");
+        }
+        // Nothing opens a link that has no limit any wider.
+        for change in [
+            r#"{"expires_at":33000000000}"#,
+            r#"{"max_downloads":1000}"#,
+            r#"{"max_downloads":null}"#,
+            r#"{"password":""}"#,
+        ] {
+            assert!(!widens(&link(), change), "{change}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_opens_an_upload_only_link_wider_is_told_from_one_that_narrows_it() {
+        let limits = |max_total_bytes, max_files| DropLimits {
+            max_file_bytes: 40,
+            max_total_bytes,
+            max_files,
+            bytes_received: 0,
+            files_received: 0,
+        };
+        let drop = |l| {
+            link()
+                .with_permission(SharePermission::UploadOnly)
+                .with_drop_limits(Some(l))
+        };
+        let limited = drop(limits(Some(100), Some(4)));
+        for wider in [
+            r#"{"max_file_bytes":41}"#,
+            r#"{"max_total_bytes":101}"#,
+            r#"{"max_total_bytes":null}"#,
+            r#"{"max_files":5}"#,
+            r#"{"max_files":null}"#,
+        ] {
+            assert!(widens(&limited, wider), "{wider}");
+        }
+        assert!(!widens(
+            &limited,
+            r#"{"max_file_bytes":40,"max_total_bytes":99,"max_files":4}"#
+        ));
+        assert!(!widens(
+            &drop(limits(None, None)),
+            r#"{"max_total_bytes":5,"max_files":5}"#
+        ));
+    }
 
     #[test]
     fn update_share_dto_keeps_absent_null_and_number_apart() {

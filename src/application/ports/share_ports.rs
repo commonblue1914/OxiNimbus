@@ -63,6 +63,26 @@ pub trait ShareUseCase: Send + Sync + 'static {
     async fn register_shared_link_access(&self, token: &str) -> Result<(), DomainError>;
 }
 
+/// The parts of a link that one change sets. For each, `None` is "not part
+/// of this change" and an inner `None` clears the value.
+///
+/// Parts and not a whole [`Share`], because a row read earlier and written
+/// back undoes what another request stored in between: a change that did not
+/// mention the password could take off the one just set, where the drive
+/// demands one.
+///
+/// [`Share`]: crate::domain::entities::share::Share
+#[derive(Debug, Clone, Default)]
+pub struct LinkChange {
+    pub password_hash: Option<Option<String>>,
+    pub max_downloads: Option<Option<u32>>,
+    pub expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// The last three are an upload-only link's.
+    pub max_file_bytes: Option<u64>,
+    pub max_total_bytes: Option<Option<u64>>,
+    pub max_files: Option<Option<u32>>,
+}
+
 pub trait ShareStoragePort: Send + Sync + 'static {
     async fn save_share(
         &self,
@@ -94,32 +114,27 @@ pub trait ShareStoragePort: Send + Sync + 'static {
         user_id: Uuid,
     ) -> Result<Vec<crate::domain::entities::share::Share>, DomainError>;
 
-    async fn update_share(
+    /// Write what a change to a link sets, all of it or nothing, and answer
+    /// the link as it is then. The caller flushes the permission engine's
+    /// grant cache when the end date changed.
+    ///
+    /// All or nothing, because the change was allowed as a whole: more
+    /// downloads may be fine only together with the new end date.
+    async fn change_link(
         &self,
-        share: &crate::domain::entities::share::Share,
+        id: Uuid,
+        change: LinkChange,
     ) -> Result<crate::domain::entities::share::Share, DomainError>;
 
     /// Atomically bump a link's access counter (public share landing).
     /// Returns the number of rows updated — 0 means "no live share for
     /// this token" (missing OR expired).
     ///
-    /// The default is the legacy read-modify-write (kept for test mocks);
-    /// `SharePgRepository` overrides it with a single `UPDATE … SET
-    /// access_count = access_count + 1`, replacing 2 correlated-subquery
-    /// round-trips per anonymous visit with 1 and removing the lost-update
-    /// race between concurrent visitors (benches/SHARE-ACCESS.md).
-    async fn increment_access_count(&self, token: &str) -> Result<u64, DomainError> {
-        let share = match self.find_share_by_token(token).await {
-            Ok(s) => s,
-            Err(e) if e.kind == crate::common::errors::ErrorKind::NotFound => return Ok(0),
-            Err(e) => return Err(e),
-        };
-        if share.is_expired() {
-            return Ok(0);
-        }
-        self.update_share(&share.increment_access_count()).await?;
-        Ok(1)
-    }
+    /// `SharePgRepository` does it with a single `UPDATE … SET
+    /// access_count = access_count + 1`: one round-trip per anonymous
+    /// visit, and no lost update between concurrent visitors
+    /// (benches/SHARE-ACCESS.md).
+    async fn increment_access_count(&self, token: &str) -> Result<u64, DomainError>;
 
     /// Consume one download from this link's allowance.
     ///

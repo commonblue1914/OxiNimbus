@@ -62,17 +62,18 @@ Nothing moves. `OwnerDepartureService::set_active` gives the successor:
   (`file_versions_settle` reads the drive's one user owner). A second
   drive owner would split the accounting; a folder grant gives the same
   access (owner cascades to everything below) and charges nobody;
-- an **owner grant on every shared drive** the user owns with no other
-  active owner — no active user holding the owner role on it, directly or
-  through any group (the group walk goes down from the granted group, so
-  it never visits every user of the tenant).
+- an **owner grant on every shared drive** the user owns, in their own name
+  or through a group, that has no other
+  [active owner](#what-an-active-owner-is).
 
 Each grant this creates, or upgrades from a lesser role, is recorded in
 `storage.owner_departure_grants` with the role and expiry it had before.
 **Reactivation takes back exactly those**: a created grant is deleted, an
 upgraded one gets its old role and expiry back. A grant someone changed
 in the meantime (revoked, re-scoped, given an expiry) no longer matches
-the record and is left as they left it.
+the record and is left as they left it. So is a grant on a shared drive
+that would have no [active owner](#what-an-active-owner-is) without it: the
+user was taken off the drive while away, and the custodian stays its owner.
 
 Custody passes on. When a custodian is deactivated or deleted, the
 custody they hold for other departed users goes to their own successor,
@@ -82,6 +83,38 @@ reactivation still takes it back.
 The record table is tenant-scoped like every other (RLS
 `tenant_isolation`, composite foreign keys to `auth.users (id,
 tenant_id)`, cascading when either user is deleted).
+
+## What an active owner is
+
+A shared drive always keeps at least one **active owner**: an owner grant
+that has not ended and that an active account can use — the user it names,
+or any member of the group it names, however deeply nested. A deactivated
+account, a group with nobody active in it and an id that names nobody keep
+their row but do not count. The built-in Internal group counts while the
+tenant has an active internal user.
+
+One query answers this for every door that can take an owner away
+(`src/infrastructure/repositories/pg/drive_owners.rs`):
+
+| Change | If no active owner would be left |
+|---|---|
+| Deactivate or delete a user (this page) | The successor becomes an owner |
+| Reactivate a user | The custodian stays an owner |
+| Remove, demote or end a drive member, by drive or by grant id | Refused (400, `last_owner`) |
+| Remove a member from a group | Refused (409, `last_active_drive_owner`) |
+| Delete a group | Refused (409, `sole_drive_owner`) |
+| Create a shared drive | Refused (400, `owner_group_empty` or `owner_not_active`) |
+
+Each change to an existing drive is one transaction: lock the drives, write,
+ask, and give up if the answer is no (a departure asks with the user left
+out, then writes). The lock is what makes two owners leaving at the same
+moment safe; asking before the write, unlocked, lets each count the other.
+Any new way to lose an owner has to do the same.
+
+Not covered: an owner grant with an end date in the **future** counts until
+that date. If it was the last one, the drive has no active owner from then
+on, and a server administrator has to name a new one
+(`POST /api/admin/drives/{id}/members`).
 
 ## Delete and "transfer now": handover
 
@@ -105,7 +138,7 @@ earlier when someone else departed — is moved:
    then list and revoke them. A link never depended on its creator, so it
    keeps working throughout.
 
-Shared drives the user alone owned get the successor as an owner for
+Shared drives left with no other active owner get the successor as an owner for
 good (delete only), and custody the user held passes on (delete only).
 Custody given at deactivation on the personal root folders is released:
 owning the drive supersedes it.

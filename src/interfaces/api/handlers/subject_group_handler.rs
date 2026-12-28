@@ -423,6 +423,7 @@ pub async fn update_group(
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "The caller administers nothing, or group is virtual", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group not found", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 409, description = "The group is the last active owner of a shared drive", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
     operation_id = "subject_group_delete"
@@ -557,6 +558,7 @@ pub async fn add_member(
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "The caller administers nothing, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group or member not found", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 409, description = "The last active owner of a shared drive would be removed", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
     operation_id = "subject_group_remove_user_member"
@@ -585,6 +587,7 @@ pub async fn remove_user_member(
         (status = 401, description = "Unauthorized", body = crate::interfaces::errors::ApiErrorBody),
         (status = 403, description = "The caller administers nothing, or virtual group", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "Group or member not found", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 409, description = "The last active owner of a shared drive would be removed", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "groups",
     operation_id = "subject_group_remove_group_member"

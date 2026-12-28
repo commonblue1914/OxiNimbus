@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
-use sqlx::PgPool;
+use sqlx::{Connection, PgPool};
 use uuid::Uuid;
 
 use crate::application::ports::owner_departure_ports::{
@@ -23,6 +23,7 @@ use crate::application::ports::owner_departure_ports::{
 use crate::common::errors::DomainError;
 use crate::domain::services::authorization::Subject;
 use crate::infrastructure::repositories::pg::DrivePgRepository;
+use crate::infrastructure::repositories::pg::drive_owners;
 use crate::infrastructure::repositories::pg::pg_error;
 use crate::infrastructure::services::pg_acl_engine::PgAclEngine;
 
@@ -205,51 +206,18 @@ impl OwnerDeparturePort for OwnerDeparturePgRepository {
         tx: &mut PgTx<'_>,
         user_id: Uuid,
     ) -> Result<Vec<Uuid>, DomainError> {
-        // "Another active owner": an owner grant, not expired, held by an
-        // active user other than this one — directly, or as a transitive
-        // member of a group holding it. The group walk goes DOWN from the
-        // one granted group (`storage.caller_group_ids` walks up from a
-        // user, which would mean visiting every user of the tenant).
-        sqlx::query_scalar(
-            "SELECT g.resource_id
-               FROM storage.role_grants g
-               JOIN storage.drives d
-                 ON d.id = g.resource_id AND d.tenant_id = g.tenant_id
-              WHERE g.resource_type = 'drive' AND g.role = 'owner'
-                AND g.subject_type = 'user' AND g.subject_id = $1
-                AND d.kind = 'shared'
-                AND NOT EXISTS (
-                    SELECT 1
-                      FROM storage.role_grants o
-                     WHERE o.resource_type = 'drive' AND o.resource_id = g.resource_id
-                       AND o.role = 'owner'
-                       AND (o.expires_at IS NULL OR o.expires_at > NOW())
-                       AND (
-                            (o.subject_type = 'user' AND o.subject_id <> $1
-                             AND EXISTS (SELECT 1 FROM auth.users u
-                                          WHERE u.id = o.subject_id AND u.active))
-                         OR (o.subject_type = 'group' AND EXISTS (
-                                WITH RECURSIVE groups(id) AS (
-                                    SELECT o.subject_id
-                                    UNION
-                                    SELECT m.member_group_id
-                                      FROM auth.subject_group_members m
-                                      JOIN groups ON m.group_id = groups.id
-                                     WHERE m.member_group_id IS NOT NULL
-                                )
-                                SELECT 1
-                                  FROM auth.subject_group_members m
-                                  JOIN groups ON m.group_id = groups.id
-                                  JOIN auth.users u ON u.id = m.member_user_id
-                                 WHERE u.active AND u.id <> $1))
-                       )
-                )
-              ORDER BY g.resource_id",
-        )
-        .bind(user_id)
-        .fetch_all(&mut **tx)
-        .await
-        .map_err(|e| Self::map_err("sole-owned shared drives", e))
+        // Locked before the question is asked: a co-owner removed, or
+        // deactivated, at this same moment must not count for this user
+        // while this user counts for them.
+        let owned = drive_owners::owned_by_user(tx, user_id)
+            .await
+            .map_err(|e| Self::map_err("owned shared drives", e))?;
+        drive_owners::lock(tx, &owned)
+            .await
+            .map_err(|e| Self::map_err("lock owned shared drives", e))?;
+        drive_owners::without_active_owner(tx, &owned, Some(user_id))
+            .await
+            .map_err(|e| Self::map_err("sole-owned shared drives", e))
     }
 
     async fn grant_owner(
@@ -334,10 +302,24 @@ impl OwnerDeparturePort for OwnerDeparturePgRepository {
               WHERE {AS_LEFT}"
         );
 
+        let drives: Vec<Uuid> = records
+            .iter()
+            .filter(|r| r.3 == "drive")
+            .map(|r| r.4)
+            .collect();
+        drive_owners::lock(tx, &drives)
+            .await
+            .map_err(|e| Self::map_err("lock drives in custody", e))?;
+
         let mut restored = Vec::new();
         for (_, grant_id, successor, kind, resource_id, previous_role, previous_expires_at) in
             records
         {
+            // Undone alone if the drive needs this grant.
+            let mut step = tx
+                .begin()
+                .await
+                .map_err(|e| Self::map_err("release custody", e))?;
             let done = match previous_role {
                 None => {
                     sqlx::query(&delete_sql)
@@ -345,7 +327,7 @@ impl OwnerDeparturePort for OwnerDeparturePgRepository {
                         .bind(successor)
                         .bind(&kind)
                         .bind(resource_id)
-                        .execute(&mut **tx)
+                        .execute(&mut *step)
                         .await
                 }
                 Some(role) => {
@@ -356,11 +338,30 @@ impl OwnerDeparturePort for OwnerDeparturePgRepository {
                         .bind(resource_id)
                         .bind(role)
                         .bind(previous_expires_at)
-                        .execute(&mut **tx)
+                        .execute(&mut *step)
                         .await
                 }
             }
             .map_err(|e| Self::map_err("release custody", e))?;
+            // The user may have been taken off the drive while away. Then
+            // coming back does not make them its owner, and the custodian
+            // may be the only one left: they stay, for good, since the
+            // record is gone.
+            if kind == "drive"
+                && done.rows_affected() > 0
+                && !drive_owners::without_active_owner(&mut step, &[resource_id], None)
+                    .await
+                    .map_err(|e| Self::map_err("remaining owners", e))?
+                    .is_empty()
+            {
+                step.rollback()
+                    .await
+                    .map_err(|e| Self::map_err("keep custody", e))?;
+                continue;
+            }
+            step.commit()
+                .await
+                .map_err(|e| Self::map_err("release custody", e))?;
             if done.rows_affected() > 0
                 && let Some(r) = to_resource(&kind, resource_id)
             {
@@ -1816,6 +1817,190 @@ mod integration_tests {
             "the folder must not land in the removed drive"
         );
         assert!(!fx.exists("storage.drives", drive).await);
+        fx.cleanup().await;
+    }
+
+    /// Drive membership over this fixture's database.
+    fn membership(
+        fx: &Fx,
+    ) -> crate::application::services::drive_management_service::DriveManagementService {
+        use crate::infrastructure::repositories::pg::{
+            FileBlobReadRepository, FolderDbRepository, SubjectGroupPgRepository,
+        };
+        let groups = Arc::new(SubjectGroupPgRepository::new(fx.pool.clone()));
+        crate::application::services::drive_management_service::DriveManagementService::new(
+            fx.drives.clone(),
+            Arc::new(PgAclEngine::new(
+                fx.pool.clone(),
+                Arc::new(FolderDbRepository::new_stub()),
+                Arc::new(FileBlobReadRepository::new_stub()),
+                groups.clone(),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            )),
+            groups,
+            Arc::new(UserPgRepository::new(fx.pool.clone())),
+        )
+    }
+
+    /// Regression pin: "is there another owner" was asked before the
+    /// removal, with nothing held in between, so two owners leaving at the
+    /// same moment each saw the other one and the drive ended with none.
+    /// Here the first removal has happened and is not committed when the
+    /// second starts: the second waits for it, and is refused.
+    #[tokio::test]
+    async fn two_owners_removed_at_the_same_moment_leave_one() {
+        let mut fx = Fx::new().await;
+        let admin = fx.user(0, 0).await;
+        let first = fx.user(0, 0).await;
+        let second = fx.user(0, 0).await;
+        let drive = fx.shared_drive(first, admin).await;
+        fx.grant("user", second, "drive", drive, "owner").await;
+
+        let mut other = fx.pool.begin().await.unwrap();
+        let other_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *other)
+            .await
+            .unwrap();
+        drive_owners::lock(&mut other, &[drive]).await.unwrap();
+        sqlx::query("DELETE FROM storage.role_grants WHERE resource_id = $1 AND subject_id = $2")
+            .bind(drive)
+            .bind(first)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+
+        let members = membership(&fx);
+        let commit_once_the_second_waits = async {
+            fx.wait_until_blocked_by(other_pid).await;
+            other.commit().await.unwrap();
+        };
+        let (removed, ()) = tokio::join!(
+            members.remove_member(admin, true, drive, Subject::User(second)),
+            commit_once_the_second_waits
+        );
+
+        assert_eq!(
+            removed.expect_err("the last owner stays").kind,
+            ErrorKind::InvalidInput
+        );
+        assert_eq!(
+            fx.role_of(second, "drive", drive).await,
+            Some(("owner".into(), false))
+        );
+        fx.cleanup().await;
+    }
+
+    /// The same moment, with an account switched off instead: the
+    /// deactivation waits for the co-owner's removal, sees that nobody else
+    /// is left, and gives the successor custody.
+    #[tokio::test]
+    async fn an_owner_deactivated_while_the_other_is_removed_leaves_custody() {
+        let mut fx = Fx::new().await;
+        let admin = fx.user(0, 0).await;
+        let removed = fx.user(0, 0).await;
+        let departed = fx.user(0, 0).await;
+        let successor = fx.user(0, 0).await;
+        let drive = fx.shared_drive(removed, admin).await;
+        fx.grant("user", departed, "drive", drive, "owner").await;
+
+        let mut other = fx.pool.begin().await.unwrap();
+        let other_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *other)
+            .await
+            .unwrap();
+        drive_owners::lock(&mut other, &[drive]).await.unwrap();
+        sqlx::query("DELETE FROM storage.role_grants WHERE resource_id = $1 AND subject_id = $2")
+            .bind(drive)
+            .bind(removed)
+            .execute(&mut *other)
+            .await
+            .unwrap();
+
+        let user = fx.load(departed).await;
+        let commit_once_the_deactivation_waits = async {
+            fx.wait_until_blocked_by(other_pid).await;
+            other.commit().await.unwrap();
+        };
+        let (deactivated, ()) = tokio::join!(
+            fx.service.set_active(admin, &user, false, Some(successor)),
+            commit_once_the_deactivation_waits
+        );
+        deactivated.expect("deactivate");
+
+        assert_eq!(
+            fx.role_of(successor, "drive", drive).await,
+            Some(("owner".into(), false))
+        );
+        fx.cleanup().await;
+    }
+
+    /// The built-in Internal group has no member rows; as an owner it still
+    /// means every internal account, so nobody's departure needs a
+    /// successor there.
+    #[tokio::test]
+    async fn a_drive_owned_by_the_internal_group_has_an_active_owner() {
+        let mut fx = Fx::new().await;
+        let admin = fx.user(0, 0).await;
+        let departed = fx.user(0, 0).await;
+        let successor = fx.user(0, 0).await;
+        let drive = fx.shared_drive(departed, admin).await;
+        fx.grant(
+            "group",
+            crate::domain::entities::subject_group::INTERNAL_GROUP_ID,
+            "drive",
+            drive,
+            "owner",
+        )
+        .await;
+
+        let user = fx.load(departed).await;
+        fx.service
+            .set_active(admin, &user, false, Some(successor))
+            .await
+            .unwrap();
+
+        assert_eq!(fx.role_of(successor, "drive", drive).await, None);
+        fx.cleanup().await;
+    }
+
+    /// Regression pin: a user taken off the drive while deactivated came
+    /// back to nothing there, and reactivating them took the custodian's
+    /// grant away as well, the only owner left.
+    #[tokio::test]
+    async fn reactivation_leaves_custody_the_drive_still_needs() {
+        let mut fx = Fx::new().await;
+        let admin = fx.user(0, 0).await;
+        let departed = fx.user(0, 0).await;
+        let successor = fx.user(0, 0).await;
+        let needed = fx.shared_drive(departed, admin).await;
+        let returned = fx.shared_drive(departed, admin).await;
+
+        let user = fx.load(departed).await;
+        fx.service
+            .set_active(admin, &user, false, Some(successor))
+            .await
+            .unwrap();
+        membership(&fx)
+            .remove_member(admin, true, needed, Subject::User(departed))
+            .await
+            .expect("the custodian is an active owner");
+        let user = fx.load(departed).await;
+        fx.service
+            .set_active(admin, &user, true, None)
+            .await
+            .unwrap();
+
+        assert_eq!(
+            fx.role_of(successor, "drive", needed).await,
+            Some(("owner".into(), false)),
+            "the only owner left stays"
+        );
+        assert_eq!(
+            fx.role_of(successor, "drive", returned).await,
+            None,
+            "where the user is an owner again, custody ends"
+        );
+        assert_eq!(fx.records_of(departed).await, 0);
         fx.cleanup().await;
     }
 }

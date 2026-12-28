@@ -523,6 +523,218 @@ impl PgAclEngine {
         let _ = self.egress_guard.set(guard);
     }
 
+    // ── Role writes ───────────────────────────────────────────────────
+
+    async fn connection(
+        &self,
+        what: &str,
+    ) -> Result<sqlx::pool::PoolConnection<sqlx::Postgres>, DomainError> {
+        self.pool
+            .acquire()
+            .await
+            .map_err(|e| DomainError::internal_error("PgAcl", format!("{what}: {e}")))
+    }
+
+    /// A transaction for a drive membership change that is written first
+    /// and checked after ([`Self::set_drive_role_in`],
+    /// [`Self::clear_drive_role_in`]).
+    pub async fn begin(&self) -> Result<sqlx::Transaction<'static, sqlx::Postgres>, DomainError> {
+        self.pool
+            .begin()
+            .await
+            .map_err(|e| DomainError::internal_error("PgAcl", format!("begin: {e}")))
+    }
+
+    /// `set_role` on a drive, in the caller's transaction. The caller drops
+    /// the cached roles once it has committed
+    /// (`invalidate_drive_role_cache_for_drive`).
+    pub async fn set_drive_role_in(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        granted_by: Uuid,
+        subject: Subject,
+        role: Role,
+        drive_id: Uuid,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Grant, DomainError> {
+        let resource = Resource::Drive(drive_id);
+        if role == Role::SecureViewer {
+            self.require_secure_viewer_grant(granted_by, subject, resource)
+                .await?;
+        }
+        Self::write_role(conn, granted_by, subject, role, resource, expires_at).await
+    }
+
+    /// `clear_role` on a drive, in the caller's transaction; the caches as
+    /// for [`Self::set_drive_role_in`].
+    pub async fn clear_drive_role_in(
+        &self,
+        conn: &mut sqlx::PgConnection,
+        subject: Subject,
+        drive_id: Uuid,
+    ) -> Result<(), DomainError> {
+        Self::delete_role(conn, subject, Resource::Drive(drive_id)).await
+    }
+
+    /// The upsert behind every role grant.
+    async fn write_role(
+        conn: &mut sqlx::PgConnection,
+        granted_by: Uuid,
+        subject: Subject,
+        role: Role,
+        resource: Resource,
+        expires_at: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Grant, DomainError> {
+        // The id must name a group. Checks match a caller against the user
+        // id and the group ids it expands to (`subject_match_set`), so a
+        // grant to a person's id under the type `group` opens the resource
+        // to that person, past every rule that asks who they are
+        // (`forbid_external_sharing`). `trg_role_grants_tenant` lets an id
+        // it can't find through.
+        if let Subject::Group(group_id) = subject {
+            let is_group: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM auth.subject_groups WHERE id = $1)",
+            )
+            .bind(group_id)
+            .fetch_one(&mut *conn)
+            .await
+            .map_err(|e| {
+                DomainError::internal_error("PgAcl", format!("set_role group lookup failed: {e}"))
+            })?;
+            if !is_group {
+                return Err(refuse_unknown_grant_party(
+                    "grant_subject_not_a_group",
+                    granted_by,
+                    subject,
+                    resource,
+                ));
+            }
+        }
+        let row = sqlx::query_as::<_, GrantRow>(&format!(
+            r#"
+            INSERT INTO storage.role_grants AS g
+                (subject_type, subject_id, resource_type, resource_id,
+                 role, granted_by, expires_at)
+            VALUES ($1, $2, $3, $4, $5::storage.grant_role, $6, $7)
+            ON CONFLICT (subject_type, subject_id, resource_type, resource_id)
+            DO UPDATE SET role       = EXCLUDED.role,
+                          expires_at = EXCLUDED.expires_at,
+                          granted_by = EXCLUDED.granted_by
+            RETURNING {}
+            "#,
+            grant_columns(),
+        ))
+        .bind(subject.type_str())
+        .bind(subject.id())
+        .bind(resource.type_str())
+        .bind(resource.id())
+        .bind(role.as_str())
+        .bind(granted_by)
+        .bind(expires_at)
+        .fetch_one(&mut *conn)
+        .await
+        .map_err(|e| {
+            // `trg_role_grants_tenant` (23503): the subject or the resource
+            // belongs to another tenant.
+            if let sqlx::Error::Database(db) = &e
+                && db.code().is_some_and(|c| c == "23503")
+            {
+                return refuse_unknown_grant_party(
+                    "grant_party_not_in_tenant",
+                    granted_by,
+                    subject,
+                    resource,
+                );
+            }
+            // `trg_role_grants_partner` (23514): the subject is a partner
+            // organization's person, who can hold only what a share
+            // record backs (`PartnerShareService::send` writes both).
+            // Reaching the trigger means some other path tried the grant
+            // (drive membership, an owner role, partner sharing switched
+            // off): a refusal the caller can read, not a server error.
+            if let sqlx::Error::Database(db) = &e
+                && let Some(
+                    constraint @ ("role_grants_partner_shape" | "role_grants_partner_share"),
+                ) = db.constraint()
+            {
+                let (reason, message) = if constraint == "role_grants_partner_shape" {
+                    (
+                        "partner_grant_shape",
+                        "A person at a partner organization can be a viewer or an editor of a \
+                         file or a folder, nothing else.",
+                    )
+                } else {
+                    (
+                        "partner_grant_without_share",
+                        "Sharing with partner organizations is not available here at the moment.",
+                    )
+                };
+                tracing::info!(
+                    target: "audit",
+                    event = "grant.rejected",
+                    reason,
+                    subject_id = %subject.id(),
+                    resource_type = resource.type_str(),
+                    resource_id = %resource.id(),
+                    role = role.as_str(),
+                    granted_by = %granted_by,
+                    "👮🏻‍♂️ grant to a partner organization's person refused: {reason}",
+                );
+                return DomainError::new(
+                    crate::common::errors::ErrorKind::AccessDenied,
+                    "Grant",
+                    message.to_string(),
+                );
+            }
+            DomainError::internal_error("PgAcl", format!("set_role: {e}"))
+        })?;
+        Self::row_to_grant(row)
+    }
+
+    async fn delete_role(
+        conn: &mut sqlx::PgConnection,
+        subject: Subject,
+        resource: Resource,
+    ) -> Result<(), DomainError> {
+        sqlx::query(
+            "DELETE FROM storage.role_grants \
+             WHERE subject_type = $1 AND subject_id = $2 \
+               AND resource_type = $3 AND resource_id = $4",
+        )
+        .bind(subject.type_str())
+        .bind(subject.id())
+        .bind(resource.type_str())
+        .bind(resource.id())
+        .execute(conn)
+        .await
+        .map_err(|e| DomainError::internal_error("PgAcl", format!("clear_role: {e}")))?;
+        Ok(())
+    }
+
+    /// A role on `resource` was written or removed: drop what is cached
+    /// about it, so that the next check sees the change at once.
+    async fn forget_roles_on(&self, resource: Resource) {
+        // Membership write on a drive — drop every cached
+        // `(subject, drive_id)` entry pointing at this drive so the next
+        // authz check resolves against the fresh role.
+        if let Resource::Drive(drive_id) = resource {
+            self.invalidate_drive_role_cache_for_drive(drive_id).await;
+        }
+        // File/Folder grant write — a new share can widen the cascade
+        // decision for descendant files; flush the cascade cache so the next
+        // thumbnail/read check sees it immediately.
+        if matches!(resource, Resource::File(_) | Resource::Folder(_)) {
+            self.invalidate_cascade_grant_cache_all().await;
+        }
+        // Same immediacy contract for the memoised top-level decisions.
+        if matches!(
+            resource,
+            Resource::Calendar(_) | Resource::AddressBook(_) | Resource::Playlist(_)
+        ) {
+            self.direct_grant_cache.invalidate_all();
+        }
+    }
+
     // ── Secure view ───────────────────────────────────────────────────
 
     /// Install the secure-view gate. Once; a second call is ignored.
@@ -3148,38 +3360,6 @@ impl AuthorizationEngine for PgAclEngine {
         rows.into_iter().map(Self::row_to_grant).collect()
     }
 
-    async fn set_expiry_for_subject(
-        &self,
-        subject: Subject,
-        expires_at: Option<chrono::DateTime<chrono::Utc>>,
-    ) -> Result<(), DomainError> {
-        sqlx::query(
-            "UPDATE storage.role_grants SET expires_at = $3 \
-             WHERE subject_type = $1 AND subject_id = $2",
-        )
-        .bind(subject.type_str())
-        .bind(subject.id())
-        .bind(expires_at)
-        .execute(self.pool.as_ref())
-        .await
-        .map_err(|e| {
-            DomainError::internal_error("PgAcl", format!("set_expiry_for_subject: {e}"))
-        })?;
-
-        // Same immediacy contract as `set_role` / `clear_role`: this is a
-        // DIRECT grant mutation, so it must take effect on the next check
-        // rather than riding the 30 s TTL reserved for indirect changes.
-        //
-        // It matters most in the direction that tightens: shortening a public
-        // share's expiry to a past instant IS a revocation, and the owner
-        // doing it has every reason to expect the link to stop working now.
-        // The subject is not necessarily a File/Folder grant holder, so flush
-        // unconditionally — the query above is subject-wide and we do not
-        // know which resources it touched.
-        self.invalidate_cascade_grant_cache_all().await;
-        Ok(())
-    }
-
     async fn purge_expired_grants(&self, grace_days: u32) -> Result<u64, DomainError> {
         // Uses the partial index `idx_role_grants_expires_at` (migration
         // 20260730000000), which covers `WHERE expires_at IS NOT NULL`
@@ -3250,167 +3430,19 @@ impl AuthorizationEngine for PgAclEngine {
             self.require_secure_viewer_grant(granted_by, subject, resource)
                 .await?;
         }
-        // The id must name a group. Checks match a caller against the user
-        // id and the group ids it expands to (`subject_match_set`), so a
-        // grant to a person's id under the type `group` opens the resource
-        // to that person, past every rule that asks who they are
-        // (`forbid_external_sharing`). `trg_role_grants_tenant` lets an id
-        // it can't find through.
-        if let Subject::Group(group_id) = subject {
-            let is_group: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM auth.subject_groups WHERE id = $1)",
-            )
-            .bind(group_id)
-            .fetch_one(self.pool.as_ref())
-            .await
-            .map_err(|e| {
-                DomainError::internal_error("PgAcl", format!("set_role group lookup failed: {e}"))
-            })?;
-            if !is_group {
-                return Err(refuse_unknown_grant_party(
-                    "grant_subject_not_a_group",
-                    granted_by,
-                    subject,
-                    resource,
-                ));
-            }
-        }
-        let row = sqlx::query_as::<_, GrantRow>(&format!(
-            r#"
-            INSERT INTO storage.role_grants AS g
-                (subject_type, subject_id, resource_type, resource_id,
-                 role, granted_by, expires_at)
-            VALUES ($1, $2, $3, $4, $5::storage.grant_role, $6, $7)
-            ON CONFLICT (subject_type, subject_id, resource_type, resource_id)
-            DO UPDATE SET role       = EXCLUDED.role,
-                          expires_at = EXCLUDED.expires_at,
-                          granted_by = EXCLUDED.granted_by
-            RETURNING {}
-            "#,
-            grant_columns(),
-        ))
-        .bind(subject.type_str())
-        .bind(subject.id())
-        .bind(resource.type_str())
-        .bind(resource.id())
-        .bind(role.as_str())
-        .bind(granted_by)
-        .bind(expires_at)
-        .fetch_one(self.pool.as_ref())
-        .await
-        .map_err(|e| {
-            // `trg_role_grants_tenant` (23503): the subject or the resource
-            // belongs to another tenant.
-            if let sqlx::Error::Database(db) = &e
-                && db.code().is_some_and(|c| c == "23503")
-            {
-                return refuse_unknown_grant_party(
-                    "grant_party_not_in_tenant",
-                    granted_by,
-                    subject,
-                    resource,
-                );
-            }
-            // `trg_role_grants_partner` (23514): the subject is a partner
-            // organization's person, who can hold only what a share
-            // record backs (`PartnerShareService::send` writes both).
-            // Reaching the trigger means some other path tried the grant
-            // (drive membership, an owner role, partner sharing switched
-            // off): a refusal the caller can read, not a server error.
-            if let sqlx::Error::Database(db) = &e
-                && let Some(
-                    constraint @ ("role_grants_partner_shape" | "role_grants_partner_share"),
-                ) = db.constraint()
-            {
-                let (reason, message) = if constraint == "role_grants_partner_shape" {
-                    (
-                        "partner_grant_shape",
-                        "A person at a partner organization can be a viewer or an editor of a \
-                         file or a folder, nothing else.",
-                    )
-                } else {
-                    (
-                        "partner_grant_without_share",
-                        "Sharing with partner organizations is not available here at the moment.",
-                    )
-                };
-                tracing::info!(
-                    target: "audit",
-                    event = "grant.rejected",
-                    reason,
-                    subject_id = %subject.id(),
-                    resource_type = resource.type_str(),
-                    resource_id = %resource.id(),
-                    role = role.as_str(),
-                    granted_by = %granted_by,
-                    "👮🏻‍♂️ grant to a partner organization's person refused: {reason}",
-                );
-                return DomainError::new(
-                    crate::common::errors::ErrorKind::AccessDenied,
-                    "Grant",
-                    message.to_string(),
-                );
-            }
-            DomainError::internal_error("PgAcl", format!("set_role: {e}"))
-        })?;
-
-        // Membership write on a drive — drop every cached
-        // `(subject, drive_id)` entry pointing at this drive so the next
-        // authz check resolves against the fresh role.
-        if let Resource::Drive(drive_id) = resource {
-            self.invalidate_drive_role_cache_for_drive(drive_id).await;
-        }
-        // File/Folder grant write — a new share can widen the cascade
-        // decision for descendant files; flush the cascade cache so the next
-        // thumbnail/read check sees it immediately.
-        if matches!(resource, Resource::File(_) | Resource::Folder(_)) {
-            self.invalidate_cascade_grant_cache_all().await;
-        }
-        // Same immediacy contract for the memoised top-level decisions.
-        if matches!(
-            resource,
-            Resource::Calendar(_) | Resource::AddressBook(_) | Resource::Playlist(_)
-        ) {
-            self.direct_grant_cache.invalidate_all();
-        }
-
-        Self::row_to_grant(row)
+        let mut conn = self.connection("set_role").await?;
+        let grant =
+            Self::write_role(&mut conn, granted_by, subject, role, resource, expires_at).await?;
+        drop(conn);
+        self.forget_roles_on(resource).await;
+        Ok(grant)
     }
 
     async fn clear_role(&self, subject: Subject, resource: Resource) -> Result<(), DomainError> {
-        sqlx::query(
-            "DELETE FROM storage.role_grants \
-             WHERE subject_type = $1 AND subject_id = $2 \
-               AND resource_type = $3 AND resource_id = $4",
-        )
-        .bind(subject.type_str())
-        .bind(subject.id())
-        .bind(resource.type_str())
-        .bind(resource.id())
-        .execute(self.pool.as_ref())
-        .await
-        .map_err(|e| DomainError::internal_error("PgAcl", format!("clear_role: {e}")))?;
-
-        // Symmetric with `set_role` — drop cached drive-role entries on
-        // membership revocation so a viewer who just got removed doesn't
-        // keep passing the precheck for up to 30 s.
-        if let Resource::Drive(drive_id) = resource {
-            self.invalidate_drive_role_cache_for_drive(drive_id).await;
-        }
-        // Revoking a File/Folder share must stop passing the cascade check
-        // now, not in ≤30 s — flush the cascade cache (see `set_role`).
-        if matches!(resource, Resource::File(_) | Resource::Folder(_)) {
-            self.invalidate_cascade_grant_cache_all().await;
-        }
-        // A revoked calendar/address-book/playlist grant must fail the next
-        // check now, not in ≤30 s (see `set_role`).
-        if matches!(
-            resource,
-            Resource::Calendar(_) | Resource::AddressBook(_) | Resource::Playlist(_)
-        ) {
-            self.direct_grant_cache.invalidate_all();
-        }
-
+        let mut conn = self.connection("clear_role").await?;
+        Self::delete_role(&mut conn, subject, resource).await?;
+        drop(conn);
+        self.forget_roles_on(resource).await;
         Ok(())
     }
 }
