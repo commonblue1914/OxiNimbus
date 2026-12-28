@@ -365,7 +365,7 @@ pub fn build_entry_backend_typed(
 /// Construct just the raw backend for the entry (no wrapper). Split
 /// out of [`build_entry_backend`] so the typed variant can share the
 /// switch on backend type without duplicating panic messages.
-fn build_base_backend(
+pub(crate) fn build_base_backend(
     entry: &NamedStorageEntry,
     local_storage_path_fallback: &Path,
 ) -> Arc<dyn BlobStorageBackend> {

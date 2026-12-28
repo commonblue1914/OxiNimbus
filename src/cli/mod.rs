@@ -25,6 +25,9 @@
 //!   migrate   One-time data migrations
 //!               nfc-filenames    NFC-normalize storage.files.name
 //!                                (pre-June-2026 databases)
+//!   backup    Snapshots of the server or one organization
+//!               create / list / verify / restore /
+//!               restore-organization / prune
 //!   storage   Storage-config repair + crypto helpers (was --select-storage
 //!             and --fingerprint before v0.9.0 CLI harmonization).
 //!               select           Set the active storage-entry backend in DB
@@ -45,6 +48,7 @@
 
 use clap::{Parser, Subcommand};
 
+pub mod backup;
 pub mod geoip;
 pub mod migrate;
 pub mod opaque;
@@ -76,6 +80,12 @@ enum Domain {
     Migrate {
         #[command(subcommand)]
         action: migrate::Action,
+    },
+    /// Backups: take, check and restore snapshots of the server or of one
+    /// organization.
+    Backup {
+        #[command(subcommand)]
+        action: backup::Action,
     },
     /// IP→country database management (download, swap).
     Geoip {
@@ -128,6 +138,7 @@ pub fn run() -> u8 {
         match cli.domain {
             Domain::Opaque { action } => opaque::run(action).await,
             Domain::Migrate { action } => migrate::run(action).await,
+            Domain::Backup { action } => backup::run(action).await,
             Domain::Geoip { action } => geoip::run(action).await,
             Domain::Storage { action } => storage::run(action).await,
             Domain::User { action } => user::run(action).await,

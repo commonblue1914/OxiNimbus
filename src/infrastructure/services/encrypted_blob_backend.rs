@@ -114,7 +114,7 @@ const V1_VERSION_BYTES: [u8; 2] = [0x00, 0x01];
 const KEY_FP_SIZE: usize = 8;
 
 /// Total v1 header size = magic + version + key_fp.
-const HEADER_SIZE: usize = 5 + 2 + KEY_FP_SIZE;
+pub(crate) const HEADER_SIZE: usize = 5 + 2 + KEY_FP_SIZE;
 
 /// Nonce size for AES-256-GCM (96 bits = 12 bytes).
 const NONCE_SIZE: usize = 12;

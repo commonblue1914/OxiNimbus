@@ -11,6 +11,7 @@ pub mod backend_migration_service;
 pub mod backend_rechunk_service;
 pub mod backend_reclaim_service;
 pub mod backend_rotate_service;
+pub mod backup;
 pub mod blob_diagnostics;
 pub mod blob_handler;
 pub mod blob_seek_reader;
