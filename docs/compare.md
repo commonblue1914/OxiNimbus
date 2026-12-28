@@ -96,7 +96,7 @@ Legend: ✅ shipped · 🟡 partial · ❌ not implemented · 🔮 future-friend
 | Delta-upload / rsync-style transfers | ✅ (negotiate → chunks → commit) | ❌ | 🟡 (block-level for some clients) | ❌ |
 | Range Requests (RFC 7233) for resumable download | ✅ | ✅ | ✅ | ✅ |
 | Encryption at rest | ✅ (AES-GCM, key rotation with per-blob `key_fp`) | ✅ (opaque) | ✅ (opaque) | ✅ (opaque) |
-| End-to-end encryption | ❌ (`Vault` drive kind reserved) | ❌ | ❌ | ❌ (Personal Vault ≠ E2E) |
+| End-to-end encryption | ❌ (protection boundary only, no encryption yet) | ❌ | ❌ | ❌ (Personal Vault ≠ E2E) |
 | Multi-backend (local / S3 / Azure) | ✅ | n/a | n/a | n/a |
 | Online migration between backends | ✅ (`swappable_blob_backend` + verify) | n/a | n/a | n/a |
 | External mounts (S3 / WebDAV appear as folders) | ✅ | ❌ | ❌ | ❌ |
@@ -193,8 +193,9 @@ Listed in rough priority of how often customers would ask:
    password-authenticated part of the trust chain already uses OPAQUE +
    DPoP, so replay attacks are much harder than in a plain-cookie stack —
    but a second factor is still stronger than one.
-6. **End-to-end encryption** — the `Vault` drive kind is reserved for this
-   but the client-held-key crypto isn't wired.
+6. **End-to-end encryption** — drives carry a `protection` property and
+   every plain-content door refuses a protected one, but the client-held-key
+   crypto isn't wired and no protected drive can be created.
 7. **Multi-tenancy** — needed for a hosting solution; deliberately deferred.
 8. **Conditional Access (IP / device)** — enterprise table-stakes; out of
    scope for now.

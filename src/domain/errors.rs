@@ -117,6 +117,12 @@ pub enum ErrorKind {
     /// 423. Nothing was written; the same request works once the document
     /// is closed there, or its lock runs out.
     FileLocked,
+    /// The item is in a drive whose content is encrypted by the client
+    /// (`DriveProtection::ClientEncrypted`), and the server cannot do what
+    /// was asked with content it cannot read: download, preview, search,
+    /// edit, share, scan. Maps to HTTP 409. The caller is allowed to act on
+    /// the item; retrying will not help.
+    ClientEncryptedUnsupported,
 }
 
 impl ErrorKind {
@@ -155,6 +161,7 @@ impl ErrorKind {
             ErrorKind::CannotPreview => "CannotPreview",
             ErrorKind::SuggestionConflict => "SuggestionConflict",
             ErrorKind::FileLocked => "FileLocked",
+            ErrorKind::ClientEncryptedUnsupported => "ClientEncryptedUnsupported",
         }
     }
 
@@ -189,6 +196,7 @@ impl ErrorKind {
             ErrorKind::CannotPreview => "Cannot Preview",
             ErrorKind::SuggestionConflict => "Suggestion Conflict",
             ErrorKind::FileLocked => "File Locked",
+            ErrorKind::ClientEncryptedUnsupported => "Client Encrypted Unsupported",
         }
     }
 }
@@ -321,6 +329,17 @@ impl DomainError {
     /// [`ErrorKind::DataProtectionBlocked`].
     pub fn data_protection_blocked<S: Into<String>>(entity_type: &'static str, message: S) -> Self {
         Self::new(ErrorKind::DataProtectionBlocked, entity_type, message)
+    }
+
+    /// Not possible on client-encrypted content. See
+    /// [`ErrorKind::ClientEncryptedUnsupported`]. The message names no file:
+    /// names in such a drive are themselves protected.
+    pub fn client_encrypted_unsupported(entity_type: &'static str) -> Self {
+        Self::new(
+            ErrorKind::ClientEncryptedUnsupported,
+            entity_type,
+            "This item is in an encrypted vault, and this action is not available there",
+        )
     }
 
     /// This file cannot be shown as a secure view. See

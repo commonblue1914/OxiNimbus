@@ -44,7 +44,7 @@ use crate::application::ports::collab_ports::CollabAuthzGate;
 use crate::application::ports::dlp_ports::{EgressAudience, EgressGuardPort};
 use crate::application::ports::secure_view_ports::SecureViewGatePort;
 use crate::common::errors::DomainError;
-use crate::domain::entities::drive::DrivePolicies;
+use crate::domain::entities::drive::{DrivePolicies, DriveProtection};
 use crate::domain::entities::subject_group::INTERNAL_GROUP_ID;
 use crate::domain::repositories::subject_group_repository::SubjectGroupRepository;
 use crate::domain::services::authorization::{
@@ -246,6 +246,17 @@ pub struct PgAclEngine {
     /// as the self-heal net for direct-SQL edits and migration backfills.
     drive_policies_cache: Cache<Uuid, DrivePolicies>,
 
+    /// Memoise `drive_id → DriveProtection` (`storage.drives.protection`)
+    /// for the content-protection gate in `check_inner`, which every
+    /// File/Folder check passes.
+    ///
+    /// Protection is fixed when a drive is created, so no request ever
+    /// invalidates this. The TTL is there for the one writer that exists
+    /// today — test fixtures that set the column with SQL — and as the same
+    /// self-heal net the policies cache has. Only drives that were FOUND are
+    /// cached: see `drive_protection_cached`.
+    drive_protection_cache: Cache<Uuid, DriveProtection>,
+
     /// Memoise the File/Folder **grant-cascade** decision
     /// `(subject, resource, permission) → bool` — the result of the
     /// `role_grants` + folder-ancestor (`lpath @>`) cascade that
@@ -366,6 +377,37 @@ impl Drop for ParentLeaderGuard<'_> {
     }
 }
 
+/// Leaves out a grant whose file or folder sits in a drive the server
+/// cannot read, for the "shared with me" and "shared by me" lists: a
+/// share made before a drive became protected must not keep showing what
+/// is in it. Grants on the drive itself (membership) stay. For a grants
+/// table aliased `ag`. See `docs/architecture/drive-protection.md`.
+const GRANT_NOT_IN_PROTECTED_DRIVE_AG: &str = r#"NOT EXISTS (
+                            SELECT 1 FROM storage.drives vp
+                             WHERE vp.protection <> 'plain'
+                               AND vp.id = CASE ag.resource_type
+                                   WHEN 'file'   THEN (SELECT vf.drive_id FROM storage.files vf WHERE vf.id = ag.resource_id)
+                                   WHEN 'folder' THEN (SELECT vd.drive_id FROM storage.folders vd WHERE vd.id = ag.resource_id)
+                               END)"#;
+
+/// [`GRANT_NOT_IN_PROTECTED_DRIVE_AG`] for an unaliased `storage.role_grants`.
+const GRANT_NOT_IN_PROTECTED_DRIVE: &str = r#"NOT EXISTS (
+                            SELECT 1 FROM storage.drives vp
+                             WHERE vp.protection <> 'plain'
+                               AND vp.id = CASE resource_type
+                                   WHEN 'file'   THEN (SELECT vf.drive_id FROM storage.files vf WHERE vf.id = resource_id)
+                                   WHEN 'folder' THEN (SELECT vd.drive_id FROM storage.folders vd WHERE vd.id = resource_id)
+                               END)"#;
+
+/// [`GRANT_NOT_IN_PROTECTED_DRIVE_AG`] for a grants table aliased `g`.
+const GRANT_NOT_IN_PROTECTED_DRIVE_G: &str = r#"NOT EXISTS (
+                            SELECT 1 FROM storage.drives vp
+                             WHERE vp.protection <> 'plain'
+                               AND vp.id = CASE g.resource_type
+                                   WHEN 'file'   THEN (SELECT vf.drive_id FROM storage.files vf WHERE vf.id = g.resource_id)
+                                   WHEN 'folder' THEN (SELECT vd.drive_id FROM storage.folders vd WHERE vd.id = g.resource_id)
+                               END)"#;
+
 impl PgAclEngine {
     pub fn new(
         pool: Arc<PgPool>,
@@ -402,6 +444,10 @@ impl PgAclEngine {
                 .time_to_live(DRIVE_ROLE_CACHE_TTL)
                 .build(),
             drive_policies_cache: Cache::builder()
+                .max_capacity(DRIVE_POLICIES_CACHE_CAPACITY)
+                .time_to_live(DRIVE_POLICIES_CACHE_TTL)
+                .build(),
+            drive_protection_cache: Cache::builder()
                 .max_capacity(DRIVE_POLICIES_CACHE_CAPACITY)
                 .time_to_live(DRIVE_POLICIES_CACHE_TTL)
                 .build(),
@@ -486,6 +532,10 @@ impl PgAclEngine {
                 .time_to_live(Duration::from_secs(1))
                 .build(),
             drive_policies_cache: Cache::builder()
+                .max_capacity(1)
+                .time_to_live(Duration::from_secs(1))
+                .build(),
+            drive_protection_cache: Cache::builder()
                 .max_capacity(1)
                 .time_to_live(Duration::from_secs(1))
                 .build(),
@@ -1895,6 +1945,79 @@ impl PgAclEngine {
         Ok(policies)
     }
 
+    /// A drive's [`DriveProtection`], through `drive_protection_cache`.
+    ///
+    /// `None` means the drive row could not be seen — deleted since the
+    /// resource→drive cache was filled, or (multi-tenant) another
+    /// organization's. The caller must refuse: a protection that cannot be
+    /// resolved is never proof that the content is plain. A miss is not
+    /// cached, for the reason `drive_policies_cached` gives: the cache is
+    /// keyed by drive id alone, and "missing" here may only mean "not this
+    /// caller's organization".
+    ///
+    /// A value this build does not know is an error, never `Plain`.
+    async fn drive_protection_cached(
+        &self,
+        drive_id: Uuid,
+        counters: &QueryCounters,
+    ) -> Result<Option<DriveProtection>, DomainError> {
+        if let Some(cached) = self.drive_protection_cache.get(&drive_id).await {
+            counters.cache_hit.fetch_add(1, Ordering::Relaxed);
+            return Ok(Some(cached));
+        }
+        counters.sql_queries.fetch_add(1, Ordering::Relaxed);
+        // `storage.drives`, not `drives_effective`: the view predates the
+        // column (see the migration that adds it).
+        let row: Option<(String,)> =
+            sqlx::query_as("SELECT protection FROM storage.drives WHERE id = $1")
+                .bind(drive_id)
+                .fetch_optional(self.pool.as_ref())
+                .await
+                .map_err(|e| {
+                    DomainError::internal_error("PgAcl", format!("protection lookup: {e}"))
+                })?;
+        let Some((raw,)) = row else {
+            return Ok(None);
+        };
+        let protection = DriveProtection::parse(&raw).ok_or_else(|| {
+            DomainError::internal_error(
+                "PgAcl",
+                format!("drive {drive_id} has an unknown protection '{raw}'"),
+            )
+        })?;
+        self.drive_protection_cache
+            .insert(drive_id, protection)
+            .await;
+        Ok(Some(protection))
+    }
+
+    /// Whether the content-protection gate refuses `resource`: a file or
+    /// folder in a drive whose content the server must not read.
+    ///
+    /// Drives themselves are not gated — membership and the drive's own
+    /// record stay manageable — and calendars, address books and playlists
+    /// live outside drives.
+    async fn protection_refuses(
+        &self,
+        resource: Resource,
+        counters: &QueryCounters,
+    ) -> Result<bool, DomainError> {
+        if !matches!(resource, Resource::Folder(_) | Resource::File(_)) {
+            return Ok(false);
+        }
+        let drive_id = match self.drive_of_cached(resource, counters).await {
+            Ok(d) => d,
+            // No such resource: nothing to protect, and the grant decision
+            // answers "not found" on its own.
+            Err(e) if e.kind == crate::common::errors::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        Ok(!self
+            .drive_protection_cached(drive_id, counters)
+            .await?
+            .is_some_and(DriveProtection::is_server_readable))
+    }
+
     /// Every permission except `Read` mutates persistent state on a
     /// drive-scoped resource and is therefore refused when the drive is
     /// `read_only=true`:
@@ -1993,7 +2116,38 @@ impl PgAclEngine {
 
     /// The actual permission decision. Wrapped by `check()` which adds
     /// per-call instrumentation.
+    ///
+    /// Content protection comes first: nothing in a drive whose content the
+    /// server must not read (`DriveProtection::ClientEncrypted`) is granted
+    /// to anyone, for any permission. Every door that touches a file or a
+    /// folder — REST, WebDAV, the Nextcloud address, WOPI, public links,
+    /// ZIP, previews, comments, AI apps — asks this engine first, so they are
+    /// all closed here, once, and a door added later is closed by default.
+    /// The client-encrypted protocol will open specific operations through
+    /// its own service when it exists (docs/plan/vault-e2ee.md).
+    ///
+    /// `check` therefore answers `false`, and `require` shapes the refusal:
+    /// a caller who would otherwise have been allowed gets the typed
+    /// `ClientEncryptedUnsupported` (see `protection_refusal`); everyone
+    /// else gets the same 404 as for any resource they cannot see.
     async fn check_inner(
+        &self,
+        subject: Subject,
+        permission: Permission,
+        resource: Resource,
+        counters: &QueryCounters,
+    ) -> Result<bool, DomainError> {
+        if self.protection_refuses(resource, counters).await? {
+            return Ok(false);
+        }
+        self.check_grant(subject, permission, resource, counters)
+            .await
+    }
+
+    /// The grant decision alone, without the content-protection gate. Only
+    /// `check_inner` (after the gate) and `protection_refusal` (to tell an
+    /// authorized caller from a stranger) may call this.
+    async fn check_grant(
         &self,
         subject: Subject,
         permission: Permission,
@@ -2208,6 +2362,47 @@ impl AuthorizationEngine for PgAclEngine {
         result
     }
 
+    async fn protection_refusal(
+        &self,
+        subject: Subject,
+        permission: Permission,
+        resource: Resource,
+    ) -> Option<DomainError> {
+        let counters = QueryCounters::default();
+        // Any failure below leaves the ordinary denial in place: the caller
+        // is refused either way, only with the less specific answer.
+        if !self
+            .protection_refuses(resource, &counters)
+            .await
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        // Would the caller have been allowed on a plain drive? Only then do
+        // they learn why; a stranger keeps the 404 that says nothing.
+        if !self
+            .check_grant(subject, permission, resource, &counters)
+            .await
+            .unwrap_or(false)
+        {
+            return None;
+        }
+        tracing::info!(
+            target: "audit",
+            event = "vault.operation_refused",
+            reason = "client_encrypted_unsupported",
+            subject_type = subject.type_str(),
+            subject_id = %subject.id(),
+            permission = permission.as_str(),
+            resource_type = resource.type_str(),
+            resource_id = %resource.id(),
+            "🔐 refused: the drive's content is client-encrypted and this operation is not supported on it",
+        );
+        Some(DomainError::client_encrypted_unsupported(
+            resource.type_str(),
+        ))
+    }
+
     /// Batched Read check over a page of file ids (see the trait docs).
     ///
     /// Decision-equivalent to looping `check`: (1) resolve every file's
@@ -2241,10 +2436,19 @@ impl AuthorizationEngine for PgAclEngine {
         let mut drive_readable: HashMap<Uuid, bool> = HashMap::new();
         for (_, drive_id) in &pairs {
             if !drive_readable.contains_key(drive_id) {
-                let ok = self
-                    .caller_role_on_drive_cached(subject, *drive_id, &counters)
+                // Content protection, as in `check_inner`: this shortcut
+                // skips that method for drive members, so it repeats the
+                // gate. A protected drive falls through to `check_inner`
+                // below, which refuses each file.
+                let readable_content = self
+                    .drive_protection_cached(*drive_id, &counters)
                     .await?
-                    .is_some_and(|role| role.expand().contains(&Permission::Read));
+                    .is_some_and(DriveProtection::is_server_readable);
+                let ok = readable_content
+                    && self
+                        .caller_role_on_drive_cached(subject, *drive_id, &counters)
+                        .await?
+                        .is_some_and(|role| role.expand().contains(&Permission::Read));
                 drive_readable.insert(*drive_id, ok);
             }
         }
@@ -2303,10 +2507,12 @@ impl AuthorizationEngine for PgAclEngine {
               FROM storage.role_grants g
              WHERE subject_type = ANY($1)
                AND subject_id   = ANY($2)
+               AND {}
              ORDER BY role ASC, granted_at DESC
              LIMIT $3
             "#,
             grant_columns(),
+            GRANT_NOT_IN_PROTECTED_DRIVE_G,
         ))
         .bind(&subject_types)
         .bind(&subject_ids)
@@ -2394,6 +2600,13 @@ impl AuthorizationEngine for PgAclEngine {
             WHERE subject_type = ANY($1)
               AND subject_id   = ANY($2)
               AND ($3::text[] IS NULL OR resource_type = ANY($3))
+              AND NOT EXISTS (
+                            SELECT 1 FROM storage.drives vp
+                             WHERE vp.protection <> 'plain'
+                               AND vp.id = CASE resource_type
+                                   WHEN 'file'   THEN (SELECT vf.drive_id FROM storage.files vf WHERE vf.id = resource_id)
+                                   WHEN 'folder' THEN (SELECT vd.drive_id FROM storage.folders vd WHERE vd.id = resource_id)
+                               END)
             GROUP BY resource_type, resource_id
         )"#;
 
@@ -2782,6 +2995,7 @@ impl AuthorizationEngine for PgAclEngine {
                         LEFT JOIN storage.folders f  ON f.id  = ag.resource_id AND ag.resource_type = 'folder'
                         LEFT JOIN storage.files   fi ON fi.id = ag.resource_id AND ag.resource_type = 'file'
                         WHERE ag.granted_by = $1
+                          AND {GRANT_NOT_IN_PROTECTED_DRIVE_AG}
                         GROUP BY ag.resource_type, ag.resource_id, f.name, fi.name, fi.category_order
                     ),
                     rp AS (
@@ -2880,6 +3094,7 @@ impl AuthorizationEngine for PgAclEngine {
                         LEFT JOIN storage.folders fld
                                ON ag.subject_type = 'token' AND ag.resource_type = 'folder' AND fld.id = ag.resource_id
                         WHERE ag.granted_by = $1
+                          AND {GRANT_NOT_IN_PROTECTED_DRIVE_AG}
                           AND (ag.expires_at IS NULL OR ag.expires_at > NOW())
                         GROUP BY ag.resource_type, ag.resource_id, ag.subject_type, ag.subject_id
                     ),
@@ -2977,6 +3192,7 @@ impl AuthorizationEngine for PgAclEngine {
                         LEFT JOIN storage.folders fld
                                ON ag.subject_type = 'token' AND ag.resource_type = 'folder' AND fld.id = ag.resource_id
                         WHERE ag.granted_by = $1
+                          AND {GRANT_NOT_IN_PROTECTED_DRIVE_AG}
                           AND (ag.expires_at IS NULL OR ag.expires_at > NOW())
                         GROUP BY ag.resource_type, ag.resource_id, ag.subject_type, ag.subject_id
                     ),
@@ -3037,6 +3253,7 @@ impl AuthorizationEngine for PgAclEngine {
                                NULL::bigint AS sort_int
                         FROM storage.role_grants
                         WHERE granted_by = $1
+                          AND {GRANT_NOT_IN_PROTECTED_DRIVE}
                         GROUP BY resource_type, resource_id
                     ),
                     rp AS (
@@ -3348,9 +3565,11 @@ impl AuthorizationEngine for PgAclEngine {
             SELECT {}
               FROM storage.role_grants g
              WHERE granted_by = $1
+               AND {}
              ORDER BY role ASC, granted_at DESC
             "#,
             grant_columns(),
+            GRANT_NOT_IN_PROTECTED_DRIVE_G,
         ))
         .bind(granted_by)
         .fetch_all(self.pool.as_ref())
@@ -3653,5 +3872,345 @@ mod secure_view_gate_tests {
                     .unwrap();
             }
         }
+    }
+}
+
+/// Content protection (`storage.drives.protection`) against a real database:
+/// what the gate in `check_inner` refuses, to whom, and with which answer.
+///
+/// Each test seeds a PLAIN twin beside the protected drive and asserts the
+/// same call succeeds there. A gate that refused everything would pass the
+/// refusal half on its own.
+#[cfg(feature = "integration_tests")]
+#[allow(dead_code)]
+mod protection_gate_it {
+    use super::*;
+    use crate::infrastructure::repositories::pg::SubjectGroupPgRepository;
+    use crate::infrastructure::repositories::pg::file_blob_read_repository::FileBlobReadRepository;
+    use crate::infrastructure::repositories::pg::folder_db_repository::FolderDbRepository;
+    use crate::infrastructure::services::blob_handler::BlobHandler;
+    use crate::infrastructure::services::local_blob_backend::LocalBlobBackend;
+    use crate::integration_test_support::test_db_url;
+    use sqlx::postgres::PgPoolOptions;
+
+    struct Fixture {
+        pool: Arc<PgPool>,
+        engine: PgAclEngine,
+        member: Uuid,
+        stranger: Uuid,
+        drive: Uuid,
+        folder: Uuid,
+        file: Uuid,
+        _blobs: tempfile::TempDir,
+    }
+
+    async fn user(pool: &PgPool, email: &str) -> Uuid {
+        // No unique constraint on `email` alone to hang an upsert on, and
+        // a row from an earlier run must be reused, not duplicated.
+        let existing: Option<Uuid> =
+            sqlx::query_scalar("SELECT id FROM auth.users WHERE email = $1 LIMIT 1")
+                .bind(email)
+                .fetch_optional(pool)
+                .await
+                .expect("look up user");
+        if let Some(id) = existing {
+            return id;
+        }
+        sqlx::query_scalar(
+            "INSERT INTO auth.users (email, password_hash, role)
+             VALUES ($1, NULL, 'user') RETURNING id",
+        )
+        .bind(email)
+        .fetch_one(pool)
+        .await
+        .expect("seed user")
+    }
+
+    /// A shared drive with one folder and one file, `member` its owner.
+    /// `tag` keeps the fixtures of tests running side by side apart, and
+    /// whatever an earlier run left under the same tag is cleared first:
+    /// cleanup at the end of a test does not run when an assertion fails.
+    async fn seed(tag: &str, protection: &str) -> Fixture {
+        let pool = Arc::new(
+            PgPoolOptions::new()
+                .max_connections(4)
+                .connect(&test_db_url())
+                .await
+                .expect("connect to test DB — run tests/common/spawn-db.sh first"),
+        );
+        let root_name = format!("rust-test-protection-{tag}");
+        for statement in [
+            "DELETE FROM storage.role_grants WHERE resource_id IN
+                 (SELECT drive_id FROM storage.folders WHERE name = $1)",
+            "DELETE FROM storage.files WHERE drive_id IN
+                 (SELECT drive_id FROM storage.folders WHERE name = $1)",
+            "DELETE FROM storage.drives WHERE id IN
+                 (SELECT drive_id FROM storage.folders WHERE name = $1)",
+        ] {
+            sqlx::query(statement)
+                .bind(&root_name)
+                .execute(pool.as_ref())
+                .await
+                .expect("clear earlier fixture");
+        }
+        let member = user(
+            &pool,
+            &format!("rust-test-protection-{tag}-member@example.test"),
+        )
+        .await;
+        let stranger = user(
+            &pool,
+            &format!("rust-test-protection-{tag}-stranger@example.test"),
+        )
+        .await;
+
+        // One transaction: `trg_no_orphan_root_folder` is deferred to COMMIT.
+        let mut tx = pool.begin().await.unwrap();
+        let drive: Uuid = sqlx::query_scalar(
+            "INSERT INTO storage.drives (kind, default_for_user, quota_bytes, used_bytes)
+             VALUES ('shared', NULL, NULL, 0) RETURNING id",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .expect("seed drive");
+        let folder: Uuid = sqlx::query_scalar(
+            "INSERT INTO storage.folders (name, parent_id, drive_id, created_by, updated_by)
+             VALUES ($1, NULL, $2, $3, $3) RETURNING id",
+        )
+        .bind(&root_name)
+        .bind(drive)
+        .bind(member)
+        .fetch_one(&mut *tx)
+        .await
+        .expect("seed root folder");
+        sqlx::query("UPDATE storage.drives SET root_folder_id = $1 WHERE id = $2")
+            .bind(folder)
+            .bind(drive)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+        tx.commit().await.expect("commit drive");
+
+        let file: Uuid = sqlx::query_scalar(
+            "INSERT INTO storage.files
+                 (name, drive_id, folder_id, blob_hash, size, created_by, updated_by)
+             VALUES ('notes.txt', $1, $2, $3, 1, $4, $4) RETURNING id",
+        )
+        .bind(drive)
+        .bind(folder)
+        .bind(blake3::hash(root_name.as_bytes()).to_hex().to_string())
+        .bind(member)
+        .fetch_one(pool.as_ref())
+        .await
+        .expect("seed file");
+        sqlx::query(
+            "INSERT INTO storage.role_grants
+                    (subject_type, subject_id, resource_type, resource_id, role, granted_by)
+             VALUES ('user', $1, 'drive', $2, 'owner', $1)",
+        )
+        .bind(member)
+        .bind(drive)
+        .execute(pool.as_ref())
+        .await
+        .expect("grant");
+        // The fixture's own way in: no request can set this column.
+        sqlx::query("UPDATE storage.drives SET protection = $1 WHERE id = $2")
+            .bind(protection)
+            .bind(drive)
+            .execute(pool.as_ref())
+            .await
+            .expect("set protection");
+
+        let blobs = tempfile::tempdir().unwrap();
+        let folders = Arc::new(FolderDbRepository::new(pool.clone()));
+        let files = Arc::new(FileBlobReadRepository::new(
+            pool.clone(),
+            Arc::new(BlobHandler::new(
+                Arc::new(LocalBlobBackend::new(blobs.path())),
+                pool.clone(),
+                pool.clone(),
+            )),
+            folders.clone(),
+        ));
+        let engine = PgAclEngine::new(
+            pool.clone(),
+            folders,
+            files,
+            Arc::new(SubjectGroupPgRepository::new(pool.clone())),
+            Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        );
+        Fixture {
+            pool,
+            engine,
+            member,
+            stranger,
+            drive,
+            folder,
+            file,
+            _blobs: blobs,
+        }
+    }
+
+    // Everything a drive owner holds on its files and folders, and `View`,
+    // which every role that can read has too.
+    const EVERY_PERMISSION: [Permission; 8] = [
+        Permission::View,
+        Permission::Read,
+        Permission::Comment,
+        Permission::Create,
+        Permission::Update,
+        Permission::Share,
+        Permission::Delete,
+        Permission::Manage,
+    ];
+
+    // The owner of a protected drive is granted nothing on its files and
+    // folders, for any permission, and is told why. The same owner on a
+    // plain drive is granted all of it.
+    #[tokio::test]
+    async fn nothing_in_a_protected_drive_is_granted_and_the_member_is_told_why() {
+        let vault = seed("refuse", "client_encrypted").await;
+        let plain = seed("refuse-twin", "plain").await;
+        for permission in EVERY_PERMISSION {
+            for (resource, twin) in [
+                (Resource::File(vault.file), Resource::File(plain.file)),
+                (
+                    Resource::Folder(vault.folder),
+                    Resource::Folder(plain.folder),
+                ),
+            ] {
+                let member = Subject::User(vault.member);
+                assert!(
+                    !vault
+                        .engine
+                        .check(member, permission, resource)
+                        .await
+                        .unwrap(),
+                    "{permission} on {resource} must not be granted"
+                );
+                let err = AuthorizationEngine::require(&vault.engine, member, permission, resource)
+                    .await
+                    .unwrap_err();
+                assert_eq!(
+                    err.kind,
+                    crate::common::errors::ErrorKind::ClientEncryptedUnsupported,
+                    "{permission} on {resource}"
+                );
+                AuthorizationEngine::require(
+                    &plain.engine,
+                    Subject::User(plain.member),
+                    permission,
+                    twin,
+                )
+                .await
+                .unwrap_or_else(|e| panic!("plain twin: {permission} on {twin}: {e}"));
+            }
+        }
+    }
+
+    // Someone with no grant learns nothing: the answer is the same 404 as on
+    // a plain drive, not the typed refusal that would confirm the item
+    // exists and is protected.
+    #[tokio::test]
+    async fn a_stranger_gets_the_same_not_found_as_anywhere_else() {
+        let vault = seed("stranger", "client_encrypted").await;
+        let plain = seed("stranger-twin", "plain").await;
+        for (fixture, resource) in [
+            (&vault, Resource::File(vault.file)),
+            (&vault, Resource::Folder(vault.folder)),
+            (&plain, Resource::File(plain.file)),
+        ] {
+            let err = AuthorizationEngine::require(
+                &fixture.engine,
+                Subject::User(fixture.stranger),
+                Permission::Read,
+                resource,
+            )
+            .await
+            .unwrap_err();
+            assert_eq!(
+                err.kind,
+                crate::common::errors::ErrorKind::NotFound,
+                "{resource}"
+            );
+        }
+    }
+
+    // The drive itself stays manageable: its record and its members are not
+    // content.
+    #[tokio::test]
+    async fn the_drive_record_itself_is_not_gated() {
+        let vault = seed("drive", "client_encrypted").await;
+        for permission in [Permission::Read, Permission::Manage] {
+            AuthorizationEngine::require(
+                &vault.engine,
+                Subject::User(vault.member),
+                permission,
+                Resource::Drive(vault.drive),
+            )
+            .await
+            .unwrap_or_else(|e| panic!("{permission} on the drive: {e}"));
+        }
+    }
+
+    // The batched read check has its own shortcut for drive members, which
+    // does not pass through `check_inner`. A search page must not get a
+    // protected file through it.
+    #[tokio::test]
+    async fn the_batched_read_check_leaves_protected_files_out() {
+        let vault = seed("batch", "client_encrypted").await;
+        let plain = seed("batch-twin", "plain").await;
+        // One caller who owns both drives.
+        sqlx::query(
+            "INSERT INTO storage.role_grants
+                    (subject_type, subject_id, resource_type, resource_id, role, granted_by)
+             VALUES ('user', $1, 'drive', $2, 'owner', $1)",
+        )
+        .bind(vault.member)
+        .bind(plain.drive)
+        .execute(vault.pool.as_ref())
+        .await
+        .unwrap();
+        let allowed = vault
+            .engine
+            .check_files_read_batch(Subject::User(vault.member), &[vault.file, plain.file])
+            .await
+            .unwrap();
+        assert!(allowed.contains(&plain.file), "the plain file is readable");
+        assert!(!allowed.contains(&vault.file), "the protected file is not");
+    }
+
+    // SQL-level enumeration (dedup and delta entitlements, recent changes)
+    // is built on this function and never reaches the engine.
+    #[tokio::test]
+    async fn sql_enumeration_of_a_callers_drives_leaves_protected_ones_out() {
+        let vault = seed("enum", "client_encrypted").await;
+        let plain = seed("enum-twin", "plain").await;
+        for (fixture, expected) in [(&vault, false), (&plain, true)] {
+            let listed: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM storage.caller_accessible_drives($1) d
+                                 WHERE d.drive_id = $2)",
+            )
+            .bind(fixture.member)
+            .bind(fixture.drive)
+            .fetch_one(fixture.pool.as_ref())
+            .await
+            .unwrap();
+            assert_eq!(listed, expected);
+        }
+    }
+
+    // The column takes the two known values and nothing else, so a typo in
+    // a fixture or a hand-written UPDATE cannot create a third state that
+    // some reader might take for plain.
+    #[tokio::test]
+    async fn the_database_refuses_an_unknown_protection() {
+        let plain = seed("unknown", "plain").await;
+        let err = sqlx::query("UPDATE storage.drives SET protection = 'mystery' WHERE id = $1")
+            .bind(plain.drive)
+            .execute(plain.pool.as_ref())
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("drives_protection_check"), "{err}");
     }
 }

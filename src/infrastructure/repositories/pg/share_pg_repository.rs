@@ -35,6 +35,24 @@ macro_rules! share_columns {
     };
 }
 
+/// Leaves out a link whose file or folder sits in a drive the server
+/// cannot read. For `FROM storage.shares s`. A link is a way to hand
+/// plain bytes to someone with no account, and there are none to hand
+/// over: to a visitor such a link does not exist, and its owner's list
+/// does not show it. (The owner can still remove it by id.) See
+/// `docs/architecture/drive-protection.md`.
+macro_rules! share_not_in_protected_drive {
+    () => {
+        r#"NOT EXISTS (
+                SELECT 1 FROM storage.drives vp
+                 WHERE vp.protection <> 'plain'
+                   AND vp.id = CASE s.item_type
+                       WHEN 'file'   THEN (SELECT vf.drive_id FROM storage.files vf WHERE vf.id = s.item_id::uuid)
+                       WHEN 'folder' THEN (SELECT vd.drive_id FROM storage.folders vd WHERE vd.id = s.item_id::uuid)
+                   END)"#
+    };
+}
+
 /// PostgreSQL implementation of [`ShareStoragePort`].
 ///
 /// Replaces the legacy file-based `ShareFsRepository` that read/wrote the
@@ -442,6 +460,9 @@ impl ShareStoragePort for SharePgRepository {
             FROM storage.shares s
             LEFT JOIN storage.share_drops d ON d.share_id = s.id
             WHERE s.token = $1
+              AND "#,
+            share_not_in_protected_drive!(),
+            r#"
             "#
         ))
         .bind(token)
@@ -579,6 +600,9 @@ impl ShareStoragePort for SharePgRepository {
             FROM storage.shares s
             LEFT JOIN storage.share_drops d ON d.share_id = s.id
             WHERE s.created_by = $1
+              AND "#,
+            share_not_in_protected_drive!(),
+            r#"
             ORDER BY s.created_at DESC
             LIMIT $2 OFFSET $3
             "#

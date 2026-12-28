@@ -197,6 +197,11 @@ type FolderRowPaginated = (
 /// - `search_folders` (all three branches)
 /// - `list_descendant_folders`
 ///
+/// A drive whose content the server cannot read (`protection` other than
+/// `plain`) is left out here too, so no name search, suggestion or root
+/// listing built on this predicate shows what is in one. See
+/// `docs/architecture/drive-protection.md`.
+///
 /// **Alias contract**: queries splicing this in MUST alias
 /// `storage.folders` as `fo`. `$1` is reserved for `caller_id`; other
 /// bind params start at `$2`.
@@ -217,6 +222,9 @@ const CALLER_CAN_READ_DRIVE: &str = "EXISTS (\
               OR (g.subject_type = 'group' AND g.subject_id IN \
                       (SELECT storage.caller_group_ids($1))) \
                ) \
+           AND EXISTS ( \
+                 SELECT 1 FROM storage.drives vp \
+                  WHERE vp.id = g.resource_id AND vp.protection = 'plain') \
     )";
 
 /// Sort key that puts the caller's home (the root of their default

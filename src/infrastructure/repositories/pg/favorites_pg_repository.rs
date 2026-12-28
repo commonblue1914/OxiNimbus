@@ -54,6 +54,12 @@ impl FavoritesRepositoryPort for FavoritesPgRepository {
             LEFT JOIN storage.folders fld ON uf.item_type = 'folder'
                                          AND fld.id = uf.item_id::UUID
             WHERE uf.user_id = $1
+              -- Nothing from a drive the server cannot read (see
+              -- docs/architecture/drive-protection.md).
+              AND NOT EXISTS (
+                    SELECT 1 FROM storage.drives vp
+                     WHERE vp.id = COALESCE(f.drive_id, fld.drive_id)
+                       AND vp.protection <> 'plain')
             ORDER BY uf.created_at DESC
             LIMIT 500
             "#,
@@ -401,7 +407,8 @@ impl FavoritesRepositoryPort for FavoritesPgRepository {
     FROM auth.user_favorites uf
     INNER JOIN storage.folders fld
            ON fld.id = uf.item_id::UUID AND NOT fld.is_trashed
-    WHERE uf.user_id = $1::uuid AND uf.item_type = 'folder'"#;
+    WHERE uf.user_id = $1::uuid AND uf.item_type = 'folder'
+      AND EXISTS (SELECT 1 FROM storage.drives vp WHERE vp.id = fld.drive_id AND vp.protection = 'plain')"#;
 
         let file_branch = r#"
     SELECT
@@ -443,7 +450,8 @@ impl FavoritesRepositoryPort for FavoritesPgRepository {
            ON f.id = uf.item_id::UUID AND NOT f.is_trashed
     LEFT JOIN storage.folders pfld
            ON pfld.id = f.folder_id
-    WHERE uf.user_id = $1::uuid AND uf.item_type = 'file'"#;
+    WHERE uf.user_id = $1::uuid AND uf.item_type = 'file'
+      AND EXISTS (SELECT 1 FROM storage.drives vp WHERE vp.id = f.drive_id AND vp.protection = 'plain')"#;
 
         if include_folders {
             cte_branches.push(folder_branch);

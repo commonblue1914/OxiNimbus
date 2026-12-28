@@ -409,7 +409,15 @@ async fn lookup_drive_selector(
         .list_readable_by(user_id)
         .await
         .map_err(|e| AppError::internal_error(format!("Failed to list drives: {:?}", e)))?;
-    for d in visible.iter() {
+    // A drive whose content the server cannot read has no DAV address: a
+    // DAV client can do nothing with it, so it answers as a drive that
+    // does not exist (`docs/architecture/drive-protection.md`). The
+    // grant check in the service layer refuses it as well; this only
+    // makes every DAV verb give the same answer.
+    for d in visible
+        .iter()
+        .filter(|d| d.drive.protection.is_server_readable())
+    {
         if let Some(uuid) = uuid_opt
             && d.drive.id == uuid
         {

@@ -83,6 +83,12 @@ impl RecentItemsRepositoryPort for RecentItemsPgRepository {
             LEFT JOIN storage.folders fld ON ur.item_type = 'folder'
                                          AND fld.id = ur.item_id::UUID
             WHERE ur.user_id = $1
+              -- Nothing from a drive the server cannot read (see
+              -- docs/architecture/drive-protection.md).
+              AND NOT EXISTS (
+                    SELECT 1 FROM storage.drives vp
+                     WHERE vp.id = COALESCE(f.drive_id, fld.drive_id)
+                       AND vp.protection <> 'plain')
             ORDER BY ur.accessed_at DESC
             LIMIT $2
             "#,
@@ -306,7 +312,8 @@ impl RecentItemsRepositoryPort for RecentItemsPgRepository {
     FROM auth.user_recent_files ur
     INNER JOIN storage.folders fld
            ON fld.id = ur.item_id::UUID AND NOT fld.is_trashed
-    WHERE ur.user_id = $1::uuid AND ur.item_type = 'folder'"#;
+    WHERE ur.user_id = $1::uuid AND ur.item_type = 'folder'
+      AND EXISTS (SELECT 1 FROM storage.drives vp WHERE vp.id = fld.drive_id AND vp.protection = 'plain')"#;
 
         let file_branch = r#"
     SELECT
@@ -352,7 +359,8 @@ impl RecentItemsRepositoryPort for RecentItemsPgRepository {
            ON f.id = ur.item_id::UUID AND NOT f.is_trashed
     LEFT JOIN storage.folders pfld
            ON pfld.id = f.folder_id
-    WHERE ur.user_id = $1::uuid AND ur.item_type = 'file'"#;
+    WHERE ur.user_id = $1::uuid AND ur.item_type = 'file'
+      AND EXISTS (SELECT 1 FROM storage.drives vp WHERE vp.id = f.drive_id AND vp.protection = 'plain')"#;
 
         if include_folders {
             cte_branches.push(folder_branch);

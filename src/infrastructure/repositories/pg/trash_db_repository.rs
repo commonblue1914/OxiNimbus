@@ -150,6 +150,7 @@ impl TrashRepository for TrashDbRepository {
                                    (SELECT storage.caller_group_ids($1)))
                             )
                    )
+               AND EXISTS (SELECT 1 FROM storage.drives vp WHERE vp.id = t.drive_id AND vp.protection = 'plain')
              ORDER BY t.trashed_at DESC
             "#,
         )

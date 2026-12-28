@@ -440,7 +440,9 @@ export type AntivirusSettingDto = {
  * the content inside the organization), `CannotPreview` (422: a
  * secure view of a file this server cannot draw), `SuggestionConflict`
  * (409: a suggested edit collides with later changes to the file),
- * `FileLocked` (423: the file is open in an Office editor).
+ * `FileLocked` (423: the file is open in an Office editor),
+ * `ClientEncryptedUnsupported` (409: the item is in a client-encrypted
+ * drive and the server cannot do this with content it cannot read).
  * * Handler-emitted literals: `PasswordLoginDisabled`,
  * `EmailNotVerified`, `RegistrationDisabled`,
  * `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -2491,10 +2493,9 @@ export type DeviceAuthorizeResponseDto = {
  * absence is the point:
  *
  * * `scopes` — recorded on the `device_codes` row, which `poll()`
- * deletes once the tokens are collected, so a connected device's
- * approved scopes are not retrievable. They are also not enforced
- * yet (`scope-gates.md`); the field returns when a session carries a
- * `ScopeSet` and the value is real.
+ * deletes once the tokens are collected. The session row now keeps
+ * the approved set (`auth.sessions.scopes`, read at every refresh),
+ * so the field can return from there; it is not projected yet.
  * * `authorized_at` — would duplicate `created_at`, since the session
  * row IS created at the moment of approval. The device's own earlier
  * request time lived on the deleted row.
@@ -2854,6 +2855,11 @@ export type DriveDto = {
         [key: string]: unknown;
     };
     /**
+     * Always present, so a client can tell "server-readable" from "no
+     * information" before it offers previews, search or editing.
+     */
+    protection: DriveProtectionDto;
+    /**
      * Storage cap in bytes. `None` means "no quota" (admin override /
      * future system drives). Mutation is OxiCloud-admin only — drive
      * owners cannot self-grant capacity.
@@ -3030,6 +3036,13 @@ export type DrivePolicies = {
      */
     require_public_link_password?: boolean;
 };
+
+/**
+ * Who can read a drive's content. Read-only on the wire: no request body
+ * carries it, so a client can neither create a protected drive nor change
+ * an existing one (`docs/plan/vault-p0-acceptance.md`).
+ */
+export type DriveProtectionDto = 'plain' | 'client_encrypted';
 
 /**
  * What a successful drop upload answers.

@@ -77,6 +77,54 @@ impl DriveKind {
     }
 }
 
+/// Who can read a drive's content. Mirrors the `storage.drives.protection`
+/// CHECK constraint values.
+///
+/// Separate from [`DriveKind`] (a personal and a shared drive can both be
+/// protected) and from the editable `policies` bag (a policy update, a
+/// per-kind default or an older reader must never change it). Fixed when
+/// the drive is created. See `docs/plan/vault-p0-acceptance.md`.
+///
+/// A stored `ClientEncrypted` value is NOT end-to-end encryption — it only
+/// says the content is ciphertext the server must not interpret. Until the
+/// client protocol exists, every content operation on such a drive is
+/// refused (`PgAclEngine::check_inner`).
+///
+/// There is deliberately no `Default`: a value that cannot be read must be
+/// an error, never a silent `Plain`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveProtection {
+    /// The server can read the content. Every drive created today.
+    Plain,
+    /// The content is encrypted by the client; the server holds ciphertext.
+    ClientEncrypted,
+}
+
+impl DriveProtection {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DriveProtection::Plain => "plain",
+            DriveProtection::ClientEncrypted => "client_encrypted",
+        }
+    }
+
+    /// `None` for a value this build does not know. Callers must treat that
+    /// as an error — see the type docs.
+    pub fn parse(s: &str) -> Option<Self> {
+        match s {
+            "plain" => Some(DriveProtection::Plain),
+            "client_encrypted" => Some(DriveProtection::ClientEncrypted),
+            _ => None,
+        }
+    }
+
+    /// Whether the server may read, write or derive from this content.
+    pub fn is_server_readable(self) -> bool {
+        matches!(self, DriveProtection::Plain)
+    }
+}
+
 /// Domain entity for a row in `storage.drives`.
 ///
 /// Drives are pure metadata under the D0 design (docs/plan/drive.md §3):
@@ -95,6 +143,8 @@ pub struct Drive {
     pub id: Uuid,
     /// Discriminant — see [`DriveKind`].
     pub kind: DriveKind,
+    /// Who can read the content — see [`DriveProtection`].
+    pub protection: DriveProtection,
     /// Set iff this is the user's default personal drive (UNIQUE in SQL
     /// via a partial index `WHERE default_for_user IS NOT NULL`). NULL
     /// on shared drives and on secondary personal drives.
@@ -1178,5 +1228,25 @@ mod policy_default_tests {
             ..Default::default()
         };
         assert!(drive.weaker_than(&default, DriveKind::Shared).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod protection_tests {
+    use super::DriveProtection;
+
+    // The stored value round-trips, and one this build does not know is
+    // `None` — callers turn that into an error. Mapping it to `Plain` would
+    // let a newer server's ciphertext be read as content by an older one.
+    #[test]
+    fn known_values_round_trip_and_unknown_ones_are_not_plain() {
+        for p in [DriveProtection::Plain, DriveProtection::ClientEncrypted] {
+            assert_eq!(DriveProtection::parse(p.as_str()), Some(p));
+        }
+        for unknown in ["", "PLAIN", "encrypted", "client-encrypted", "vault"] {
+            assert_eq!(DriveProtection::parse(unknown), None, "{unknown:?}");
+        }
+        assert!(DriveProtection::Plain.is_server_readable());
+        assert!(!DriveProtection::ClientEncrypted.is_server_readable());
     }
 }

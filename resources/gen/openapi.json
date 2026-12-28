@@ -27072,7 +27072,7 @@
       },
       "ApiErrorBody": {
         "type": "object",
-        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization), `CannotPreview` (422: a\n    secure view of a file this server cannot draw), `SuggestionConflict`\n    (409: a suggested edit collides with later changes to the file),\n    `FileLocked` (423: the file is open in an Office editor).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
+        "description": "OpenAPI-visible owned mirror of [`ErrorResponse`] — same wire shape,\nno borrowed lifetime (utoipa's `ToSchema` needs an owned type).\nPublished in `components.schemas` so the generated SDK and third-party\nclients have a typed body to deserialize 4xx/5xx responses against\ninstead of treating them as untyped `unknown`. The SPA's hand-written\n`apiErrorFromSdkError` helper can lean on this shape once individual\n`#[utoipa::path]` response blocks reference it (a follow-up sweep —\nintroducing the schema here is the enabling step, not the full\nmigration).\n\n`error_type` is a free-form `String` by design (not a closed enum):\nthe server emits both `ErrorKind::wire_name()` values (e.g.\n`AccessDenied`, `NotFound`) and handler-specific PascalCase literals\n(e.g. `AccountDeactivated`, `PasswordLoginDisabled`, `EmailNotVerified`,\n`RegistrationDomainNotAllowed`). Enumerating every value in the\nschema would force a schema bump + client regeneration on every new\nerror branch; keeping it string + documenting known values preserves\nthe stable wire contract without that tax. Known values below should\nbe updated when new branches land but aren't load-bearing on the\nschema's validity.\n\nExamples seen on the wire (not exhaustive):\n  * `ErrorKind::wire_name()` values: `AccessDenied`, `NotFound`,\n    `InvalidInput`, `AlreadyExists`, `Conflict`, `QuotaExceeded`,\n    `InternalError`, `TransientBackend`, `Timeout`,\n    `PreconditionFailed`, `AccountDeactivated`, `ContentQuarantined`\n    (403: the virus scanner refused an upload; it is held for the\n    organization's administrators), `ScannerUnavailable` (503 with\n    `Retry-After`: the upload could not be scanned and was not stored),\n    `DataProtectionBlocked` (403: the organization's DLP policy keeps\n    the content inside the organization), `CannotPreview` (422: a\n    secure view of a file this server cannot draw), `SuggestionConflict`\n    (409: a suggested edit collides with later changes to the file),\n    `FileLocked` (423: the file is open in an Office editor),\n    `ClientEncryptedUnsupported` (409: the item is in a client-encrypted\n    drive and the server cannot do this with content it cannot read).\n  * Handler-emitted literals: `PasswordLoginDisabled`,\n    `EmailNotVerified`, `RegistrationDisabled`,\n    `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,\n    `PasswordChangeRequired`, `PasswordUnchanged`, `AccountLocked`.",
         "required": [
           "status",
           "message",
@@ -30176,7 +30176,7 @@
       },
       "DeviceInfoDto": {
         "type": "object",
-        "description": "One CONNECTED device, projected from its session row.\n\nTwo fields of the `device_codes`-era shape are gone, and their\nabsence is the point:\n\n* `scopes` — recorded on the `device_codes` row, which `poll()`\n  deletes once the tokens are collected, so a connected device's\n  approved scopes are not retrievable. They are also not enforced\n  yet (`scope-gates.md`); the field returns when a session carries a\n  `ScopeSet` and the value is real.\n* `authorized_at` — would duplicate `created_at`, since the session\n  row IS created at the moment of approval. The device's own earlier\n  request time lived on the deleted row.",
+        "description": "One CONNECTED device, projected from its session row.\n\nTwo fields of the `device_codes`-era shape are gone, and their\nabsence is the point:\n\n* `scopes` — recorded on the `device_codes` row, which `poll()`\n  deletes once the tokens are collected. The session row now keeps\n  the approved set (`auth.sessions.scopes`, read at every refresh),\n  so the field can return from there; it is not projected yet.\n* `authorized_at` — would duplicate `created_at`, since the session\n  row IS created at the moment of approval. The device's own earlier\n  request time lived on the deleted row.",
         "required": [
           "id",
           "client_name",
@@ -30644,6 +30644,7 @@
           "kind",
           "root_folder_id",
           "used_bytes",
+          "protection",
           "policies",
           "created_at",
           "updated_at"
@@ -30685,6 +30686,10 @@
           "policies": {
             "type": "object",
             "description": "Capability-flag bag — clients render UI affordances based on\nknown keys (`forbid_public_links`, `include_in_photo_index`,\n`forbid_music_index`, …). Unknown keys preserved verbatim.\n\n`#[schema(value_type = Object)]` tightens the OpenAPI emission\nfrom \"any JSON value\" to `type: object, additionalProperties:\ntrue` — forward-compat for unknown keys stays, and TS SDK\nconsumers get `{ [key: string]: unknown }` instead of a bare\n`unknown` they'd have to cast through every access."
+          },
+          "protection": {
+            "$ref": "#/components/schemas/DriveProtectionDto",
+            "description": "Always present, so a client can tell \"server-readable\" from \"no\ninformation\" before it offers previews, search or editing."
           },
           "quota_bytes": {
             "type": [
@@ -30816,6 +30821,14 @@
             "default": false
           }
         }
+      },
+      "DriveProtectionDto": {
+        "type": "string",
+        "description": "Who can read a drive's content. Read-only on the wire: no request body\ncarries it, so a client can neither create a protected drive nor change\nan existing one (`docs/plan/vault-p0-acceptance.md`).",
+        "enum": [
+          "plain",
+          "client_encrypted"
+        ]
       },
       "DropReceiptDto": {
         "type": "object",

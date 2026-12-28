@@ -34,7 +34,7 @@ use oxicloud::application::dtos::contact_dto::ContactDto;
 use oxicloud::application::dtos::display_helpers::{category_for, intern_mime};
 use oxicloud::application::dtos::file_dto::FileDto;
 use oxicloud::application::dtos::search_dto::SearchSuggestionItem;
-use oxicloud::domain::entities::drive::{Drive, DriveKind};
+use oxicloud::domain::entities::drive::{Drive, DriveKind, DriveProtection};
 use oxicloud::domain::entities::file::File;
 use oxicloud::domain::repositories::drive_repository::DriveWithRootName;
 use oxicloud::interfaces::nextcloud::webdav_handler::nc_href;
@@ -174,6 +174,7 @@ fn make_drives(n: usize) -> Vec<DriveWithRootName> {
                 } else {
                     DriveKind::Shared
                 },
+                protection: DriveProtection::Plain,
                 default_for_user: (i == 0).then(|| Uuid::from_u128(999)),
                 root_folder_id: Uuid::from_u128(1000 + i as u128),
                 quota_bytes: Some(10_737_418_240),

@@ -911,6 +911,7 @@ HURL_FILES=( \
 # cleanup sweep.
 SHELL_CHECKS=(
   "$API_DIR/thumb_import_check.sh"
+  "$API_DIR/drive_protection_check.sh"
   "$API_DIR/rechunk_legacy_check.sh"
   "$API_DIR/storage_cleanup_check.sh"
   "$API_DIR/rt_bus_check.sh"
@@ -978,6 +979,12 @@ fi
 # Migration checks run BEFORE the cleanup sweep, which deletes everything
 # they would otherwise need.
 selected thumb_import_check && bash "$API_DIR/thumb_import_check.sh"
+
+# A drive whose content is client-encrypted, beside a plain twin: every door
+# refuses the first and serves the second. After the main pass so its drives
+# don't show up in other scenarios' listings; before storage_cleanup_check,
+# which wants storage empty and deletes what this leaves.
+selected drive_protection_check && bash "$API_DIR/drive_protection_check.sh"
 
 # `backend_rechunk`: manufactures a pre-CDC whole-file blob (which no API can
 # create on a current build) and asserts the job converts it to real chunks
