@@ -65,6 +65,7 @@ impl SessionPgRepository {
             crate::domain::entities::session::SessionOrigin::from_wire(row.get("origin")),
             row.get("last_seen_at"),
             row.get("last_seen_ip"),
+            row.get("scopes"),
         )
     }
 }
@@ -83,9 +84,9 @@ impl SessionRepository for SessionPgRepository {
                         INSERT INTO auth.sessions (
                             id, user_id, refresh_token, expires_at,
                             created_ip, user_agent, created_at, revoked, family_id,
-                            oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at
+                            oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, scopes
                         ) VALUES (
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                         )
                         "#,
                 )
@@ -111,6 +112,10 @@ impl SessionRepository for SessionPgRepository {
                 // "never served a request" — which is what the refresh grace
                 // tests (`docs/plan/refresh-token-grace.md`).
                 .bind(session_clone.last_seen_at())
+                // NULL is every scope. A narrower set is written here and
+                // nowhere else, so a refresh can only ever read back what
+                // the sign-in (or the parent row) was given.
+                .bind(session_clone.scopes())
                 .execute(&mut **tx)
                 .await
                 .map_err(Self::map_sqlx_error)?;
@@ -156,7 +161,8 @@ impl SessionRepository for SessionPgRepository {
             SELECT
                 id, user_id, refresh_token, expires_at,
                 created_ip, user_agent, created_at, revoked, family_id,
-                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip
+                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip,
+                scopes
             FROM auth.sessions
             WHERE id = $1
             "#,
@@ -182,6 +188,7 @@ impl SessionRepository for SessionPgRepository {
             crate::domain::entities::session::SessionOrigin::from_wire(row.get("origin")),
             row.get("last_seen_at"),
             row.get("last_seen_ip"),
+            row.get("scopes"),
         ))
     }
 
@@ -196,7 +203,8 @@ impl SessionRepository for SessionPgRepository {
             SELECT
                 id, user_id, refresh_token, expires_at,
                 created_ip, user_agent, created_at, revoked, family_id,
-                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip
+                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip,
+                scopes
             FROM auth.sessions
             WHERE refresh_token = $1
             "#,
@@ -222,6 +230,7 @@ impl SessionRepository for SessionPgRepository {
             crate::domain::entities::session::SessionOrigin::from_wire(row.get("origin")),
             row.get("last_seen_at"),
             row.get("last_seen_ip"),
+            row.get("scopes"),
         ))
     }
 
@@ -235,7 +244,8 @@ impl SessionRepository for SessionPgRepository {
             SELECT
                 id, user_id, refresh_token, expires_at,
                 created_ip, user_agent, created_at, revoked, family_id,
-                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip
+                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip,
+                scopes
             FROM auth.sessions
             WHERE user_id = $1
             ORDER BY created_at DESC
@@ -265,6 +275,7 @@ impl SessionRepository for SessionPgRepository {
                     crate::domain::entities::session::SessionOrigin::from_wire(row.get("origin")),
                     row.get("last_seen_at"),
                     row.get("last_seen_ip"),
+                    row.get("scopes"),
                 )
             })
             .collect();
@@ -286,7 +297,8 @@ impl SessionRepository for SessionPgRepository {
             SELECT
                 id, user_id, refresh_token, expires_at,
                 created_ip, user_agent, created_at, revoked, family_id,
-                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip
+                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip,
+                scopes
             FROM auth.sessions
             WHERE family_id = $1 AND created_at > $2
             ORDER BY created_at ASC
@@ -323,7 +335,8 @@ impl SessionRepository for SessionPgRepository {
             SELECT
                 id, user_id, refresh_token, expires_at,
                 created_ip, user_agent, created_at, revoked, family_id,
-                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip
+                oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, last_seen_ip,
+                scopes
             FROM auth.sessions
             WHERE ($1::uuid IS NULL OR user_id = $1)
               AND ($2 OR (revoked = false AND expires_at > NOW()))
@@ -358,6 +371,7 @@ impl SessionRepository for SessionPgRepository {
                     crate::domain::entities::session::SessionOrigin::from_wire(row.get("origin")),
                     row.get("last_seen_at"),
                     row.get("last_seen_ip"),
+                    row.get("scopes"),
                 )
             })
             .collect();
@@ -717,9 +731,9 @@ impl SessionStoragePort for SessionPgRepository {
                         INSERT INTO auth.sessions (
                             id, user_id, refresh_token, expires_at,
                             created_ip, user_agent, created_at, revoked, family_id,
-                            oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at
+                            oidc_id_token, oidc_sid, dpop_jkt, origin, last_seen_at, scopes
                         ) VALUES (
-                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14
+                            $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15
                         )
                         "#,
                 )
@@ -745,6 +759,10 @@ impl SessionStoragePort for SessionPgRepository {
                 // "never served a request" — which is what the refresh grace
                 // tests (`docs/plan/refresh-token-grace.md`).
                 .bind(session_clone.last_seen_at())
+                // NULL is every scope. A narrower set is written here and
+                // nowhere else, so a refresh can only ever read back what
+                // the sign-in (or the parent row) was given.
+                .bind(session_clone.scopes())
                 .execute(&mut **tx)
                 .await
                 .map_err(Self::map_sqlx_error)?;
@@ -970,6 +988,75 @@ mod integration_tests {
             .bind(user_id)
             .execute(repo.pool.as_ref())
             .await;
+    }
+
+    /// Regression pin: the scope set is WRITTEN by both inserts and READ by
+    /// every loader a renewal uses. A device sign-in approved for `files:ro`
+    /// renewed into every scope because the row had no such column; a column
+    /// that one of these statements forgets fails the same way, silently and
+    /// open (an unread column is `None`, and `None` is every scope).
+    #[tokio::test]
+    async fn the_scope_set_survives_create_rotate_and_every_read() {
+        let repo = repo().await;
+        let user_id = Uuid::new_v4();
+        let family_id = Uuid::new_v4();
+        seed_user(&repo, user_id).await;
+
+        let limited = |token: String| {
+            Session::new(
+                &admitted_fixture(user_id),
+                token,
+                None,
+                None,
+                7,
+                family_id,
+                SessionOrigin::Device,
+            )
+            .with_scopes("oxicloud:files:ro".to_string())
+        };
+
+        let parent =
+            SessionRepository::create_session(&repo, limited(format!("rt-{}", Uuid::new_v4())))
+                .await
+                .expect("insert session");
+        let by_token =
+            SessionRepository::get_session_by_refresh_token(&repo, parent.refresh_token())
+                .await
+                .expect("read by refresh token");
+        assert_eq!(by_token.scopes(), Some("oxicloud:files:ro"));
+        let by_id = SessionRepository::get_session_by_id(&repo, parent.id())
+            .await
+            .expect("read by id");
+        assert_eq!(by_id.scopes(), Some("oxicloud:files:ro"));
+
+        let child = limited(format!("rt-{}", Uuid::new_v4()));
+        let child_token = child.refresh_token().to_string();
+        SessionStoragePort::rotate_session(&repo, parent.id(), child)
+            .await
+            .expect("rotate session");
+        let rotated = SessionRepository::get_session_by_refresh_token(&repo, &child_token)
+            .await
+            .expect("read rotated session");
+        assert_eq!(rotated.scopes(), Some("oxicloud:files:ro"));
+
+        // The loader the graced replay mints from.
+        let successor =
+            SessionRepository::find_family_successor(&repo, family_id, parent.created_at())
+                .await
+                .expect("successor lookup")
+                .expect("the rotated row is the successor");
+        assert_eq!(successor.id(), rotated.id());
+        assert_eq!(successor.scopes(), Some("oxicloud:files:ro"));
+
+        // And a session that stores nothing reads back as nothing, not as
+        // an empty set: NULL is every scope, "" is none.
+        let open = insert_session(&repo, user_id, Uuid::new_v4()).await;
+        let open = SessionRepository::get_session_by_id(&repo, open.id())
+            .await
+            .expect("read unlimited session");
+        assert_eq!(open.scopes(), None);
+
+        cleanup(&repo, user_id).await;
     }
 
     /// The IMMEDIATE child, not the newest row in the family. That difference

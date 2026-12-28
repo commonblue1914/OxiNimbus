@@ -493,6 +493,19 @@ flow stores at `authorize` — before approval — so it displays the capped
 set and consent is truthful by construction rather than by the UI
 remembering to cap it.
 
+**A device credential's set lives on its session row**
+(`auth.sessions.scopes`), not only in the first token. The device code
+that recorded the approval is deleted when the tokens are collected, and
+every later token is minted at `/api/auth/refresh` from the session row,
+so the row is the only place the set can survive. A rotation copies it
+to the new row, and both mints that read a row (`refresh_token` and the
+graced replay) go through `renewal_scopes`. `NULL` there is every area,
+the same rule as the claim, with one exception: a `device` session with
+`NULL` predates the column, its approval is recorded nowhere, and it is
+refused renewal (`auth.refresh_rejected` / `device_scope_unknown`) so
+the device signs in again. Pins: `tests/api/credential_scopes.hurl`
+chain C.
+
 **An interactive session is the only credential that holds `admin` or
 `security`**, and it holds them by the absent-claim default rather than
 an explicit set: a session's ceiling is every area, so its token carries

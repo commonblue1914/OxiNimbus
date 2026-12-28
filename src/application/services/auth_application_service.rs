@@ -1226,6 +1226,40 @@ impl crate::application::ports::authorization_ports::AdminCallerPort for AuthApp
     }
 }
 
+/// The scope set a token renewed from `session` must carry, or the refusal
+/// when it cannot be known.
+///
+/// The ONE way a renewal path reads a session's scopes. `refresh_token` and
+/// `try_grace_replay` both mint from a stored row; each used to pass `None`,
+/// and `None` is every scope. A third path that mints from a row calls this
+/// rather than deciding again what an absent set means.
+fn renewal_scopes<'a>(
+    session: &'a Session,
+    door: &'static str,
+) -> Result<Option<&'a str>, DomainError> {
+    session.renewal_scopes().map_err(|_| {
+        tracing::info!(
+            target: "audit",
+            event = "auth.refresh_rejected",
+            reason = "device_scope_unknown",
+            door,
+            user_id = %session.user_id(),
+            session_id = %session.id(),
+            family_id = %session.family_id(),
+            origin = session.origin().as_str(),
+            "👮🏻‍♂️ refusing to renew a device sign-in whose approved scopes were \
+             never stored — the device has to sign in again",
+        );
+        // The same answer an expired session gets: the client's remedy is
+        // the same (sign in again) and the wire shape stays as it was.
+        DomainError::new(
+            ErrorKind::AccessDenied,
+            "Auth",
+            "Session expired or invalid",
+        )
+    })
+}
+
 impl AuthApplicationService {
     pub fn new(
         user_storage: Arc<UserPgRepository>,
@@ -3028,11 +3062,15 @@ impl AuthApplicationService {
         let user = self.user_storage.get_user_by_id(parent.user_id()).await?;
         check_account_admission(&user, self.require_verified_email, "refresh_grace")?;
 
+        // Same rule as the rotation this replays, read from the CHILD: it
+        // is the session the token is for, and it inherited the parent's
+        // set when it was created.
+        let scopes = renewal_scopes(&child, "refresh_grace")?;
         let access_token = self.token_service.generate_access_token(
             &user,
             Some(child.id()),
             child.dpop_jkt(),
-            None,
+            scopes,
         )?;
         let user_dto = self.build_self_user_dto(user.id(), &child).await?;
         let force_password_change = self.read_force_password_change(user.id()).await;
@@ -3142,6 +3180,12 @@ impl AuthApplicationService {
             .await?;
         let user = admitted.user();
 
+        // What the new token may do is what the PARENT ROW says, decided
+        // before anything is rotated. Refused here, the parent stays as it
+        // was: the device holds a token that will not renew and signs in
+        // again.
+        let scopes = renewal_scopes(&session, "refresh")?.map(str::to_owned);
+
         // Rotate the session first so the new row's id is available
         // to the token mint below — the `sid` claim tracks the
         // freshly-inserted row, not the revoked parent. Order
@@ -3209,6 +3253,13 @@ impl AuthApplicationService {
         if let Some(sid) = session.oidc_sid() {
             new_session = new_session.with_oidc_sid(sid.to_string());
         }
+        // The scope set travels with the family too, and for a stronger
+        // reason than the fields above: dropping it does not lose a
+        // feature, it WIDENS the credential. A limited session rotated
+        // into a row with no set would mint every scope from then on.
+        if let Some(scopes) = &scopes {
+            new_session = new_session.with_scopes(scopes.clone());
+        }
 
         // Mint the access token AFTER the new session is fully
         // configured — the `sid` claim points at the new row's id,
@@ -3218,7 +3269,10 @@ impl AuthApplicationService {
             user,
             Some(new_session.id()),
             session.dpop_jkt(),
-            None,
+            // The parent's set, never `None` by default: `None` here means
+            // every scope, which is how a `files:ro` device sign-in used to
+            // come back from its first refresh able to write.
+            scopes.as_deref(),
         )?;
 
         // Build the SelfUserDto before `new_session` is consumed by

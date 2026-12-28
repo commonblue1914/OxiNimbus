@@ -513,6 +513,7 @@ Content-Type: application/json
 HTTP 200
 [Captures]
 dev_token: jsonpath "$.access_token"
+dev_refresh: jsonpath "$.refresh_token"
 [Asserts]
 jsonpath "$.scope" == "oxicloud:files:ro"
 
@@ -549,6 +550,123 @@ HTTP 403
 # ─────────────────────────────────────────────────────────────
 GET {{base_url}}/api/calendars
 Authorization: Bearer {{dev_token}}
+
+HTTP 403
+
+
+# ═════════════════════════════════════════════════════════════
+# CHAIN C — the narrow device credential is RENEWED.
+#
+# Steps 21-23 pin the token the device grant hands out. A client
+# holds that one for an hour; every token after it comes from
+# `/api/auth/refresh`, which mints from the SESSION ROW, not from
+# the token it replaces. The row held no scope set, so the renewed
+# token carried no `scope` claim, and an absent claim is every
+# scope: a device approved for `files:ro` could create folders, read
+# calendars and reach `security` one refresh later. Nothing above
+# could see it, because nothing above renews.
+#
+# The set now lives on `auth.sessions.scopes` and is inherited by
+# each rotation. Every door that mints from a row is walked here:
+# the rotation, the graced replay of a lost rotation, and a second
+# rotation (inheritance from a row that itself inherited).
+# ═════════════════════════════════════════════════════════════
+
+# ─────────────────────────────────────────────────────────────
+# Step 24 — Renew. The new access token is not used before step
+# 25, so that the parent's replay there is still within the grace.
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/auth/refresh
+Content-Type: application/json
+{ "refresh_token": "{{dev_refresh}}" }
+
+HTTP 200
+[Captures]
+dev_token_v2: jsonpath "$.access_token"
+dev_refresh_v2: jsonpath "$.refresh_token"
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 25 — Replay the parent: the graced re-delivery
+# (`auth_refresh_grace.hurl`) mints an access token of its own, by
+# a second code path that had the same fault.
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/auth/refresh
+Content-Type: application/json
+{ "refresh_token": "{{dev_refresh}}" }
+
+HTTP 200
+[Captures]
+dev_token_graced: jsonpath "$.access_token"
+[Asserts]
+jsonpath "$.refresh_token" == "{{dev_refresh_v2}}"
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 26 — The graced token: write refused. (Its read is step 27's
+# control; one renewed token reading is enough to show the refusals
+# here are the scope and not a dead session.)
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/folders
+Authorization: Bearer {{dev_token_graced}}
+
+HTTP 403
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 27 — The renewed token still reads. The control: without it
+# steps 28-29 would pass for a token that can do nothing at all.
+# ─────────────────────────────────────────────────────────────
+GET {{base_url}}/api/folders
+Authorization: Bearer {{dev_token_v2}}
+
+HTTP 200
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 28 — THE PIN. The renewed token is still read-only. Before
+# the scope set was stored on the session this answered 415 (the
+# request got past the scope gate and failed on its missing body);
+# 403 is the gate itself refusing. Step 26 failed the same way.
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/folders
+Authorization: Bearer {{dev_token_v2}}
+
+HTTP 403
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 29 — And still limited to the one area it was approved for.
+# ─────────────────────────────────────────────────────────────
+GET {{base_url}}/api/calendars
+Authorization: Bearer {{dev_token_v2}}
+
+HTTP 403
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 30 — Renew again. This rotation's parent is a row that got
+# its set by inheritance, which is what a long-lived device is
+# after its first hour. Copying the set only from the first row
+# would pass steps 24-29 and widen here.
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/auth/refresh
+Content-Type: application/json
+{ "refresh_token": "{{dev_refresh_v2}}" }
+
+HTTP 200
+[Captures]
+dev_token_v3: jsonpath "$.access_token"
+
+
+GET {{base_url}}/api/folders
+Authorization: Bearer {{dev_token_v3}}
+
+HTTP 200
+
+
+POST {{base_url}}/api/folders
+Authorization: Bearer {{dev_token_v3}}
 
 HTTP 403
 
