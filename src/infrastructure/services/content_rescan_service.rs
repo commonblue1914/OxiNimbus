@@ -341,6 +341,12 @@ impl ContentRescan {
     /// container resolution and the `category_order` recompute both need,
     /// so neither costs a second query. Ordering inside the aggregates is
     /// pinned so `file_ids[i]` and `file_names[i]` describe the same row.
+    ///
+    /// Files in a client-encrypted drive are left out: their bytes are
+    /// ciphertext, so there is nothing to identify, and their type must
+    /// stay `application/octet-stream` because that is what keeps every
+    /// MIME-gated worker away from them
+    /// (`docs/architecture/vault-drives.md` § Background work).
     const PAGE_SQL: &'static str = "
         SELECT f.blob_hash                        AS content_hash,
                array_agg(f.id   ORDER BY f.id)             AS file_ids,
@@ -353,6 +359,8 @@ impl ContentRescan {
          WHERE ($1::text IS NULL OR f.blob_hash > $1)
            AND ($3::text IS NULL OR f.mime_type LIKE $3 || '%')
            AND NOT f.is_trashed
+           AND NOT EXISTS (SELECT 1 FROM storage.drives d
+                            WHERE d.id = f.drive_id AND d.protection <> 'plain')
          GROUP BY f.blob_hash
          ORDER BY f.blob_hash
          LIMIT $2";
@@ -1534,6 +1542,107 @@ mod integration_tests {
                 .await
                 .expect("connect to test DB — run tests/common/spawn-db.sh first"),
         )
+    }
+
+    /// The sweep's page query leaves a client-encrypted drive out.
+    ///
+    /// A vault file is ciphertext typed `application/octet-stream`, and that
+    /// type is what keeps the thumbnail, audio, media and face workers away
+    /// from it. This job is the one thing that rewrites `mime_type` from
+    /// bytes, so it is the one thing that could hand a vault file to them.
+    /// Runs the query itself rather than the job: the engine allows one run
+    /// of a job at a time, and the test below owns it.
+    #[tokio::test]
+    async fn the_page_query_skips_client_encrypted_drives() {
+        let pool = test_pool().await;
+        let plain_hash = format!("e9v10{}", "0".repeat(59));
+        let vault_hash = format!("e9v11{}", "0".repeat(59));
+        let clear = |pool: Arc<sqlx::PgPool>| {
+            let (plain_hash, vault_hash) = (plain_hash.clone(), vault_hash.clone());
+            async move {
+                let _ = sqlx::query("DELETE FROM storage.files WHERE blob_hash = ANY($1)")
+                    .bind(vec![plain_hash.clone(), vault_hash.clone()])
+                    .execute(pool.as_ref())
+                    .await;
+                let _ = sqlx::query("DELETE FROM storage.blobs WHERE hash = ANY($1)")
+                    .bind(vec![plain_hash, vault_hash])
+                    .execute(pool.as_ref())
+                    .await;
+            }
+        };
+        clear(pool.clone()).await;
+
+        let user: Uuid = sqlx::query_scalar(
+            "INSERT INTO auth.users (id, username, email, password_hash, role,
+                                     storage_quota_bytes, storage_used_bytes)
+             VALUES ($1, 'cr-vault', 'cr-vault@test.local', 'x', 'user', 0, 0)
+             ON CONFLICT (tenant_id, username) DO UPDATE SET email = EXCLUDED.email
+             RETURNING id",
+        )
+        .bind(Uuid::new_v4())
+        .fetch_one(pool.as_ref())
+        .await
+        .expect("seed user");
+        let (plain_drive, vault_drive) = (Uuid::new_v4(), Uuid::new_v4());
+        for (drive, protection) in [(plain_drive, "plain"), (vault_drive, "client_encrypted")] {
+            sqlx::query(
+                "INSERT INTO storage.drives (id, kind, default_for_user, protection)
+                 VALUES ($1, 'shared', NULL, $2)",
+            )
+            .bind(drive)
+            .bind(protection)
+            .execute(pool.as_ref())
+            .await
+            .expect("seed drive");
+        }
+        for (hash, drive) in [(&plain_hash, plain_drive), (&vault_hash, vault_drive)] {
+            sqlx::query(
+                "INSERT INTO storage.blobs (hash, size, ref_count)
+                 VALUES ($1, 33, 1) ON CONFLICT (tenant_id, hash) DO NOTHING",
+            )
+            .bind(hash)
+            .execute(pool.as_ref())
+            .await
+            .expect("seed blob row");
+            sqlx::query(
+                "INSERT INTO storage.files
+                     (id, name, drive_id, blob_hash, mime_type, size,
+                      category_order, created_by, updated_by)
+                 VALUES ($1, $2, $3, $4, 'application/octet-stream', 33, 9999, $5, $5)",
+            )
+            .bind(Uuid::new_v4())
+            .bind(format!("cr-vault-{}", &hash[..5]))
+            .bind(drive)
+            .bind(hash)
+            .bind(user)
+            .execute(pool.as_ref())
+            .await
+            .expect("seed file");
+        }
+
+        // From just below this test's two hashes, which sort side by side.
+        let page: Vec<String> = sqlx::query_scalar(ContentRescan::PAGE_SQL)
+            .bind("e9v1")
+            .bind(50_i64)
+            .bind(None::<String>)
+            .fetch_all(pool.as_ref())
+            .await
+            .expect("page query");
+
+        clear(pool.clone()).await;
+        let _ = sqlx::query("DELETE FROM storage.drives WHERE id = ANY($1)")
+            .bind(vec![plain_drive, vault_drive])
+            .execute(pool.as_ref())
+            .await;
+
+        assert!(
+            page.contains(&plain_hash),
+            "the plain twin must be swept, or the refusal below proves nothing",
+        );
+        assert!(
+            !page.contains(&vault_hash),
+            "content in a client-encrypted drive must not be re-identified",
+        );
     }
 
     /// A real PNG on the backend, plus THREE files on that one content —

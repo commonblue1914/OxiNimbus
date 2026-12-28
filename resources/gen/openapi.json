@@ -26188,6 +26188,621 @@
         }
       }
     },
+    "/api/vault/drives": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "list_vault_drives",
+        "responses": {
+          "200": {
+            "description": "The caller's vaults, each with the caller's wrapped copy of its key. Nothing here opens without the caller's unlocked key set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VaultDriveDto"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "create_vault_drive",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVaultDriveDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Vault created, owned by the caller",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultDriveDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field has the wrong size or format, the wrap is not the caller's own first key, or the caller has no vault key set yet",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Only members of the organization can create a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The id is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/files": {
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "upload_vault_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "query",
+            "description": "Chosen by the browser (a random UUID) and written into the file's\nheader before it is encrypted. Refused when taken.",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "parent_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "key_version",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          },
+          {
+            "name": "X-OxiCloud-Vault-Meta",
+            "in": "header",
+            "description": "Base64, 29 to 4096 bytes: the file's name, type, size and date, encrypted",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "description": "The file, encrypted in the browser in the vault file layout: a 112-byte header naming the vault, the file id and the key version, then the encrypted chunks",
+          "content": {
+            "application/octet-stream": {}
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "File stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultItemDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The bytes are not in the vault file layout for this vault, file id and key version, a field has the wrong size, or the parent is not in a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such parent folder for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The id is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Larger than this server accepts in one request",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "Over quota",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/files/{id}/content": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "download_vault_file",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A file inside a vault",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The file as stored: encrypted. Only a browser holding the vault's key can open it",
+            "content": {
+              "application/octet-stream": {}
+            }
+          },
+          "400": {
+            "description": "The file is not in a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such file for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/vault/folders": {
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "create_vault_folder",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVaultFolderDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Folder created",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultItemDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field has the wrong size or format, the key version is not the vault's current one, or the parent is not in a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such parent folder for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The id is taken",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/folders/{id}/children": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "list_vault_children",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "A folder inside a vault, or a vault's top folder",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Folders first, then files, oldest first. Names are inside `enc_meta`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/VaultItemDto"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The folder is not in a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such folder for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
+    "/api/vault/items/{kind}/{id}": {
+      "delete": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "delete_vault_item",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`file` or `folder`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The item",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted for good, a folder with everything in it. A vault has no trash"
+          },
+          "400": {
+            "description": "The item is not in a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such item for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      },
+      "patch": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "update_vault_item",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "description": "`file` or `folder`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "The item",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateVaultItemDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Renamed, moved, or both"
+          },
+          "400": {
+            "description": "A field has the wrong size or format, the destination is in another drive or below the folder itself, or the item is not in a vault",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "No such item or destination for the caller, or vaults are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
     "/api/vault/keys": {
       "get": {
         "tags": [
@@ -29464,6 +30079,66 @@
             "type": "string"
           }
         }
+      },
+      "CreateVaultDriveDto": {
+        "type": "object",
+        "description": "`POST /api/vault/drives`.",
+        "required": [
+          "drive_id",
+          "enc_meta",
+          "wrap",
+          "signature"
+        ],
+        "properties": {
+          "drive_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Chosen by the browser (a random UUID), so the key wrap and the\nencrypted name are bound to the vault before it exists. Refused\nwhen taken."
+          },
+          "enc_meta": {
+            "type": "string",
+            "description": "Base64, 29 to 4096 bytes: the vault's name, encrypted."
+          },
+          "signature": {
+            "type": "string",
+            "description": "Base64, 64 bytes: the caller's signature over the wrap."
+          },
+          "wrap": {
+            "type": "string",
+            "description": "Base64, 1661 bytes (1181 for a key set of the older format 1): the\nvault key wrapped to the caller's own\npublic key."
+          }
+        },
+        "additionalProperties": false
+      },
+      "CreateVaultFolderDto": {
+        "type": "object",
+        "description": "`POST /api/vault/folders`.",
+        "required": [
+          "id",
+          "parent_id",
+          "key_version",
+          "enc_meta"
+        ],
+        "properties": {
+          "enc_meta": {
+            "type": "string",
+            "description": "Base64, 29 to 4096 bytes: the folder's name, encrypted."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Chosen by the browser (a random UUID). Refused when taken."
+          },
+          "key_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        },
+        "additionalProperties": false
       },
       "CreateVaultKeysDto": {
         "type": "object",
@@ -39775,6 +40450,33 @@
           }
         }
       },
+      "UpdateVaultItemDto": {
+        "type": "object",
+        "description": "`PATCH /api/vault/items/{kind}/{id}`.",
+        "required": [
+          "key_version",
+          "enc_meta"
+        ],
+        "properties": {
+          "enc_meta": {
+            "type": "string",
+            "description": "The item's encrypted details, made anew: they are bound to the\nfolder the item is in, so a move needs new ones too."
+          },
+          "key_version": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "parent_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Present: move the item into this folder of the same vault."
+          }
+        },
+        "additionalProperties": false
+      },
       "UpgradeToInternalDto": {
         "type": "object",
         "description": "Body for `POST /api/auth/upgrade-to-internal`. Converts an\nauthenticated external user into an internal user with their own\npersonal drive.\n\n`password` is optional — semantics decided per deployment:\n  * If `magic_link` is in `OXICLOUD_AUTH_METHODS` (and OIDC isn't\n    enabled) → password can be omitted; user remains magic-link-only\n    for login after upgrade.\n  * Otherwise → password is required; refusal returns 400\n    `error_type = \"PasswordRequired\"`. Without it the upgraded user\n    would have no login path.",
@@ -39904,6 +40606,128 @@
           "user"
         ]
       },
+      "VaultDriveDto": {
+        "type": "object",
+        "description": "A vault as its member sees it.",
+        "required": [
+          "drive_id",
+          "root_folder_id",
+          "format",
+          "key_version",
+          "enc_meta",
+          "wrap",
+          "signature",
+          "wrapped_by",
+          "used_bytes",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "drive_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "enc_meta": {
+            "type": "string"
+          },
+          "format": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "key_version": {
+            "type": "integer",
+            "format": "int32",
+            "description": "The key version new items are written under."
+          },
+          "quota_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes of ciphertext the vault may hold. Absent: no limit of its own."
+          },
+          "root_folder_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "The vault's top folder: list it to see what is inside."
+          },
+          "signature": {
+            "type": "string"
+          },
+          "used_bytes": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "wrap": {
+            "type": "string",
+            "description": "The caller's wrapped copy of the vault key."
+          },
+          "wrapped_by": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Who made the wrap. The browser checks the signature against this\nperson's public key."
+          }
+        }
+      },
+      "VaultItemDto": {
+        "type": "object",
+        "description": "A folder or file inside a vault.",
+        "required": [
+          "id",
+          "kind",
+          "parent_id",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enc_meta": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "key_version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Absent together with `enc_meta` when the item's details are\nmissing: the browser shows it as unreadable."
+          },
+          "kind": {
+            "type": "string",
+            "description": "`file` or `folder`."
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Bytes of ciphertext stored. Files only."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
       "VaultKdfDto": {
         "type": "object",
         "description": "How the browser turned a secret into the key that wraps the master\nkey.",
@@ -40019,11 +40843,11 @@
           "format": {
             "type": "integer",
             "format": "int32",
-            "description": "Layout and algorithm set. `1`: X25519 with ML-KEM-768, Ed25519,\nAES-256-GCM."
+            "description": "Layout and algorithm set. `2`: X25519 with ML-KEM-1024, Ed25519,\nAES-256-GCM. `1`, the first layout, differs in ML-KEM-768."
           },
           "kem_public": {
             "type": "string",
-            "description": "Base64, 1216 bytes: X25519 public key, then ML-KEM-768."
+            "description": "Base64: X25519 public key (32 bytes), then the ML-KEM one (1568\nbytes in format 2, 1184 in format 1)."
           },
           "key_proof": {
             "type": "string",
@@ -40249,7 +41073,7 @@
     },
     {
       "name": "vault",
-      "description": "Vault keys: each person's key set for end-to-end encrypted drives, stored wrapped"
+      "description": "Vaults: each person's key set, stored wrapped, and the drives whose files are encrypted in the browser"
     },
     {
       "name": "secure-view",

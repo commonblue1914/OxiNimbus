@@ -177,9 +177,10 @@ Required key separations and lifecycle:
 
 Items 5 and 6 are built for the account's own key set, described in
 [`docs/architecture/vault-keys.md`](../architecture/vault-keys.md): X25519
-with ML-KEM-768 and Ed25519 key pairs, a master key wrapped by an Argon2id
-passphrase key and by a 24-word recovery phrase, versioned as format 1 with
-test vectors from a second implementation.
+with ML-KEM-1024 and Ed25519 key pairs, a master key wrapped by an Argon2id
+passphrase key and by a 24-word recovery phrase, versioned as format 2 with
+test vectors from a second implementation. (Format 1, with ML-KEM-768, was
+the first few hours' and still opens.)
 
 Decided against, for now: unlocking by sign-in through the OPAQUE export
 key. OPAQUE is off by default, the older sign-in and the change-password
@@ -189,8 +190,30 @@ installs. Everyone gets a vault passphrase instead; sign-in unlock can be
 added as a further wrap for OPAQUE-only servers. A password change therefore
 has nothing to rewrap.
 
-Not built yet: items 1 to 4 (fingerprints and changed-key warnings,
-membership epochs, file keys), and any use of the key set to encrypt.
+Not built yet: items 1 to 3 (fingerprints and changed-key warnings,
+membership epochs).
+
+### As built: personal vaults (OxiNimbus, 2026-12-28)
+
+A person can make a vault and keep files in it:
+[`docs/architecture/vault-drives.md`](../architecture/vault-drives.md).
+Per-vault keys wrapped to the owner's key set (item 4, for one member),
+per-file content keys, names and details sealed per item and place, and
+files in authenticated 1 MiB chunks.
+
+Chosen differently from the sketch above, and why:
+
+- **Whole-file upload** through one vault door, not the resumable
+  session: the session's finish step identifies and scans content, which
+  has no meaning for ciphertext. Upload in pieces needs its own finish.
+- **No trash** rather than an encrypted trash: simpler to reason about,
+  and "deleted" means deleted. Can be revisited with shared vaults, where
+  one member deleting another's file is a real case.
+- **Ids chosen by the browser**, so that keys and names are bound to ids
+  that exist before the first request.
+
+Next: shared vaults (wraps for other members, checking their keys, a new
+key version when a member leaves).
 
 Keep unlocked secrets out of localStorage, logs and notification payloads.
 Clear in-memory handles on logout, account switch and locking; persist only

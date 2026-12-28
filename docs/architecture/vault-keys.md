@@ -35,7 +35,7 @@ Two consequences, both deliberate:
 answers 404, and the web app hides the page. `/api/config` publishes it as
 `features.vaults`.
 
-## Format 1
+## Format 2
 
 All of this is in `frontend/src/lib/vault/vaultCrypto.ts`. The byte layouts
 are fixed by test vectors made by a second implementation
@@ -46,7 +46,7 @@ alters them fails `vaultCrypto.test.ts`.
 |---|---|
 | Master key | 32 random bytes. Never stored or sent unwrapped. |
 | Subkeys | HKDF-SHA-256(master, salt = 32 zero bytes, info = `oxinimbus/vault/v1/` + label), labels `private-wrap` and `verifier`. |
-| Encryption key pair | X25519 together with ML-KEM-768 (FIPS 203). Public half: 32 + 1184 bytes. |
+| Encryption key pair | X25519 together with ML-KEM-1024 (FIPS 203). Public half: 32 + 1568 bytes. |
 | Signing key pair | Ed25519. |
 | Private bundle | `0x01`, X25519 private key (32), ML-KEM seed (64), Ed25519 seed (32), sealed with the `private-wrap` subkey. |
 | Key proof | Ed25519 signature over `oxinimbus/vault/v1/key-proof`, `0x00`, the owner's id (16 bytes), the format (u16, big endian) and both public halves. |
@@ -66,6 +66,14 @@ wrap opens, the private bundle opens, the private keys produce the stored
 public keys, and the key proof verifies. Anything else is `tampered` and
 nothing is opened.
 
+**Format 1** is the same layout with ML-KEM-768 (public half 32 + 1184
+bytes). It was what the first key sets were made with, for a few hours
+before ML-KEM-1024 (the CNSA 2.0 level) replaced it. Such a key set still
+opens and still works, and is told apart by its `format`; the format is
+inside the signed key proof, so one cannot be passed off as the other.
+New key sets are always format 2. The server accepts both and checks the
+public key's size against the format it claims.
+
 The post-quantum half is there from the first key set because key sets
 live for years and what is encrypted to them can be kept by whoever
 copies the server's disk. Both halves must be broken to read it.
@@ -75,7 +83,7 @@ copies the server's disk. Both halves must be broken to read it.
 X25519, Ed25519, AES-GCM, HKDF and SHA-256 come from the browser
 (WebCrypto). Three small MIT libraries cover the rest, in pure JavaScript
 because the default Content-Security-Policy does not allow WebAssembly:
-`@noble/hashes` (Argon2id), `@noble/post-quantum` (ML-KEM-768) and
+`@noble/hashes` (Argon2id), `@noble/post-quantum` (ML-KEM) and
 `@scure/bip39` (the word list). They are bundled into the vault worker
 only and credited in `frontend/src/lib/credits.ts`.
 

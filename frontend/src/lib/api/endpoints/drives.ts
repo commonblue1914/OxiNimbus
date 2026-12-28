@@ -20,9 +20,19 @@ import type {
 
 const JSON_HEADERS = { 'Content-Type': 'application/json' };
 
-/** `GET /api/drives` — every drive the caller can read, default first by convention. */
-export function listDrives(): Promise<Drive[]> {
-	return apiJson<Drive[]>('/api/drives', { credentials: 'same-origin' });
+/**
+ * `GET /api/drives` — every drive the caller can open as files, default
+ * first by convention.
+ *
+ * Vaults are left out. The server lists them here too (a vault is a
+ * drive, with members and a quota), but every file door refuses one and
+ * its only name on this route is its id: in the picker it would be an
+ * entry that cannot be read and fails on every click. Vaults have their
+ * own list, with names the browser can open (`endpoints/vaultDrives`).
+ */
+export async function listDrives(): Promise<Drive[]> {
+	const drives = await apiJson<Drive[]>('/api/drives', { credentials: 'same-origin' });
+	return drives.filter((d) => d.protection !== 'client_encrypted');
 }
 
 /**

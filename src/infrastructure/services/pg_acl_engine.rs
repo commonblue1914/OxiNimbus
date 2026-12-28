@@ -2144,6 +2144,90 @@ impl PgAclEngine {
             .await
     }
 
+    /// The vault doors' twin of `require`: the caller holds `permission` on
+    /// `resource` AND the resource's drive is client-encrypted. Returns that
+    /// drive's id.
+    ///
+    /// The ordinary doors go through `check_inner`, which refuses every
+    /// file and folder of a client-encrypted drive. The vault service
+    /// (`VaultDriveService`) is the only caller here, and the only code
+    /// that may act inside such a drive: it moves ciphertext and opaque
+    /// boxes, never names or bytes it could read. The inverse refusal
+    /// matters as much: on a plain drive this answers "not a vault", so a
+    /// vault door can never be used to plant ciphertext, or delete without
+    /// trash, among files the rest of the server reads.
+    ///
+    /// A caller without the grant gets `NotFound` whatever the drive is.
+    /// `docs/architecture/vault-drives.md`.
+    pub async fn require_in_vault(
+        &self,
+        subject: Subject,
+        permission: Permission,
+        resource: Resource,
+    ) -> Result<Uuid, DomainError> {
+        let counters = QueryCounters::default();
+        let hidden = || DomainError::not_found(resource.type_str(), resource.id().to_string());
+        if !matches!(resource, Resource::Folder(_) | Resource::File(_)) {
+            return Err(hidden());
+        }
+        let drive_id = match self.drive_of_cached(resource, &counters).await {
+            Ok(d) => d,
+            Err(e) if e.kind == crate::common::errors::ErrorKind::NotFound => {
+                tracing::info!(
+                    target: "audit",
+                    event = "vault.operation_refused",
+                    reason = "no_such_item",
+                    subject_type = subject.type_str(),
+                    subject_id = %subject.id(),
+                    permission = permission.as_str(),
+                    resource_type = resource.type_str(),
+                    resource_id = %resource.id(),
+                    "🔐 refused: no such item",
+                );
+                return Err(hidden());
+            }
+            Err(e) => return Err(e),
+        };
+        if !self
+            .check_grant(subject, permission, resource, &counters)
+            .await?
+        {
+            tracing::info!(
+                target: "audit",
+                event = "vault.operation_refused",
+                reason = "no_grant",
+                subject_type = subject.type_str(),
+                subject_id = %subject.id(),
+                permission = permission.as_str(),
+                resource_type = resource.type_str(),
+                resource_id = %resource.id(),
+                "🔐 refused: the caller holds no grant for this on the item",
+            );
+            return Err(hidden());
+        }
+        let encrypted = self
+            .drive_protection_cached(drive_id, &counters)
+            .await?
+            .is_some_and(|p| !p.is_server_readable());
+        if !encrypted {
+            tracing::info!(
+                target: "audit",
+                event = "vault.operation_refused",
+                reason = "not_a_vault",
+                subject_type = subject.type_str(),
+                subject_id = %subject.id(),
+                permission = permission.as_str(),
+                resource_type = resource.type_str(),
+                resource_id = %resource.id(),
+                "🔐 refused: a vault door was used on an item outside a vault",
+            );
+            return Err(DomainError::validation_error(
+                "This item is not in a vault.",
+            ));
+        }
+        Ok(drive_id)
+    }
+
     /// The grant decision alone, without the content-protection gate. Only
     /// `check_inner` (after the gate) and `protection_refusal` (to tell an
     /// authorized caller from a stranger) may call this.

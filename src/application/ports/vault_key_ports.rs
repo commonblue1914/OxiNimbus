@@ -18,12 +18,24 @@ use uuid::Uuid;
 
 use crate::common::errors::DomainError;
 
-/// The only key-set layout this server stores. A browser that sends
-/// another number is refused rather than stored and misread later.
-pub const VAULT_KEY_FORMAT: i16 = 1;
+/// The key-set layout a browser makes today: X25519 with ML-KEM-1024.
+/// A browser that sends a number this server does not know is refused
+/// rather than stored and misread later.
+pub const VAULT_KEY_FORMAT: i16 = 2;
+/// The first layout: X25519 with ML-KEM-768. Still accepted and still
+/// opened, so key sets made under it keep working.
+pub const VAULT_KEY_FORMAT_MLKEM768: i16 = 1;
 
-/// X25519 public key (32 bytes) followed by ML-KEM-768 (1184 bytes).
-pub const KEM_PUBLIC_LEN: usize = 32 + 1184;
+/// Size of the public half for receiving keys: an X25519 public key (32
+/// bytes) followed by the ML-KEM one (1184 bytes for ML-KEM-768, 1568 for
+/// ML-KEM-1024). `None` for a format this server does not know.
+pub const fn kem_public_len(format: i16) -> Option<usize> {
+    match format {
+        VAULT_KEY_FORMAT_MLKEM768 => Some(32 + 1184),
+        VAULT_KEY_FORMAT => Some(32 + 1568),
+        _ => None,
+    }
+}
 /// Ed25519 public key.
 pub const SIG_PUBLIC_LEN: usize = 32;
 /// Ed25519 signature.
@@ -147,10 +159,10 @@ pub struct VaultKeySet {
 
 impl VaultKeySet {
     pub fn validate(&self) -> Result<(), &'static str> {
-        if self.format != VAULT_KEY_FORMAT {
+        let Some(kem_public_len) = kem_public_len(self.format) else {
             return Err("unknown_format");
-        }
-        if self.kem_public.len() != KEM_PUBLIC_LEN {
+        };
+        if self.kem_public.len() != kem_public_len {
             return Err("bad_kem_public");
         }
         if self.sig_public.len() != SIG_PUBLIC_LEN {
@@ -301,16 +313,22 @@ mod tests {
 
     #[test]
     fn an_unknown_format_is_refused_not_guessed() {
-        let set = VaultKeySet {
-            format: 2,
-            kem_public: vec![0; KEM_PUBLIC_LEN],
+        let set = |format: i16, kem: usize| VaultKeySet {
+            format,
+            kem_public: vec![0; kem],
             sig_public: vec![0; SIG_PUBLIC_LEN],
             key_proof: vec![0; KEY_PROOF_LEN],
             wrapped_private: vec![0; 200],
         };
-        assert_eq!(set.validate(), Err("unknown_format"));
-        let ok = VaultKeySet { format: 1, ..set };
-        assert_eq!(ok.validate(), Ok(()));
+        assert_eq!(set(3, 1600).validate(), Err("unknown_format"));
+        assert_eq!(set(0, 1216).validate(), Err("unknown_format"));
+        // ML-KEM-1024 is what a browser makes now; ML-KEM-768 key sets
+        // from the first layout are still stored and handed back.
+        assert_eq!(set(2, 1600).validate(), Ok(()));
+        assert_eq!(set(1, 1216).validate(), Ok(()));
+        // Each format has its own size: a 768 key filed as 1024 is refused.
+        assert_eq!(set(2, 1216).validate(), Err("bad_kem_public"));
+        assert_eq!(set(1, 1600).validate(), Err("bad_kem_public"));
     }
 
     #[test]

@@ -99,17 +99,16 @@ query, not a query per row.
 
 - **Background work reads by content hash, not by file.** Text extraction,
   OCR, thumbnails, EXIF, faces, transcoding, virus and data-protection
-  scans all key on the blob. Today nothing can put a blob into a protected
-  drive, because every write door is refused, so there is nothing for them
-  to read. Before a later step accepts encrypted content, blobs need their
-  own marker and each worker must skip marked blobs at enqueue and again at
-  execution. Deduplication across the boundary has the same dependency.
+  scans all key on the blob, and none of them is gated here. What keeps
+  them off a vault's content is described with the vault doors, the one
+  way content enters a protected drive: [Vault Drives § Background
+  work](./vault-drives.md#background-work).
 - Trash retention still removes expired trashed rows in a protected drive.
   It reads no content.
 - Rows that existed before a drive became protected (possible only in a
   test) keep their derived data in the database. No door returns it.
-- There is no way to create, unlock or use a protected drive. Those are the
-  next phases of [the plan](../plan/vault-e2ee.md).
+- Creating and using a protected drive is [Vault Drives](./vault-drives.md);
+  the keys are [Vault Keys](./vault-keys.md).
 
 ## Tests
 

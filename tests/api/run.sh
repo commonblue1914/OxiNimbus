@@ -915,6 +915,7 @@ HURL_FILES=( \
 SHELL_CHECKS=(
   "$API_DIR/thumb_import_check.sh"
   "$API_DIR/drive_protection_check.sh"
+  "$API_DIR/vault_drives_check.sh"
   "$API_DIR/rechunk_legacy_check.sh"
   "$API_DIR/storage_cleanup_check.sh"
   "$API_DIR/rt_bus_check.sh"
@@ -988,6 +989,10 @@ selected thumb_import_check && bash "$API_DIR/thumb_import_check.sh"
 # don't show up in other scenarios' listings; before storage_cleanup_check,
 # which wants storage empty and deletes what this leaves.
 selected drive_protection_check && bash "$API_DIR/drive_protection_check.sh"
+
+# Personal vaults: the doors for what is inside a client-encrypted drive.
+# Here for the same two reasons as the check above.
+selected vault_drives_check && bash "$API_DIR/vault_drives_check.sh"
 
 # `backend_rechunk`: manufactures a pre-CDC whole-file blob (which no API can
 # create on a current build) and asserts the job converts it to real chunks

@@ -68,7 +68,7 @@ export const CREDITS: readonly Credit[] = [
 		name: 'noble-post-quantum',
 		licence: 'MIT',
 		url: 'https://github.com/paulmillr/noble-post-quantum',
-		why: 'an npm dependency bundled into the vault worker (ML-KEM-768), so no file is vendored'
+		why: 'an npm dependency bundled into the vault worker (ML-KEM-1024), so no file is vendored'
 	},
 	{
 		name: 'scure-bip39',

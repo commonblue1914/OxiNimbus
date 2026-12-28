@@ -51,6 +51,7 @@ pub mod thumbnail_ports;
 pub mod transcode_ports;
 pub mod trash_ports;
 pub mod user_lifecycle;
+pub mod vault_drive_ports;
 pub mod vault_key_ports;
 pub mod video_frame_ports;
 pub mod zip_ports;

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import vectors from './testdata/vectors.json';
+import format1 from './testdata/keyset-format1.json';
 import {
 	MIN_PASSPHRASE_LENGTH,
 	PASSPHRASE_KDF,
@@ -70,14 +71,17 @@ const createdOnce = createVaultKeys({
 	rng: fixedRng()
 });
 
-describe('vault key format 1 against vectors from another implementation', () => {
+describe('vault keys against vectors from another implementation', () => {
 	// scripts/gen-vault-vectors.py builds the same key set with Python's
 	// `cryptography` from the same fixed bytes. Equal output is what says
 	// the layout in docs/architecture/vault-keys.md is what the app does:
 	// labels, bound data, byte order, stretching cost and text folding.
 	it('makes the same public keys, verifier, wraps and recovery phrase', async () => {
 		const { request, recoveryPhrase } = await createdOnce;
-		expect(request.format).toBe(1);
+		// Format 2: X25519 with ML-KEM-1024. Everything the vectors hold is
+		// the same in both formats; only the ML-KEM half differs.
+		expect(request.format).toBe(2);
+		expect(fromBase64(request.kem_public).length).toBe(32 + 1568);
 		expect(toBase64(fromBase64(request.kem_public).slice(0, 32))).toBe(vectors.x25519_public);
 		expect(request.sig_public).toBe(vectors.sig_public);
 		expect(request.verifier).toBe(vectors.verifier);
@@ -129,7 +133,7 @@ describe('vault key format 1 against vectors from another implementation', () =>
 			0,
 			...uuid,
 			0,
-			1,
+			2,
 			...kem,
 			...sig
 		]);
@@ -159,7 +163,7 @@ describe('vault key format 1 against vectors from another implementation', () =>
 		};
 		let native: CryptoKey;
 		try {
-			native = await subtle.importKey('raw-seed', seed, { name: 'ML-KEM-768' }, true, [
+			native = await subtle.importKey('raw-seed', seed, { name: 'ML-KEM-1024' }, true, [
 				'decapsulateBits'
 			]);
 		} catch {
@@ -350,8 +354,12 @@ describe('a stored key set that was changed', () => {
 		const created = await createdOnce;
 		const keys = stored(created);
 		expect(
-			await codeOf(unlockVaultKeys({ userId: USER, keys: { ...keys, format: 2 }, secret: pass }))
+			await codeOf(unlockVaultKeys({ userId: USER, keys: { ...keys, format: 3 }, secret: pass }))
 		).toBe('unsupported');
+		// A known format with the other format's key is not that format's key set.
+		expect(
+			await codeOf(unlockVaultKeys({ userId: USER, keys: { ...keys, format: 1 }, secret: pass }))
+		).toBe('tampered');
 		const scrypt: StoredVaultKeys = {
 			...keys,
 			wraps: [{ ...keys.wraps[0], kdf: { name: 'scrypt' } }, keys.wraps[1]]
@@ -457,4 +465,41 @@ describe('key sets are different every time', () => {
 		expect(b.request.wraps.passphrase.salt).not.toBe(a.request.wraps.passphrase.salt);
 		expect(b.recoveryPhrase).not.toBe(a.recoveryPhrase);
 	}, 120_000);
+});
+
+// Key sets made before format 2 hold an ML-KEM-768 key. The app no longer
+// makes them, and must keep opening them: a person who set up a passphrase
+// under the first format would otherwise be locked out of their own keys
+// by an update. The fixture was written by the code as it was then.
+describe('a key set of the first format (ML-KEM-768)', () => {
+	const keys = format1.keys as StoredVaultKeys;
+
+	it('still opens with its passphrase and with its recovery phrase', async () => {
+		expect(keys.format).toBe(1);
+		const byPassphrase = await unlockVaultKeys({
+			userId: format1.user_id,
+			keys,
+			secret: { passphrase: format1.passphrase }
+		});
+		expect(byPassphrase.format).toBe(1);
+		expect(byPassphrase.kemPublic.length).toBe(32 + 1184);
+		const byPhrase = await unlockVaultKeys({
+			userId: format1.user_id,
+			keys,
+			secret: { recoveryPhrase: format1.recovery_phrase }
+		});
+		expect(toBase64(byPhrase.master)).toBe(toBase64(byPassphrase.master));
+	}, 120_000);
+
+	it('is not accepted as a key set of the current format', async () => {
+		expect(
+			await codeOf(
+				unlockVaultKeys({
+					userId: format1.user_id,
+					keys: { ...keys, format: 2 },
+					secret: { recoveryPhrase: format1.recovery_phrase }
+				})
+			)
+		).toBe('tampered');
+	});
 });

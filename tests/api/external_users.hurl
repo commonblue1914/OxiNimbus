@@ -429,6 +429,32 @@ HTTP 201
 [Captures]
 alice_playlist_id: jsonpath "$.id"
 
+# 11n-ter — a vault is a top-level create too: `VaultDriveService::
+#        create_drive` makes the caller the owner of a new drive, with
+#        no parent to check a grant on. Its gate is in the service
+#        (internal, active users only), where both it and the audit line
+#        are; the door is `POST /api/vault/drives` and there is no other.
+#        The gate comes before any check of the body, so filler is
+#        enough to show it: bob is refused as a guest (403)…
+POST {{base_url}}/api/vault/drives
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "drive_id": "7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11", "enc_meta": "AA==", "wrap": "AA==", "signature": "AA==" }
+
+HTTP 403
+
+# …and alice, with the same filler, gets past it: 400 because she has
+# no vault key set yet, not 403. A gate that refused everyone would
+# pass the refusal above. An internal person creating a vault for real
+# is in `vault_drives_check.sh`, which needs key material of the right
+# sizes.
+POST {{base_url}}/api/vault/drives
+Authorization: Bearer {{alice_token}}
+Content-Type: application/json
+{ "drive_id": "7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11", "enc_meta": "AA==", "wrap": "AA==", "signature": "AA==" }
+
+HTTP 400
+
 # 11n-bis — organizational units (M4) are a top-level create too:
 #        `OrgUnitService::create_unit` has no parent to check a grant
 #        on when the unit is top-level. Its gate is the nest's

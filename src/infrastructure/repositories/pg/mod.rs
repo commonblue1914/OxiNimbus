@@ -60,6 +60,7 @@ pub mod folder_db_repository;
 pub mod folder_sync_change_pg_repository;
 pub mod sync_change_log_pg_repository;
 pub mod trash_db_repository;
+pub mod vault_drive_pg_repository;
 pub mod vault_key_pg_repository;
 
 pub use address_book_pg_repository::AddressBookPgRepository;

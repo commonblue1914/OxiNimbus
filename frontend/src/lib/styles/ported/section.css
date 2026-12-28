@@ -560,6 +560,36 @@
         place-self: start end;
     }
 
+    /* `/vault`: a person's vaults, and what is in one. The name and the
+       row's menu first, the facts below. */
+    .section-page .section-table--vaults tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'name name'
+            'used created';
+    }
+
+    .section-page .section-table--vault-items tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'name actions'
+            'size changed';
+    }
+
+    .section-page .section-table--vaults tbody td[data-area='name'],
+    .section-page .section-table--vault-items tbody td[data-area='name'] {
+        min-width: 0;
+    }
+
+    .section-page .section-table--vaults tbody td[data-area='created'],
+    .section-page .section-table--vault-items tbody td[data-area='changed'] {
+        justify-self: end;
+    }
+
+    .section-page .section-table--vault-items tbody td[data-area='actions'] {
+        place-self: start end;
+    }
+
     .section-page .section-table--cards tbody tr:last-child {
         margin-bottom: 0;
     }

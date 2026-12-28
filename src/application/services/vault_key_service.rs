@@ -214,15 +214,15 @@ impl VaultKeyService {
 mod tests {
     use super::*;
     use crate::application::ports::vault_key_ports::{
-        ARGON2_MIN_ITERATIONS, ARGON2_MIN_MEMORY_KIB, KEM_PUBLIC_LEN, KEY_PROOF_LEN,
-        MockVaultKeyRepository, SIG_PUBLIC_LEN, VAULT_KEY_FORMAT, WRAPPED_MASTER_LEN, WrapKdf,
+        ARGON2_MIN_ITERATIONS, ARGON2_MIN_MEMORY_KIB, KEY_PROOF_LEN, MockVaultKeyRepository,
+        SIG_PUBLIC_LEN, VAULT_KEY_FORMAT, WRAPPED_MASTER_LEN, WrapKdf,
     };
     use crate::common::errors::ErrorKind;
 
     fn set() -> VaultKeySet {
         VaultKeySet {
             format: VAULT_KEY_FORMAT,
-            kem_public: vec![1; KEM_PUBLIC_LEN],
+            kem_public: vec![1; 32 + 1568],
             sig_public: vec![2; SIG_PUBLIC_LEN],
             key_proof: vec![3; KEY_PROOF_LEN],
             wrapped_private: vec![4; 300],

@@ -379,6 +379,19 @@ it.each([
 	expect(link?.getAttribute('href') ?? null).toBe(outcome === 'shows' ? '/profile/vault' : null);
 });
 
+// Vaults sit beside Files in the main navigation, and only where the
+// operator has them on: elsewhere `/api/vault` answers 404.
+it.each([
+	['shows', true],
+	['hides', false]
+])('%s Vaults in the main navigation (feature %s)', (outcome, on) => {
+	pageState.url = new URL('http://localhost/files');
+	serverConfig.features = { ...serverConfig.features, vaults: on };
+	render(AppShell, { props: { children } });
+	const link = screen.queryByTestId('appshell-nav-vault-link');
+	expect(link?.getAttribute('href') ?? null).toBe(outcome === 'shows' ? '/vault' : null);
+});
+
 // ── Drop onto a drive in the sidebar picker ──────────────────────────
 // The payload format, the copy-vs-move modifier rule and the batch
 // calls all live in AppShell, so this is where they get pinned.

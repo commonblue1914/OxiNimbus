@@ -382,6 +382,14 @@
 .nav-item[data-section="files"] .oxi-icon {
     color: var(--color-cal-2);
 } /* Files - amber */
+/* Vaults - no hue, on purpose. All eleven of the family are spoken for, and
+   a twelfth would sit a step from a neighbour and read as the same section.
+   The lock is the one glyph in the column that needs no colour to be told
+   apart, and a quiet one suits what it marks. */
+.nav-item[data-section="vault"] i,
+.nav-item[data-section="vault"] .oxi-icon {
+    color: var(--color-text-muted);
+}
 .nav-item[data-section="shared"] i,
 .nav-item[data-section="shared"] .oxi-icon {
     color: var(--color-cal-7);

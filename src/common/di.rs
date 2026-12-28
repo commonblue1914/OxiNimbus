@@ -1213,6 +1213,23 @@ impl AppServiceFactory {
             ),
         );
 
+        // Vault drives: the only service that acts inside a drive whose
+        // content is encrypted in the browser. Same switch as the keys.
+        let vault_drive_service = Arc::new(
+            crate::application::services::vault_drive_service::VaultDriveService::new(
+                Arc::new(
+                    crate::infrastructure::repositories::pg::vault_drive_pg_repository::VaultDrivePgRepository::new(
+                        pool.clone(),
+                    ),
+                ),
+                authz.clone(),
+                drive_repo.clone(),
+                Some(storage_usage.clone()),
+                self.config.features.enable_vaults,
+                self.config.storage.default_quotas.shared_drive_bytes,
+            ),
+        );
+
         // What an AI app finds and reads (M4). The same limits as content
         // search: a file too large to be searched by its text is too large
         // to be read out.
@@ -1252,6 +1269,7 @@ impl AppServiceFactory {
             comment_service,
             suggestion_service,
             vault_key_service,
+            vault_drive_service,
             file_version_service,
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
@@ -5288,6 +5306,9 @@ pub struct ApplicationServices {
     /// Each person's vault key set, stored wrapped. Off unless the
     /// operator sets `OXICLOUD_ENABLE_VAULTS`.
     pub vault_key_service: Arc<crate::application::services::vault_key_service::VaultKeyService>,
+    /// Drives whose content is encrypted in the browser: the vault doors.
+    pub vault_drive_service:
+        Arc<crate::application::services::vault_drive_service::VaultDriveService>,
 }
 
 /// Container for authentication services

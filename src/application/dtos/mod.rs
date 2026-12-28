@@ -49,4 +49,5 @@ pub mod upload_preflight_dto;
 pub mod user_dto;
 
 pub mod theme_dto;
+pub mod vault_drive_dto;
 pub mod vault_key_dto;
