@@ -89,7 +89,7 @@ pub const EXTRACTOR_VERSION: &str = "rust-native-2";
 pub const TIKA_EXTRACTOR_VERSION: &str = "tika-1";
 
 /// Marker file inside the index directory carrying the schema version.
-const META_FILE: &str = "oxicloud-index.version";
+pub(crate) const META_FILE: &str = "oxicloud-index.version";
 
 /// RAM budget for the single-threaded writer. Indexing is a trickle-feed
 /// background task — one thread and a small heap keep the footprint

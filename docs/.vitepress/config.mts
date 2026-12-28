@@ -191,6 +191,7 @@ export default defineConfig({
             { text: "ZIP & Compression", link: "/guide/zip-and-compression" },
             { text: "Internationalization", link: "/guide/i18n" },
             { text: "Backend Storage", link: "/guide/backend-storage" },
+            { text: "Backup and Restore", link: "/guide/backup-and-restore" },
           ],
         },
         {
@@ -207,6 +208,7 @@ export default defineConfig({
             { text: "Storage Quotas", link: "/architecture/storage-quotas" },
             { text: "Backend Storage", link: "/architecture/backend-storage" },
             { text: "Multi-Tenancy", link: "/architecture/multi-tenancy" },
+            { text: "Backup and Restore", link: "/architecture/backup-and-restore" },
             { text: "File and Blob lifecycle", link: "/architecture/file-and-blob-lifecycle" },
             { text: "Dates and timestamps", link: "/architecture/dates" },
             { text: "Derived and attached blobs", link: "/architecture/derived-and-attached-blobs" },

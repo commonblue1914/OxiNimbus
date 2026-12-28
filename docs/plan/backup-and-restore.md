@@ -1,6 +1,12 @@
 # Plan — Backup and restore: one bundle format, two profiles
 
-**Status:** design captured 2026-10-15, **not started**. Triggered by the state
+**Status (OxiNimbus):** built 2026-12, with differences from this plan (no
+`pg_dump`; a snapshot repository with shared blobs instead of one bundle;
+recovery of a single organization added). What exists is described in
+[`docs/architecture/backup-and-restore.md`](../architecture/backup-and-restore.md);
+this page is kept for the reasoning and the alternatives.
+
+**Original status:** design captured 2026-10-15, **not started**. Triggered by the state
 of the current tooling: [`scripts/backup.sh`](../../scripts/backup.sh) is five
 lines of hardcoded sandbox `pg_dump` with no error handling, and
 [`scripts/restore.sh`](../../scripts/restore.sh) — which is careful and
