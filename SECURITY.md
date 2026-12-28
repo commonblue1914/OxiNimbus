@@ -1,16 +1,29 @@
 # Security Policy
 
+This is the security policy of **OxiNimbus**, a fork of
+[OxiCloud](https://github.com/AtalayaLabs/OxiCloud).
+
+## Supported versions
+
+| Version        | Fixes        |
+| -------------- | ------------ |
+| 0.1.x (latest) | yes          |
+| `main`         | yes          |
+
+OxiNimbus is an early release. Its security has been tested by the project
+itself and **has not been reviewed by anyone independent**; treat it
+accordingly.
+
 ## Reporting a Vulnerability
 
 Please report security issues through **GitHub Security Advisories** — the
 private-disclosure channel integrated with this repository:
 
-  <https://github.com/EdouardVanbelle/OxiCloud/security/advisories/new>
+  <https://github.com/commonblue1914/OxiNimbus/security/advisories/new>
 
-If GitHub isn't a viable channel for you (organisational policy, no GH
-account, etc.), email a maintainer directly at
-<opensource+security@edouard.vanbelle.fr>. Please include the word `security`
-in the subject line so it routes ahead of general project mail.
+If the issue is in code OxiNimbus shares with OxiCloud, say so if you can
+tell: the fix then matters to OxiCloud's users too, and OxiCloud has
+[its own policy](https://github.com/AtalayaLabs/OxiCloud/security/policy).
 
 **Please do NOT open public GitHub issues for security vulnerabilities.**
 A public issue makes the finding available to attackers before the fix
@@ -38,7 +51,7 @@ real issue.
 
 ## Response expectations
 
-OxiCloud is maintained by a small volunteer team. Realistic timelines:
+OxiNimbus is maintained by a very small team. Realistic timelines:
 
 - **Acknowledgement:** within 5 business days
 - **Initial triage and severity assessment:** within 14 days
@@ -49,7 +62,7 @@ OxiCloud is maintained by a small volunteer team. Realistic timelines:
   to update
 
 If you don't hear back within 5 business days, please ping the private
-advisory or resend the email — reports occasionally get missed.
+advisory — reports occasionally get missed.
 
 ## Scope
 
@@ -75,7 +88,7 @@ advisory or resend the email — reports occasionally get missed.
 - Findings that require attacker-controlled physical or root access to
   the server host
 - Vulnerabilities in third-party dependencies that don't have a
-  reachable path from OxiCloud code (report those upstream)
+  reachable path from OxiNimbus code (report those upstream)
 
 ## Safe-harbor
 
@@ -90,7 +103,7 @@ under this policy — that means:
 - Giving us reasonable time to fix before publishing
 
 Testing against your own self-hosted instance is always fine. Testing
-against a third-party OxiCloud deployment requires explicit permission
+against a third-party OxiNimbus deployment requires explicit permission
 from that deployment's operator.
 
 ## Credit
@@ -101,7 +114,9 @@ report, or say if you'd rather stay anonymous.
 
 ## Prior reports
 
-Coordinated disclosures we've received and resolved:
+OxiNimbus has received none yet. These are the coordinated disclosures
+OxiCloud received and resolved before the fork; their fixes are part of
+OxiNimbus:
 
 - **2026-11-07** — Stored XSS via uploaded HTML served inline
   (CWE-79). A regular user could upload an HTML document, share it, and

@@ -156,18 +156,29 @@ fn git_status() {
     //      build. Uses the ref verbatim so a shipped release binary
     //      reports the clean tag (e.g. `v0.9.2`) without a
     //      describe-suffix.
-    //   3. `git describe --tags --always --dirty=-dirty` — every other
-    //      build. Yields `v0.9.2` on a clean tag, `v0.9.2-3-g4f12bd25`
-    //      on the 3rd commit past that tag, plus `-dirty` when the
-    //      working tree has uncommitted changes.
-    //   4. `Cargo.toml` version + `-unknown` — last-resort fallback for
-    //      a source-tarball build (no `.git`, no CI env, no ARG). The
-    //      `-unknown` suffix is the honest signal: this binary can't
-    //      identify itself.
+    //   3. `git describe --tags --dirty=-dirty` — every other build in
+    //      a checkout that has a tag. Yields `v0.9.2` on a clean tag,
+    //      `v0.9.2-3-g4f12bd25` on the 3rd commit past that tag, plus
+    //      `-dirty` when the working tree has uncommitted changes.
+    //   4. The `Cargo.toml` version — a build that git cannot describe:
+    //      the container build (its context has no `.git/`), a release's
+    //      source archive, and a clone without tags.
     //
-    // `Cargo.toml` is pinned at `version = "0.0.0"` so nothing implicitly
-    // depends on it. The clean version string flows through every runtime
-    // display via `env!("OXICLOUD_VERSION")`.
+    // OxiNimbus differs from upstream OxiCloud in 3 and 4. Upstream pins
+    // `Cargo.toml` at `0.0.0`, passes `--always` to `git describe` and
+    // falls back to `0.0.0-unknown`, because its CI hands every image
+    // build the version as a build argument. OxiNimbus publishes no
+    // image: people build it with `podman compose up`, which passes no
+    // such argument, so every install reported `0.0.0-unknown`. And
+    // without a tag `--always` yields a bare commit SHA, which the spec
+    // generators refuse (`src/common/spec_tag.rs`). So `Cargo.toml`
+    // carries the version here, and a checkout without a reachable tag
+    // falls through to it instead of to its commit hash; the hash is
+    // still reported on its own as GIT_HASH.
+    // See docs/architecture/versioning.md.
+    //
+    // The clean version string flows through every runtime display via
+    // `env!("OXICLOUD_VERSION")`.
     let version = env::var("OXICLOUD_VERSION")
         .ok()
         .filter(|v| !v.is_empty() && v != "unknown")
@@ -176,8 +187,11 @@ fn git_status() {
                 .then(|| env::var("GITHUB_REF_NAME").ok())
                 .flatten()
         })
-        .or_else(|| git(&["describe", "--tags", "--always", "--dirty=-dirty"]))
-        .unwrap_or_else(|| format!("{}-unknown", env!("CARGO_PKG_VERSION")));
+        .or_else(|| git(&["describe", "--tags", "--dirty=-dirty"]));
+    // Remembered for the warning at the end: a build that fell back to
+    // `Cargo.toml` and also knows no commit has nothing worth announcing.
+    let version_from_manifest = version.is_none();
+    let version = version.unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
 
     // Strip the leading `v` so downstream displays read like
     // `curl --version` (`OxiCloud 0.9.2` not `OxiCloud v0.9.2`).
@@ -205,9 +219,8 @@ fn git_status() {
     // Match pattern: `-<digits>-g<hex>` optionally followed by `-dirty`,
     // anchored at end-of-string. Applied to the already-`v`-stripped
     // form so `0.9.2-3-g4f12bd25-dirty` → `0.9.2` and a clean `0.9.2`
-    // stays as-is. `unknown`, `unknown-dirty` and the source-tarball
-    // fallback (`0.0.0-unknown`) survive untouched — they're already
-    // stable strings.
+    // stays as-is. The `Cargo.toml` fallback (`0.1.0`) is a bare version
+    // already and survives untouched.
     let tag = strip_describe_suffix(clean_version);
     println!("cargo:rustc-env=OXICLOUD_TAG={tag}");
 
@@ -237,13 +250,12 @@ fn git_status() {
     // dummy `main.rs` just to warm the dep cache, without any of the
     // GitHub-Actions envs piped through. Its output is `rm -rf`d
     // before the real builder stage runs — the warning it would emit
-    // ("v0.0.0-unknown …") only misleads log readers into thinking
-    // the real build lost its version stamp.
+    // (the `Cargo.toml` version with hash and branch "unknown") only
+    // misleads log readers into thinking the real build lost its stamp.
     //
     // Version first because that's the answer a reader is usually
     // after; tag + hash + branch stay for provenance.
-    let all_unknown =
-        clean_version.ends_with("-unknown") && git_hash == "unknown" && git_branch == "unknown";
+    let all_unknown = version_from_manifest && git_hash == "unknown" && git_branch == "unknown";
     if !all_unknown {
         println!(
             "cargo:warning=OxiCloud v{clean_version} (tag={tag} hash={git_hash} branch={git_branch})"
@@ -331,8 +343,8 @@ fn first_env(keys: &[&str]) -> Option<String> {
 ///   - `0.9.2-3-g4f12bd25`       → `0.9.2`
 ///   - `0.9.2-dirty`             → `0.9.2`  (clean tag with dirty tree)
 ///   - `0.9.2`                   → `0.9.2`  (already a bare tag)
-///   - `4f12bd25`                → `4f12bd25` (repo with no tags)
-///   - `0.0.0-unknown`           → `0.0.0-unknown` (source-tarball fallback)
+///   - `0.1.0`                   → `0.1.0`  (the `Cargo.toml` fallback)
+///   - `4f12bd25`                → `4f12bd25` (a bare SHA handed in by hand)
 ///
 /// The match is anchored to end-of-string and requires the specific
 /// `-<digits>-g<hex>` shape describe emits — so we do not accidentally
@@ -393,6 +405,10 @@ mod tests {
     #[test]
     fn preserves_no_tag_and_fallback() {
         assert_eq!(strip_describe_suffix("4f12bd25"), "4f12bd25");
+        // The `Cargo.toml` fallback: a container build, or a clone
+        // without tags, hands the manifest version through unchanged.
+        assert_eq!(strip_describe_suffix("0.1.0"), "0.1.0");
+        assert_eq!(strip_describe_suffix("0.2.0-dev"), "0.2.0-dev");
         assert_eq!(strip_describe_suffix("0.0.0-unknown"), "0.0.0-unknown");
         assert_eq!(strip_describe_suffix("unknown"), "unknown");
     }

@@ -30,6 +30,7 @@
 </p>
 
 <p align="center">
+  <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-0.1.0-3474bd?style=for-the-badge" alt="Version 0.1.0" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.93%2B-orange?style=for-the-badge&logo=rust" alt="Rust 1.93+" /></a>
   <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/PostgreSQL-13%2B-336791?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL 13+" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="MIT license" /></a>
@@ -63,6 +64,19 @@ Everything OxiCloud does, plus the following.
 - **Office editing with Collabora Online, ONLYOFFICE Docs or both.** The operator approves the editors, each organization picks which it uses and the default. A document open in an editor can't be replaced from elsewhere, and view-only Office files are shown as watermarked pages. See [Office editing](#office-editing).
 
 - **AI apps of your choice.** People can connect Claude, ChatGPT or an app with a local model, which then searches and reads their files with their own permissions, over the open [Model Context Protocol](https://modelcontextprotocol.io/). Read only; data protection, view-only sharing and network rules hold for it too. Off until an organization's administrator turns it on. See [AI apps](docs/config/ai-connector.md).
+
+### Working together
+
+- **Comments and suggested edits on files**, with mentions and a review step for suggestions. See [comments and suggestions](docs/architecture/comments-and-suggestions.md).
+- **Organizational units with their own administrators**, who manage the people and groups of their unit and nothing else. See [delegated administration](docs/architecture/delegated-administration.md).
+- **Sharing with partner organizations.** Files and folders can be shared with named people on another server over Open Cloud Mesh, limited to the partners an administrator has approved. See [partner sharing](docs/architecture/partner-sharing.md).
+
+### Protection
+
+- **Data loss prevention and sensitivity labels.** Rules decide what may be shared outside the organization; by default, a file the rules can't read is kept inside. See [data loss prevention](docs/architecture/data-loss-prevention.md).
+- **Network rules.** An organization can limit the addresses its people sign in, sync or administer from. See [network rules](docs/architecture/network-rules.md).
+- **View-only sharing.** The recipient sees watermarked pages and never gets the original file. See [secure view](docs/architecture/secure-view.md).
+- **Vaults (end-to-end encryption).** A vault is a drive whose file names and contents are encrypted in the browser, for one person or shared. The server stores it and can't read it, so it can't search, preview, scan or open for editing what is inside. See [vault keys](docs/architecture/vault-keys.md), [vault drives](docs/architecture/vault-drives.md) and [vault sharing](docs/architecture/vault-sharing.md).
 
 The OCR, virus-scan and Office add-ons are off by default: the server operator turns one on, then each organization decides whether to use it.
 
@@ -213,6 +227,8 @@ Client setup guides: [DAV client setup](docs/guide/dav-client-setup.md) · [WebD
 
 ## Project Status
 
+The current version is **0.1.0**, the first release under the OxiNimbus name ([changelog](CHANGELOG.md), [how versions work](docs/architecture/versioning.md)). It is an early release: it can still change between versions, it has not run anywhere for long, and nobody independent has reviewed its security. Keep a backup you have restored at least once.
+
 OxiNimbus covers the core self-hosted cloud workflow. Multi-tenant mode is new and experimental.
 
 | Capability              | Status       | Notes                                                                                                                                                                                                                                  |
@@ -228,22 +244,20 @@ OxiNimbus covers the core self-hosted cloud workflow. Multi-tenant mode is new a
 | WOPI office editing     | Ready        | Collabora Online and ONLYOFFICE Docs, one or both; each organization picks. Documents stay locked against other changes while open ([what was tested](docs/architecture/office-editors.md#what-was-tested))                            |
 | AI apps (MCP)           | New          | Read only, for any app that speaks MCP; off until an organization turns it on ([setup](docs/config/ai-connector.md))                                                                                                       |
 | DAVx5 Android support   | Partial      | File sync works well; calendar and contact behavior is still being refined                                                                                                                                                             |
-| End-to-end encryption   | Planned      | Roadmap item                                                                                                                                                                                                                           |
+| Comments, units, partner sharing | New | [Comments](docs/architecture/comments-and-suggestions.md), [delegated administration](docs/architecture/delegated-administration.md), [partner sharing](docs/architecture/partner-sharing.md) |
+| Data protection         | New          | Data loss prevention, labels, network rules and view-only sharing; each off until an organization turns it on |
+| End-to-end encryption   | New          | Vaults, personal and shared. Renaming a vault, uploads in pieces and an organization recovery key are not built ([limits](docs/architecture/vault-drives.md#not-built)) |
 
 ## Roadmap
 
-The current work is content protection. Like the add-ons above, each part is optional and off by default, and once an organization turns it on it fails closed: a check that cannot answer blocks the file instead of letting it through.
+Content protection (search per organization, OCR, virus scanning, data loss prevention and labels, network rules, view-only sharing) and vaults are done and part of 0.1.0. What each step decided, and the OpenCloud defaults it follows: [M3 content protection](docs/plan/m3-content-protection.md).
 
-| Step                                                                                             | Status      |
-| ------------------------------------------------------------------------------------------------ | ----------- |
-| Search per organization                                                                          | Done        |
-| OCR through Apache Tika                                                                          | Done        |
-| Virus scanning during upload (ClamAV or ICAP), with quarantine for administrator review          | Done        |
-| Data loss prevention rules and sensitivity labels that control sharing outside the organization  | In progress |
-| Trusted proxies and per-organization IP allow lists                                              | Planned     |
-| Protected viewing: a view-only role with watermarked previews and no access to the original file | Planned     |
-
-Plan, decisions and the OpenCloud defaults each step follows: [M3 content protection](docs/plan/m3-content-protection.md). End-to-end encryption, so the server never sees file contents, remains a longer-term goal.
+| Next                                                                                   | Status      |
+| -------------------------------------------------------------------------------------- | ------- |
+| Backup and restore, for a whole server and for one organization                        | In progress |
+| A built-in AI assistant with a choice of a local model, OpenAI or Claude, off by default | Planned |
+| Container images and binaries to download                                              | Planned |
+| An independent security review, before any 1.0                                         | Planned |
 
 ## Testing & Quality
 

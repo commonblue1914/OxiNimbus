@@ -1266,7 +1266,7 @@
       "url": "https://opensource.org/licenses/MIT"
     },
     "title": "OxiNimbus message bus",
-    "version": "0.10.1"
+    "version": "0.1.0"
   },
   "operations": {
     "collabFlush": {
