@@ -456,8 +456,8 @@ impl SearchService {
         // Resolve the caller's accessible drive set. Group-mediated
         // grants are honoured inline by `storage.caller_group_ids` on
         // the SQL side, so no Rust-side subject expansion here.
-        let accessible_drives: Vec<Uuid> = match drive_repo.list_readable_by(user_id).await {
-            Ok(drives) => drives.iter().map(|d| d.drive.id).collect(),
+        let accessible_drives: Vec<Uuid> = match drive_repo.content_scope_for(user_id).await {
+            Ok(ids) => ids,
             Err(e) => {
                 tracing::warn!("Content-index: drive lookup failed — degrading to empty: {e}");
                 return Vec::new();

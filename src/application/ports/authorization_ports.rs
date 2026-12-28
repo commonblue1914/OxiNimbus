@@ -178,6 +178,24 @@ pub trait AuthorizationEngine: Send + Sync + 'static {
         Ok(allowed)
     }
 
+    /// Why [`Self::check`] answered `false` when the cause is the resource's
+    /// content protection rather than a missing grant — `None` for every
+    /// ordinary denial, which is the default.
+    ///
+    /// A file or folder in a client-encrypted drive is granted to nobody
+    /// (`PgAclEngine::check_inner`). A caller who would have been allowed on
+    /// a plain drive is told so with `ClientEncryptedUnsupported`; a caller
+    /// with no grant gets `None` here and so the same 404 as for anything
+    /// else they cannot see. Implementors emit their own audit line.
+    async fn protection_refusal(
+        &self,
+        _subject: Subject,
+        _permission: Permission,
+        _resource: Resource,
+    ) -> Option<DomainError> {
+        None
+    }
+
     /// Allow when **any** of `subjects` grants `permission` on `resource`.
     ///
     /// A browser can hold more than one credential at once: a logged-in user
@@ -315,6 +333,13 @@ pub trait AuthorizationEngine: Send + Sync + 'static {
                 resource
             );
             return Ok(());
+        }
+
+        // Refused for a reason other than a missing grant: the engine names
+        // it (and audits it) itself. Asked only after the grant decision
+        // came back negative, so the allowed path pays nothing for it.
+        if let Some(refusal) = self.protection_refusal(subject, permission, resource).await {
+            return Err(refusal);
         }
 
         // Visibility probe. Short-circuit: when the target permission IS

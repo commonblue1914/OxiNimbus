@@ -63,8 +63,11 @@ the 10k target. Privacy is a direction with a stated endpoint.
   real regression even when it looks harmless.
 - **Privacy.** When the backend belongs to a third party (S3, Azure), encryption at
   rest is a *should-have*; **end-to-end encryption is the target.** Designs that
-  assume the server can always read plaintext will have to be undone — the `Vault`
-  drive kind is reserved for the E2E case.
+  assume the server can always read plaintext will have to be undone. A "vault"
+  is a drive whose `protection` is `client_encrypted` — a property, not a third
+  drive kind — and the boundary around it already exists: scope any new
+  cross-drive listing or sweep with `content_scope_for`, not `list_readable_by`
+  (`docs/architecture/drive-protection.md`).
 
 Where two conflict, resilience and security win, and the cost is documented.
 

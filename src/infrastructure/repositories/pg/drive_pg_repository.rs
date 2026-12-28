@@ -15,7 +15,7 @@ use std::time::Duration;
 use moka::future::Cache;
 use sqlx::{PgPool, Row, types::Uuid};
 
-use crate::domain::entities::drive::{Drive, DriveKind};
+use crate::domain::entities::drive::{Drive, DriveKind, DriveProtection};
 use crate::domain::repositories::drive_repository::{
     DriveRepository, DriveRepositoryError, DriveWithRootName,
 };
@@ -218,9 +218,12 @@ impl DrivePgRepository {
     ) -> Result<DriveWithRootName, DriveRepositoryError> {
         let kind_str: String = row.get("kind");
         let kind = DriveKind::from_sql(&kind_str)?;
+        let protection_str: String = row.get("protection");
+        let protection = DriveProtection::from_sql(&protection_str)?;
         let drive = Drive {
             id: row.get("id"),
             kind,
+            protection,
             default_for_user: row.get("default_for_user"),
             root_folder_id: row.get("root_folder_id"),
             quota_bytes: row.get("quota_bytes"),
@@ -277,6 +280,7 @@ impl DrivePgRepository {
         let rows = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name,
@@ -434,6 +438,7 @@ impl DriveRepository for DrivePgRepository {
         let row = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name
@@ -554,6 +559,7 @@ impl DriveRepository for DrivePgRepository {
         let row = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name
@@ -676,6 +682,7 @@ impl DriveRepository for DrivePgRepository {
         let row = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name
@@ -703,6 +710,7 @@ impl DriveRepository for DrivePgRepository {
         let rows = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name
@@ -730,6 +738,7 @@ impl DriveRepository for DrivePgRepository {
         let row = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name
@@ -779,6 +788,7 @@ impl DriveRepository for DrivePgRepository {
         let rows = sqlx::query(
             r#"
             SELECT d.id, d.kind, d.default_for_user, d.root_folder_id,
+                   (SELECT dp.protection FROM storage.drives dp WHERE dp.id = d.id) AS protection,
                    d.quota_bytes, d.used_bytes, d.effective_policies AS policies,
                    d.created_at, d.updated_at,
                    f.name AS root_folder_name

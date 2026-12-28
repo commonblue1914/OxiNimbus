@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use crate::application::dtos::grant_dto::RoleDto;
-use crate::domain::entities::drive::DriveKind;
+use crate::domain::entities::drive::{DriveKind, DriveProtection};
 use crate::domain::repositories::drive_repository::DriveWithRootName;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
@@ -24,6 +24,29 @@ impl From<DriveKind> for DriveKindDto {
         match k {
             DriveKind::Personal => DriveKindDto::Personal,
             DriveKind::Shared => DriveKindDto::Shared,
+        }
+    }
+}
+
+/// Who can read a drive's content. Read-only on the wire: no request body
+/// carries it, so a client can neither create a protected drive nor change
+/// an existing one (`docs/plan/vault-p0-acceptance.md`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DriveProtectionDto {
+    /// The server can read the content.
+    Plain,
+    /// The content is encrypted by the client. Until the client protocol
+    /// ships, every content operation on such a drive answers
+    /// `409 ClientEncryptedUnsupported`.
+    ClientEncrypted,
+}
+
+impl From<DriveProtection> for DriveProtectionDto {
+    fn from(p: DriveProtection) -> Self {
+        match p {
+            DriveProtection::Plain => DriveProtectionDto::Plain,
+            DriveProtection::ClientEncrypted => DriveProtectionDto::ClientEncrypted,
         }
     }
 }
@@ -57,6 +80,9 @@ pub struct DriveDto {
     /// Running total of bytes consumed. Maintained incrementally in D4;
     /// on D0 this reflects the backfilled baseline.
     pub used_bytes: i64,
+    /// Always present, so a client can tell "server-readable" from "no
+    /// information" before it offers previews, search or editing.
+    pub protection: DriveProtectionDto,
     /// Capability-flag bag — clients render UI affordances based on
     /// known keys (`forbid_public_links`, `include_in_photo_index`,
     /// `forbid_music_index`, …). Unknown keys preserved verbatim.
@@ -96,6 +122,7 @@ impl From<DriveWithRootName> for DriveDto {
             id: d.drive.id,
             name: d.root_folder_name,
             kind: d.drive.kind.into(),
+            protection: d.drive.protection.into(),
             default_for_user: d.drive.default_for_user,
             root_folder_id: d.drive.root_folder_id,
             quota_bytes: d.drive.quota_bytes,
@@ -123,6 +150,7 @@ mod wire_shape_tests {
             id: Uuid::nil(),
             name: "Personal".to_string(),
             kind: DriveKindDto::Personal,
+            protection: DriveProtectionDto::Plain,
             default_for_user: None,
             root_folder_id: Uuid::nil(),
             quota_bytes: None,

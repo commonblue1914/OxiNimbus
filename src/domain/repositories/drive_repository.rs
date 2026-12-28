@@ -33,6 +33,10 @@ pub enum DriveRepositoryError {
     DefaultDriveAlreadyExists(String),
     #[error("Invalid drive kind: {0}")]
     InvalidKind(String),
+    /// `storage.drives.protection` holds a value this build does not know.
+    /// Never mapped to `Plain`: an unknown protection may be ciphertext.
+    #[error("Unknown drive protection: {0}")]
+    InvalidProtection(String),
     #[error("Storage error: {0}")]
     StorageError(String),
 }
@@ -180,6 +184,25 @@ pub trait DriveRepository: Send + Sync + 'static {
         &self,
         caller_id: Uuid,
     ) -> Result<std::sync::Arc<Vec<DriveWithRootName>>, DriveRepositoryError>;
+
+    /// The ids of the caller's readable drives whose content the server
+    /// can read: [`Self::list_readable_by`] without the drives whose
+    /// `protection` is not `plain`.
+    ///
+    /// Use THIS, not `list_readable_by`, to scope anything that lists,
+    /// searches or sweeps files and folders across drives (trash, content
+    /// search, a DAV drive selector). `list_readable_by` stays the answer
+    /// to "which drives exist for this person", where a protected drive
+    /// must still appear. See `docs/architecture/drive-protection.md`.
+    async fn content_scope_for(&self, caller_id: Uuid) -> Result<Vec<Uuid>, DriveRepositoryError> {
+        Ok(self
+            .list_readable_by(caller_id)
+            .await?
+            .iter()
+            .filter(|d| d.drive.protection.is_server_readable())
+            .map(|d| d.drive.id)
+            .collect())
+    }
 
     /// `true` when the drive holds no live (non-trashed) folders other
     /// than its own root and no live files at all. Used by
@@ -414,6 +437,12 @@ pub trait DriveRepository: Send + Sync + 'static {
 impl DriveKind {
     pub fn from_sql(s: &str) -> Result<Self, DriveRepositoryError> {
         DriveKind::parse(s).ok_or_else(|| DriveRepositoryError::InvalidKind(s.to_owned()))
+    }
+}
+
+impl crate::domain::entities::drive::DriveProtection {
+    pub fn from_sql(s: &str) -> Result<Self, DriveRepositoryError> {
+        Self::parse(s).ok_or_else(|| DriveRepositoryError::InvalidProtection(s.to_owned()))
     }
 }
 

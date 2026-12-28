@@ -1,7 +1,9 @@
 # Vault encrypted files and sharing
 
-**Status: proposal, not implemented.** Reviewed against OxiCloud
-`efed8bc67106d4140319a3233278ba0dc71c36f4` on 2026-10-10.
+**Status: proposal. Only the protection boundary (contribution 3, phase A)
+is built; nothing is encrypted and no vault can be created.** Reviewed
+against OxiCloud `efed8bc67106d4140319a3233278ba0dc71c36f4` on 2026-10-10.
+The boundary as built: [Drive protection](../architecture/drive-protection.md).
 
 Bring client-encrypted files, metadata, sharing and notes to OxiCloud through
 the Vault direction in [AGENTS.md](../../AGENTS.md). Preserve shared drives,

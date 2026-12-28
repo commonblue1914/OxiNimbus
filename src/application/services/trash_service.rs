@@ -883,8 +883,12 @@ impl TrashService {
                     format!("Failed to resolve accessible drives: {e:?}"),
                 )
             })?;
+        // A drive the server cannot read is left out: its trash is not
+        // listed here either, and "empty trash" must not remove what the
+        // person was never shown.
         Ok(drives
             .iter()
+            .filter(|d| d.drive.protection.is_server_readable())
             .filter(|d| {
                 d.caller_role
                     .is_some_and(|r| r.expand().contains(&Permission::Delete))
@@ -983,8 +987,8 @@ impl TrashService {
         // D2b: scope by drives the caller can read (resolved through
         // role_grants on resource_type='drive', including group-mediated
         // grants). Empty set → empty page without a SQL round-trip.
-        let drive_ids: Vec<Uuid> = match self.drive_repo.list_readable_by(user_id).await {
-            Ok(drives) => drives.iter().map(|d| d.drive.id).collect(),
+        let drive_ids: Vec<Uuid> = match self.drive_repo.content_scope_for(user_id).await {
+            Ok(ids) => ids,
             Err(e) => {
                 return Err(DomainError::internal_error(
                     "Trash",

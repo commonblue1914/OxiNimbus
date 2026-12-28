@@ -73,7 +73,9 @@ pub struct ErrorResponse<'a> {
 ///     the content inside the organization), `CannotPreview` (422: a
 ///     secure view of a file this server cannot draw), `SuggestionConflict`
 ///     (409: a suggested edit collides with later changes to the file),
-///     `FileLocked` (423: the file is open in an Office editor).
+///     `FileLocked` (423: the file is open in an Office editor),
+///     `ClientEncryptedUnsupported` (409: the item is in a client-encrypted
+///     drive and the server cannot do this with content it cannot read).
 ///   * Handler-emitted literals: `PasswordLoginDisabled`,
 ///     `EmailNotVerified`, `RegistrationDisabled`,
 ///     `RegistrationDomainNotAllowed`, `OpaqueLoginRequired`,
@@ -303,6 +305,11 @@ pub fn status_for_kind(kind: ErrorKind) -> StatusCode {
         // Open in an Office editor. 423 is what WebDAV clients already
         // understand as "try again later"; a sync client keeps its copy.
         ErrorKind::FileLocked => StatusCode::LOCKED,
+        // The caller may act on the item, but its content is ciphertext the
+        // server cannot serve, draw, search or edit. 409 rather than 403:
+        // nothing about the caller's rights is wrong, and a WebDAV client
+        // reads 409 as "not here, not now" without dropping its own copy.
+        ErrorKind::ClientEncryptedUnsupported => StatusCode::CONFLICT,
     }
 }
 

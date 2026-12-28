@@ -1,6 +1,8 @@
 # Vault P0: protection boundary and acceptance contract
 
-**Status: proposed implementation contract; no runtime encryption is enabled.**
+**Status: implemented in OxiNimbus (2026-12-28), with the gaps listed at the
+end; no runtime encryption is enabled.** As built:
+[Drive protection](../architecture/drive-protection.md).
 Checked against main `48893d1bc3c0c52e05b952895fe835ba5623d8bd` on 2026-11-12.
 This narrows contribution 3 of [the Vault plan](vault-e2ee.md) so the first
 backend change can be reviewed without also choosing a cryptographic format.
@@ -116,3 +118,46 @@ format/Clippy, then `just check`, `just test`, `just test-integration` and
 `just api-test` in order before pushing. Frontend changes additionally need
 `npm run check`, unit tests and a production build. This documentation change
 requires reference/consistency review only and does not claim runtime validation.
+
+## As built (OxiNimbus, 2026-12-28)
+
+The four decisions above were settled as follows.
+
+1. A separate property, `storage.drives.protection`, not a drive kind. Root
+   guidance now says so.
+2. Persisted and wire names `plain` / `client_encrypted`; exposed read-only
+   as `DriveDto.protection`. A member's unsupported action is `409` with
+   `error_type` `ClientEncryptedUnsupported`; DAV treats the drive as absent
+   (`404`), Nextcloud's drive picker fails the sign-in (`401`), an anonymous
+   link is `404`.
+3. Fixtures set the column with SQL (`tests/api/drive_protection_check.sh`,
+   `protection_gate_it`). There is no creation API, and a `protection` field
+   in a create or policy request changes nothing.
+4. The inventory was taken on a live server: the door list is the check
+   script.
+
+Rejected: a check in each content service, as the entry-point table
+suggests. The services already ask the authorization engine before touching
+a file or folder, so one gate there closes every existing door and any added
+later, where per-service checks would have to be remembered each time. The
+cost is that the engine answers "not granted" for a reason that is not a
+grant; `protection_refusal` turns that back into the typed error.
+
+Matrix rows not met yet, and why:
+
+- **Zero-I/O spy assertions.** Not written. The gate runs before grant
+  resolution and before any service code, and the check script asserts that
+  no refused write left a row and that content is byte-identical afterwards.
+- **Search, OCR, EXIF, faces, transcoding at enqueue and execution.** Not
+  gated. These workers read by content hash, and no write door lets a blob
+  into a protected drive, so they have nothing to read. A blob-level marker
+  is required before encrypted content is accepted (next phase).
+- **Existing derivatives.** No door returns them (thumbnail, search and
+  preview are refused or filtered); the rows are not removed.
+- **Group-derived access.** Covered by the engine tests through the shared
+  gate, not by its own API scenario.
+- **Backup, consistency and GC.** Unchanged: none of them reads protection,
+  and none treats a refusal as absence because none goes through the gate.
+  To review when encrypted blobs exist.
+- **Extending the listed Hurl files.** One paired scenario was written
+  instead, because the fixture needs SQL, which Hurl cannot run.
