@@ -9,21 +9,46 @@
  *
  * Only published building blocks, each from the platform or an MIT
  * library: AES-256-GCM, HKDF-SHA-256, Ed25519 and X25519 (WebCrypto),
- * Argon2id (`@noble/hashes`), ML-KEM-768 (`@noble/post-quantum`) and the
+ * Argon2id (`@noble/hashes`), ML-KEM-1024 (`@noble/post-quantum`) and the
  * BIP-39 word list (`@scure/bip39`). The layout, every label and the test
  * vectors are in `docs/architecture/vault-keys.md`. Change neither
  * without a new format number: stored key sets must keep opening.
  */
 import { VaultError } from './vaultErrors';
 import { argon2idAsync } from '@noble/hashes/argon2.js';
-import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
+import { ml_kem1024, ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 import { entropyToMnemonic, mnemonicToEntropy } from '@scure/bip39';
 import { wordlist } from '@scure/bip39/wordlists/english.js';
 
-export const VAULT_FORMAT = 1;
+/**
+ * The key set a browser makes today: X25519 with ML-KEM-1024, the level
+ * of the CNSA 2.0 suite.
+ */
+export const VAULT_FORMAT = 2;
+/** The first layout, X25519 with ML-KEM-768. Still opened, never made. */
+export const VAULT_FORMAT_MLKEM768 = 1;
+
+/** The ML-KEM a key-set format uses, with its sizes. */
+export function mlkemFor(format: number) {
+	if (format === VAULT_FORMAT) {
+		return { kem: ml_kem1024, publicLen: 1568, cipherTextLen: 1568 };
+	}
+	if (format === VAULT_FORMAT_MLKEM768) {
+		return { kem: ml_kem768, publicLen: 1184, cipherTextLen: 1088 };
+	}
+	throw new VaultError('unsupported', 'format');
+}
+
+/** Which format a public half for receiving keys belongs to, by its size. */
+export function formatOfKemPublic(kemPublic: Uint8Array): number {
+	for (const format of [VAULT_FORMAT, VAULT_FORMAT_MLKEM768]) {
+		if (kemPublic.length === X25519_LEN + mlkemFor(format).publicLen) return format;
+	}
+	throw new VaultError('tampered', 'public key size');
+}
 
 /** Prefix of every label, so no key or box can be mistaken for another product's or version's. */
-const CONTEXT = 'oxinimbus/vault/v1/';
+export const CONTEXT = 'oxinimbus/vault/v1/';
 
 /**
  * Argon2id for a passphrase: RFC 9106's second recommended setting. The
@@ -42,10 +67,9 @@ export const MIN_PASSPHRASE_LENGTH = 12;
 export const RECOVERY_WORDS = 24;
 
 const MASTER_LEN = 32;
-const NONCE_LEN = 12;
-const X25519_LEN = 32;
+export const NONCE_LEN = 12;
+export const X25519_LEN = 32;
 const MLKEM_SEED_LEN = 64;
-const MLKEM_PUBLIC_LEN = 1184;
 const ED25519_LEN = 32;
 const PRIVATE_BUNDLE_VERSION = 1;
 const PRIVATE_BUNDLE_LEN = 1 + X25519_LEN + MLKEM_SEED_LEN + ED25519_LEN;
@@ -109,6 +133,8 @@ export interface NewVaultKeys {
  */
 export interface UnlockedVault {
 	userId: string;
+	/** The key set's format: which ML-KEM its receiving key uses. */
+	format: number;
 	master: Uint8Array<ArrayBuffer>;
 	/** Base64. Proves to the server that this browser holds the master key. */
 	verifier: string;
@@ -121,7 +147,7 @@ export interface UnlockedVault {
 
 // ── bytes ───────────────────────────────────────────────────────────────
 
-const utf8 = new TextEncoder();
+export const utf8 = new TextEncoder();
 
 function hex(s: string): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(s.length / 2);
@@ -147,7 +173,7 @@ export function fromBase64(s: string): Uint8Array<ArrayBuffer> {
 	return out;
 }
 
-function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
+export function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 	const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
 	let at = 0;
 	for (const p of parts) {
@@ -158,7 +184,7 @@ function concat(...parts: Uint8Array[]): Uint8Array<ArrayBuffer> {
 }
 
 /** The 16 bytes of a UUID. A user id that is not one is a bug, not input. */
-function uuidBytes(userId: string): Uint8Array<ArrayBuffer> {
+export function uuidBytes(userId: string): Uint8Array<ArrayBuffer> {
 	const h = userId.replace(/-/g, '').toLowerCase();
 	if (!/^[0-9a-f]{32}$/.test(h)) throw new VaultError('unsupported', 'user id is not a UUID');
 	return hex(h);
@@ -166,7 +192,7 @@ function uuidBytes(userId: string): Uint8Array<ArrayBuffer> {
 
 // ── primitives ──────────────────────────────────────────────────────────
 
-async function hkdf(
+export async function hkdf(
 	ikm: Uint8Array<ArrayBuffer>,
 	salt: Uint8Array<ArrayBuffer>,
 	label: string
@@ -185,12 +211,12 @@ function subkey(master: Uint8Array<ArrayBuffer>, label: string) {
 	return hkdf(master, new Uint8Array(32), label);
 }
 
-async function sha256(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+export async function sha256(data: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
 	return new Uint8Array(await crypto.subtle.digest('SHA-256', data));
 }
 
 /** AES-256-GCM. The box is the nonce followed by ciphertext and tag. */
-async function seal(
+export async function seal(
 	keyBytes: Uint8Array<ArrayBuffer>,
 	nonce: Uint8Array<ArrayBuffer>,
 	plaintext: Uint8Array<ArrayBuffer>,
@@ -206,7 +232,7 @@ async function seal(
 }
 
 /** `null` when the key, the box or what it is bound to is not the right one. */
-async function open(
+export async function open(
 	keyBytes: Uint8Array<ArrayBuffer>,
 	box: Uint8Array<ArrayBuffer>,
 	aad: Uint8Array<ArrayBuffer>
@@ -255,6 +281,7 @@ async function privateAad(
 
 /** What the signing key signs to say "these public halves are mine". */
 function keyProofMessage(
+	format: number,
 	userId: string,
 	kemPublic: Uint8Array<ArrayBuffer>,
 	sigPublic: Uint8Array<ArrayBuffer>
@@ -263,7 +290,7 @@ function keyProofMessage(
 		utf8.encode(`${CONTEXT}key-proof`),
 		new Uint8Array([0]),
 		uuidBytes(userId),
-		new Uint8Array([VAULT_FORMAT >> 8, VAULT_FORMAT & 0xff]),
+		new Uint8Array([format >> 8, format & 0xff]),
 		kemPublic,
 		sigPublic
 	);
@@ -365,7 +392,7 @@ async function publicOf(key: CryptoKey): Promise<Uint8Array<ArrayBuffer>> {
 	return fromBase64(jwk.x.replace(/-/g, '+').replace(/_/g, '/'));
 }
 
-async function verifySignature(
+export async function verifySignature(
 	sigPublic: Uint8Array<ArrayBuffer>,
 	signature: Uint8Array<ArrayBuffer>,
 	message: Uint8Array<ArrayBuffer>
@@ -448,7 +475,7 @@ export async function createVaultKeys(opts: {
 	const xPublic = await publicOf(await importPrivate('X25519', xRaw, true));
 	const edExtractable = await importPrivate('Ed25519', edRaw, true);
 	const sigPublic = await publicOf(edExtractable);
-	const mlkemPublic = new Uint8Array(ml_kem768.keygen(mlkemSeed).publicKey);
+	const mlkemPublic = new Uint8Array(mlkemFor(VAULT_FORMAT).kem.keygen(mlkemSeed).publicKey);
 	const kemPublic = concat(xPublic, mlkemPublic);
 
 	const ed25519Private = await importPrivate('Ed25519', edRaw, false);
@@ -457,7 +484,7 @@ export async function createVaultKeys(opts: {
 		await crypto.subtle.sign(
 			{ name: 'Ed25519' },
 			ed25519Private,
-			keyProofMessage(userId, kemPublic, sigPublic)
+			keyProofMessage(VAULT_FORMAT, userId, kemPublic, sigPublic)
 		)
 	);
 
@@ -495,6 +522,7 @@ export async function createVaultKeys(opts: {
 		recoveryPhrase: recovery.recoveryPhrase,
 		unlocked: {
 			userId,
+			format: VAULT_FORMAT,
 			master,
 			verifier,
 			kemPublic,
@@ -519,14 +547,14 @@ export async function unlockVaultKeys(opts: {
 	onProgress?: (fraction: number) => void;
 }): Promise<UnlockedVault> {
 	const { userId, keys, secret } = opts;
-	if (keys.format !== VAULT_FORMAT) throw new VaultError('unsupported', 'format');
+	const mlkem = mlkemFor(keys.format);
 	const method: WrapMethod = 'passphrase' in secret ? 'passphrase' : 'recovery';
 	const wrap = keys.wraps.find((w) => w.method === method);
 	if (!wrap) throw new VaultError('no_such_wrap');
 
 	const kemPublic = fromBase64(keys.kem_public);
 	const sigPublic = fromBase64(keys.sig_public);
-	if (kemPublic.length !== X25519_LEN + MLKEM_PUBLIC_LEN || sigPublic.length !== ED25519_LEN) {
+	if (kemPublic.length !== X25519_LEN + mlkem.publicLen || sigPublic.length !== ED25519_LEN) {
 		throw new VaultError('tampered', 'public key size');
 	}
 
@@ -563,7 +591,7 @@ export async function unlockVaultKeys(opts: {
 	const proofOk = await verifySignature(
 		sigPublic,
 		fromBase64(keys.key_proof),
-		keyProofMessage(userId, kemPublic, sigPublic)
+		keyProofMessage(keys.format, userId, kemPublic, sigPublic)
 	);
 	const ed25519Private = await importPrivate('Ed25519', edRaw, false);
 	// The private signing key must be the partner of the stored public one.
@@ -572,7 +600,7 @@ export async function unlockVaultKeys(opts: {
 		await crypto.subtle.sign({ name: 'Ed25519' }, ed25519Private, probe)
 	);
 	const pairOk = await verifySignature(sigPublic, selfSigned, probe);
-	const mlkemPublic = new Uint8Array(ml_kem768.keygen(mlkemSeed).publicKey);
+	const mlkemPublic = new Uint8Array(mlkem.kem.keygen(mlkemSeed).publicKey);
 	const mlkemOk = equal(mlkemPublic, kemPublic.slice(X25519_LEN));
 	if (!proofOk || !pairOk || !mlkemOk) {
 		master.fill(0);
@@ -587,6 +615,7 @@ export async function unlockVaultKeys(opts: {
 
 	return {
 		userId,
+		format: keys.format,
 		master,
 		verifier: toBase64(await subkey(master, 'verifier')),
 		kemPublic,
@@ -597,7 +626,7 @@ export async function unlockVaultKeys(opts: {
 	};
 }
 
-function equal(a: Uint8Array, b: Uint8Array): boolean {
+export function equal(a: Uint8Array, b: Uint8Array): boolean {
 	if (a.length !== b.length) return false;
 	let diff = 0;
 	for (let i = 0; i < a.length; i++) diff |= a[i] ^ b[i];

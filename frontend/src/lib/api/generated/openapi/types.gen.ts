@@ -1587,6 +1587,48 @@ export type CreateUploadResponseDto = {
 };
 
 /**
+ * `POST /api/vault/drives`.
+ */
+export type CreateVaultDriveDto = {
+    /**
+     * Chosen by the browser (a random UUID), so the key wrap and the
+     * encrypted name are bound to the vault before it exists. Refused
+     * when taken.
+     */
+    drive_id: string;
+    /**
+     * Base64, 29 to 4096 bytes: the vault's name, encrypted.
+     */
+    enc_meta: string;
+    /**
+     * Base64, 64 bytes: the caller's signature over the wrap.
+     */
+    signature: string;
+    /**
+     * Base64, 1661 bytes (1181 for a key set of the older format 1): the
+     * vault key wrapped to the caller's own
+     * public key.
+     */
+    wrap: string;
+};
+
+/**
+ * `POST /api/vault/folders`.
+ */
+export type CreateVaultFolderDto = {
+    /**
+     * Base64, 29 to 4096 bytes: the folder's name, encrypted.
+     */
+    enc_meta: string;
+    /**
+     * Chosen by the browser (a random UUID). Refused when taken.
+     */
+    id: string;
+    key_version: number;
+    parent_id: string;
+};
+
+/**
  * Body of `POST /api/vault/keys`.
  */
 export type CreateVaultKeysDto = {
@@ -9367,6 +9409,22 @@ export type UpdateUserRoleDto = {
 };
 
 /**
+ * `PATCH /api/vault/items/{kind}/{id}`.
+ */
+export type UpdateVaultItemDto = {
+    /**
+     * The item's encrypted details, made anew: they are bound to the
+     * folder the item is in, so a move needs new ones too.
+     */
+    enc_meta: string;
+    key_version: number;
+    /**
+     * Present: move the item into this folder of the same vault.
+     */
+    parent_id?: string | null;
+};
+
+/**
  * Body for `POST /api/auth/upgrade-to-internal`. Converts an
  * authenticated external user into an internal user with their own
  * personal drive.
@@ -9447,6 +9505,63 @@ export type UploadStatusResponseDto = {
 export type UserRoleDto = 'owner' | 'admin' | 'user';
 
 /**
+ * A vault as its member sees it.
+ */
+export type VaultDriveDto = {
+    created_at: string;
+    drive_id: string;
+    enc_meta: string;
+    format: number;
+    /**
+     * The key version new items are written under.
+     */
+    key_version: number;
+    /**
+     * Bytes of ciphertext the vault may hold. Absent: no limit of its own.
+     */
+    quota_bytes?: number | null;
+    /**
+     * The vault's top folder: list it to see what is inside.
+     */
+    root_folder_id: string;
+    signature: string;
+    used_bytes: number;
+    /**
+     * The caller's wrapped copy of the vault key.
+     */
+    wrap: string;
+    /**
+     * Who made the wrap. The browser checks the signature against this
+     * person's public key.
+     */
+    wrapped_by: string;
+};
+
+/**
+ * A folder or file inside a vault.
+ */
+export type VaultItemDto = {
+    created_at: string;
+    enc_meta?: string | null;
+    id: string;
+    /**
+     * Absent together with `enc_meta` when the item's details are
+     * missing: the browser shows it as unreadable.
+     */
+    key_version?: number | null;
+    /**
+     * `file` or `folder`.
+     */
+    kind: string;
+    parent_id: string;
+    /**
+     * Bytes of ciphertext stored. Files only.
+     */
+    size?: number | null;
+    updated_at: string;
+};
+
+/**
  * How the browser turned a secret into the key that wraps the master
  * key.
  */
@@ -9505,12 +9620,13 @@ export type VaultKeyWrapInputDto = {
 export type VaultKeysDto = {
     created_at: string;
     /**
-     * Layout and algorithm set. `1`: X25519 with ML-KEM-768, Ed25519,
-     * AES-256-GCM.
+     * Layout and algorithm set. `2`: X25519 with ML-KEM-1024, Ed25519,
+     * AES-256-GCM. `1`, the first layout, differs in ML-KEM-768.
      */
     format: number;
     /**
-     * Base64, 1216 bytes: X25519 public key, then ML-KEM-768.
+     * Base64: X25519 public key (32 bytes), then the ML-KEM one (1568
+     * bytes in format 2, 1184 in format 1).
      */
     kem_public: string;
     /**
@@ -23229,6 +23345,335 @@ export type GetUserProfileResponses = {
 };
 
 export type GetUserProfileResponse = GetUserProfileResponses[keyof GetUserProfileResponses];
+
+export type ListVaultDrivesData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/vault/drives';
+};
+
+export type ListVaultDrivesErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListVaultDrivesError = ListVaultDrivesErrors[keyof ListVaultDrivesErrors];
+
+export type ListVaultDrivesResponses = {
+    /**
+     * The caller's vaults, each with the caller's wrapped copy of its key. Nothing here opens without the caller's unlocked key set
+     */
+    200: Array<VaultDriveDto>;
+};
+
+export type ListVaultDrivesResponse = ListVaultDrivesResponses[keyof ListVaultDrivesResponses];
+
+export type CreateVaultDriveData = {
+    body: CreateVaultDriveDto;
+    path?: never;
+    query?: never;
+    url: '/api/vault/drives';
+};
+
+export type CreateVaultDriveErrors = {
+    /**
+     * A field has the wrong size or format, the wrap is not the caller's own first key, or the caller has no vault key set yet
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Only members of the organization can create a vault
+     */
+    403: ApiErrorBody;
+    /**
+     * Vaults are off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * The id is taken
+     */
+    409: ApiErrorBody;
+};
+
+export type CreateVaultDriveError = CreateVaultDriveErrors[keyof CreateVaultDriveErrors];
+
+export type CreateVaultDriveResponses = {
+    /**
+     * Vault created, owned by the caller
+     */
+    201: VaultDriveDto;
+};
+
+export type CreateVaultDriveResponse = CreateVaultDriveResponses[keyof CreateVaultDriveResponses];
+
+export type UploadVaultFileData = {
+    /**
+     * The file, encrypted in the browser in the vault file layout: a 112-byte header naming the vault, the file id and the key version, then the encrypted chunks
+     */
+    body?: unknown;
+    headers: {
+        /**
+         * Base64, 29 to 4096 bytes: the file's name, type, size and date, encrypted
+         */
+        'X-OxiCloud-Vault-Meta': string;
+    };
+    path?: never;
+    query: {
+        /**
+         * Chosen by the browser (a random UUID) and written into the file's
+         * header before it is encrypted. Refused when taken.
+         */
+        id: string;
+        parent_id: string;
+        key_version: number;
+    };
+    url: '/api/vault/files';
+};
+
+export type UploadVaultFileErrors = {
+    /**
+     * The bytes are not in the vault file layout for this vault, file id and key version, a field has the wrong size, or the parent is not in a vault
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such parent folder for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * The id is taken
+     */
+    409: ApiErrorBody;
+    /**
+     * Larger than this server accepts in one request
+     */
+    413: ApiErrorBody;
+    /**
+     * Over quota
+     */
+    507: ApiErrorBody;
+};
+
+export type UploadVaultFileError = UploadVaultFileErrors[keyof UploadVaultFileErrors];
+
+export type UploadVaultFileResponses = {
+    /**
+     * File stored
+     */
+    201: VaultItemDto;
+};
+
+export type UploadVaultFileResponse = UploadVaultFileResponses[keyof UploadVaultFileResponses];
+
+export type DownloadVaultFileData = {
+    body?: never;
+    path: {
+        /**
+         * A file inside a vault
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/files/{id}/content';
+};
+
+export type DownloadVaultFileErrors = {
+    /**
+     * The file is not in a vault
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such file for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type DownloadVaultFileError = DownloadVaultFileErrors[keyof DownloadVaultFileErrors];
+
+export type DownloadVaultFileResponses = {
+    /**
+     * The file as stored: encrypted. Only a browser holding the vault's key can open it
+     */
+    200: Blob | File;
+};
+
+export type DownloadVaultFileResponse = DownloadVaultFileResponses[keyof DownloadVaultFileResponses];
+
+export type CreateVaultFolderData = {
+    body: CreateVaultFolderDto;
+    path?: never;
+    query?: never;
+    url: '/api/vault/folders';
+};
+
+export type CreateVaultFolderErrors = {
+    /**
+     * A field has the wrong size or format, the key version is not the vault's current one, or the parent is not in a vault
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such parent folder for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * The id is taken
+     */
+    409: ApiErrorBody;
+};
+
+export type CreateVaultFolderError = CreateVaultFolderErrors[keyof CreateVaultFolderErrors];
+
+export type CreateVaultFolderResponses = {
+    /**
+     * Folder created
+     */
+    201: VaultItemDto;
+};
+
+export type CreateVaultFolderResponse = CreateVaultFolderResponses[keyof CreateVaultFolderResponses];
+
+export type ListVaultChildrenData = {
+    body?: never;
+    path: {
+        /**
+         * A folder inside a vault, or a vault's top folder
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/folders/{id}/children';
+};
+
+export type ListVaultChildrenErrors = {
+    /**
+     * The folder is not in a vault
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such folder for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListVaultChildrenError = ListVaultChildrenErrors[keyof ListVaultChildrenErrors];
+
+export type ListVaultChildrenResponses = {
+    /**
+     * Folders first, then files, oldest first. Names are inside `enc_meta`
+     */
+    200: Array<VaultItemDto>;
+};
+
+export type ListVaultChildrenResponse = ListVaultChildrenResponses[keyof ListVaultChildrenResponses];
+
+export type DeleteVaultItemData = {
+    body?: never;
+    path: {
+        /**
+         * `file` or `folder`
+         */
+        kind: string;
+        /**
+         * The item
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/items/{kind}/{id}';
+};
+
+export type DeleteVaultItemErrors = {
+    /**
+     * The item is not in a vault
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such item for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type DeleteVaultItemError = DeleteVaultItemErrors[keyof DeleteVaultItemErrors];
+
+export type DeleteVaultItemResponses = {
+    /**
+     * Deleted for good, a folder with everything in it. A vault has no trash
+     */
+    204: void;
+};
+
+export type DeleteVaultItemResponse = DeleteVaultItemResponses[keyof DeleteVaultItemResponses];
+
+export type UpdateVaultItemData = {
+    body: UpdateVaultItemDto;
+    path: {
+        /**
+         * `file` or `folder`
+         */
+        kind: string;
+        /**
+         * The item
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/items/{kind}/{id}';
+};
+
+export type UpdateVaultItemErrors = {
+    /**
+     * A field has the wrong size or format, the destination is in another drive or below the folder itself, or the item is not in a vault
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such item or destination for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type UpdateVaultItemError = UpdateVaultItemErrors[keyof UpdateVaultItemErrors];
+
+export type UpdateVaultItemResponses = {
+    /**
+     * Renamed, moved, or both
+     */
+    204: void;
+};
+
+export type UpdateVaultItemResponse = UpdateVaultItemResponses[keyof UpdateVaultItemResponses];
 
 export type GetVaultKeysData = {
     body?: never;

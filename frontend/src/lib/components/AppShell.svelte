@@ -195,6 +195,16 @@
 			},
 			{ label: t('nav.section_library', 'Library'), nested: true, links: library }
 		];
+		// Beside Files, not under it: what is in a vault is not in the file
+		// list, the search or the trash, and the page says why.
+		if (serverConfig.features.vaults) {
+			groups[0].links.push({
+				href: '/vault',
+				label: t('nav.vaults', 'Vaults'),
+				icon: 'lock',
+				section: 'vault'
+			});
+		}
 		// Pushed unconditionally — the filter below drops empty groups,
 		// including Sharing when `features.sharing` is off.
 		groups.push({

@@ -75,6 +75,20 @@ impl IngestedBlob {
     pub fn reference_to_discard(&self) -> StoredBlob {
         self.reference()
     }
+
+    /// The reference, for ciphertext made in the browser on its way into
+    /// a vault (`VaultDriveService`), and for nothing else.
+    ///
+    /// The one way past [`admit`], and named for the only content it is
+    /// for: the virus scan reads bytes, and these are unreadable to the
+    /// server by design, so a scan would report "clean" about content it
+    /// never saw. The vault door calls this only after the engine said the
+    /// target is a client-encrypted drive and the header check said the
+    /// bytes are in the vault layout. `docs/architecture/vault-drives.md`
+    /// § What the server does not do.
+    pub fn client_encrypted(&self) -> StoredBlob {
+        self.reference()
+    }
 }
 
 /// Content that passed the upload gate: the only kind an upload service

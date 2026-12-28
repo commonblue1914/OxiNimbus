@@ -1,0 +1,34 @@
+{
+	"_comment": "A key set of the first format (X25519 with ML-KEM-768), made by the code as it was before format 2, from the fixed bytes of vectors.json. Kept so that opening such a set stays tested.",
+	"user_id": "6f1c2a9e-3b4d-4e5f-8a7b-9c0d1e2f3a4b",
+	"passphrase": "correct horse ﬁne battery １２３",
+	"recovery_phrase": "adapt cage dose asthma letter lunar club like asthma joy affair category course appear flame toast boil speak shove demand tiger mosquito loyal frozen",
+	"keys": {
+		"format": 1,
+		"kem_public": "30khfA79xCOfQF85EfGnHF4nLVas+GU4Euizuhc2ER37xm7WMCXlAl0iVVXWCI+6uBQTuX1FmMnTo82ZWYhfq0Q4FV1HVDoPuA40k7Kaxl7vFSl5ExQlmA7F9gk1eXjKSTsc8mji+gM2l3wjB6pUJGzT01/4ySQA+VF6OZSyOi/z6b8mtgiM94wZ+4pFOW5GUEmuFL02AJ5xBr3WkABqmbO3pYLDVZfV58T2ElJbzGX/hHkjrC2alyArSVTqAD2vlH4Qysff1klYaECF2SO7lRhtszFb2h8ruom028/usVJR+4SRpsdcE74Bo8yAyKTYel1sA8i6h2RBGhesNDwcyyw/yqaZMQzcUc5KyKIUfANnkhTRdbn/y5UVy7lwtRBLwUVsISj6Z3xSSzIAs37nRXDJmsgAh8K5e3KoQZLnUjN35TQyYZBn5Z4qKClExhsk0YN9Opgk60QLO18JXAIh7HWw4LbULApkMyGnGq7d0kv/4kepsDCZtmDP+ZiCO5YrK6ppx0lF+DK8Saj6JAxe8g6d5cITggcMCWOBasOvi7yE1kpdxyyVBw676ivZyWLCNAn5x2+kgC91bF4AdpvtzCp0e6ARMZ+TBZKaCiW/+gTDtUaMyGUkjDeB2zIJEHs+I8Iihr3fXJ1pZ6C7MUxh6Ba54QADNsRR+Idv4nv9yFcpxk43kx0kGYCpIasq4mUxdG1TNRnHKcGqCbYSubylcwHxchHwJFp/kR0gyMnfhYYqEHmMjBtsYBQMuGoeI0BO8GYDlIOywE1H6WlbIQ8VhL444LCGsbo7418tm3OLGClazL8a05mwmwXIoWTSVE1yS1+Q+jMAixwwXIOocSDd0Mo48LwzdMbAeENPJRXPSj8VGqLoNj5M5lHFlcYT1IN5cIh5PGopNBWZtqK7lJ2h8RZ3SyzLqML/ka/IQMoTvG7pUJcpBXIl48rOwyKe55UyEzf9CzeQYR46OG5Sm3iVqGoQ5g9rAZOCSHqJopvoCCZskZhKiK0vZRk2+X/48CLGuYMhhYcScCgjQ20p7DcmY7ztWxoKlnTZYT7gWF+ekhFmLEe+ZTUkTFVC9EKRR2VCbFzhlMTS+5P98ZxWN5MPBg2jlHCeZ8jvmbAOkmxirL1eaBps2i7V25Ymh0fOMTSDLBKPJplSORlqPAcJeh1velplV4hNW14SKn9lWlZQTAsRYkF3iF5Z0TgBICJAAFOcFCSn7KgQ0Haa05UveQDTFWjIMAlavDiHG7yO9LH5m6dkMIksCr5nfGrIRTZ1ADdcW3XcCgiFJ2WGSzSjt37qA2jQkFq/546PKo2IF06hDHMNSi7vIj+sqQgyxjxooolrYab5VAtxVjrqmc6V8VsKZ52cGYEOeVw7okOmyMa/LD4o2jYr5AyQY5ZYpQ+mbLxmkyvWtstThM4MgI3b8FNp4sECwwEllUhbFcuno4tPt1gkhM3TinEspxoLqstkNw4zaxwvsBIZ05Ix9J3Bg6ZgdIqD4SSRA4SrJ2dWqzLEoKKXaZYxmhk5LEORlG17eJ2WErOHt3fV3IbrOCPuk8s9waocVVI94amMPAF8CMGh2XpuCe7ZBwViEsgt4Pn3L53MvqQkuYzW5NMelR8o10+XOQ==",
+		"sig_public": "3TaPzwgbrpe8RP3iHo8bNzuqIS1OCIfvthNgrLQGfLU=",
+		"key_proof": "NSncUflEfXT8SbLTMNXUBaADD117xnsTj9eI+dFiAD8A+8F57FT7O75R8UDetKuW/2j7eRZpepSxS+p1dgNbCg==",
+		"wrapped_private": "lJWWl5iZmpucnZ6fnrumkcos1ht+whtF4FpAQxys/8392K151r5l6HxevU6TiciNsAfQ1iB+DFjB/eNaYJWakuS2WxbFyNAjL/cnhKvvBEfjLjjYE6gyxNogerY7KIBiO2K8t6biePTYUV8Jiy5On+2Dy5B+rD79MsC146c727b6Qa48TBj8JLfDyLkeIwLrVuTO/oAfDSCn2asaUQ==",
+		"wraps": [
+			{
+				"method": "passphrase",
+				"kdf": {
+					"name": "argon2id",
+					"memory_kib": 65536,
+					"iterations": 3,
+					"parallelism": 4
+				},
+				"salt": "ubq7vL2+v8DBwsPExcbHyA==",
+				"wrapped_master": "3t/g4eLj5OXm5+jpsJHj1iv3V7Cis4yApwQHVMHVEzLgbXld9VUIctHlhEJK9+EEdNZ6H2Irrbm3K+N4"
+			},
+			{
+				"method": "recovery",
+				"kdf": {
+					"name": "hkdf-sha256"
+				},
+				"salt": "KCkqKywtLi8wMTIzNDU2Nzg5Ojs8PT4/QEFCQ0RFRkc=",
+				"wrapped_master": "TU5PUFFSU1RVVldYXDODliVJ6QlsLFMir5k7zwM897VRuKCQYieUvNI56FlojLY7bsYGXduVaxDrcHqL"
+			}
+		]
+	}
+}

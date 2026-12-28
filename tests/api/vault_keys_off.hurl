@@ -63,3 +63,60 @@ Content-Type: application/json
 }
 
 HTTP 404
+
+# ─────────────────────────────────────────────────────────────
+# The doors for what is inside a vault are off with the switch too:
+# no list, no new vault, nothing read, changed or deleted. 404 on
+# each, before the body or the id is looked at, so the filler here
+# is never checked.
+# ─────────────────────────────────────────────────────────────
+GET {{base_url}}/api/vault/drives
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+POST {{base_url}}/api/vault/drives
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "drive_id": "7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11", "enc_meta": "AA==", "wrap": "AA==", "signature": "AA==" }
+
+HTTP 404
+
+GET {{base_url}}/api/vault/folders/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11/children
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+POST {{base_url}}/api/vault/folders
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "id": "7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a12", "parent_id": "7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11", "key_version": 1, "enc_meta": "AA==" }
+
+HTTP 404
+
+POST {{base_url}}/api/vault/files?id=7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a13&parent_id=7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11&key_version=1
+Authorization: Bearer {{token}}
+Content-Type: application/octet-stream
+X-OxiCloud-Vault-Meta: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ==
+```
+not a vault file
+```
+
+HTTP 404
+
+GET {{base_url}}/api/vault/files/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a13/content
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+PATCH {{base_url}}/api/vault/items/file/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a13
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "enc_meta": "AA==", "key_version": 1 }
+
+HTTP 404
+
+DELETE {{base_url}}/api/vault/items/folder/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11
+Authorization: Bearer {{token}}
+
+HTTP 404

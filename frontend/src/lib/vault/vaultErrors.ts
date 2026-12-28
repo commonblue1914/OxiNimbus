@@ -16,6 +16,8 @@ export type VaultErrorCode =
 	/** No wrap for the chosen way of unlocking. */
 	| 'no_such_wrap'
 	| 'weak_passphrase'
+	/** A name that is empty, too long, or holds a slash or a control character. */
+	| 'invalid_name'
 	/** This browser lacks Ed25519 or X25519 in WebCrypto, or cannot start a worker. */
 	| 'browser_unsupported'
 	/** A fault that is none of the above: the worker died, or a bug. */

@@ -77,6 +77,7 @@ pub mod tenant_switch_service;
 pub mod trash_service;
 pub mod upload_scan_service;
 pub mod user_lifecycle_service;
+pub mod vault_drive_service;
 pub mod vault_key_service;
 pub mod webdav_sync_collection_service;
 pub mod wopi_lock_service;

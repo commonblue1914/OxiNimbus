@@ -58,6 +58,7 @@ pub mod trash_handler;
 pub mod tus_admin_handler;
 pub mod tus_handler;
 pub mod users_handler;
+pub mod vault_drive_handler;
 pub mod vault_key_handler;
 pub mod webdav_handler;
 pub mod wopi_handler;

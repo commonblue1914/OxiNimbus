@@ -10,7 +10,7 @@ gets to frontend/src/lib/vault/testdata/vectors.json. The web app's test
 must produce the same bytes. A difference means one side departs from
 docs/architecture/vault-keys.md.
 
-ML-KEM-768 is not computed here: the test checks that half against the
+ML-KEM is not computed here: the test checks that half against the
 runtime's own ML-KEM where there is one.
 
 Run from the repository root, after `npm ci` in frontend/ (for the word

@@ -64,10 +64,11 @@ pub struct VaultKeyWrapDto {
 /// wraps.
 #[derive(Debug, Clone, Serialize, ToSchema, PartialEq, Eq)]
 pub struct VaultKeysDto {
-    /// Layout and algorithm set. `1`: X25519 with ML-KEM-768, Ed25519,
-    /// AES-256-GCM.
+    /// Layout and algorithm set. `2`: X25519 with ML-KEM-1024, Ed25519,
+    /// AES-256-GCM. `1`, the first layout, differs in ML-KEM-768.
     pub format: i16,
-    /// Base64, 1216 bytes: X25519 public key, then ML-KEM-768.
+    /// Base64: X25519 public key (32 bytes), then the ML-KEM one (1568
+    /// bytes in format 2, 1184 in format 1).
     pub kem_public: String,
     /// Base64, 32 bytes: Ed25519 public key.
     pub sig_public: String,
