@@ -177,7 +177,7 @@ the server runs:
 
 ```bash
 mkdir -p ~/oxinimbus-backup
-podman run --rm \
+podman run --rm --user 1001:1001 \
   --network oxinimbus \
   --env-file ~/.config/oxinimbus/oxinimbus.env \
   -v oxinimbus-storage:/app/storage \

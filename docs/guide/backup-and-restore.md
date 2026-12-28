@@ -52,7 +52,7 @@ runs, with the server's environment. With Podman, a one-off container from
 the same image does that:
 
 ```bash
-podman run --rm \
+podman run --rm --user 1001:1001 \
   --network oxinimbus \
   --env-file ~/.config/oxinimbus/oxinimbus.env \
   -v oxinimbus-storage:/app/storage \
@@ -60,8 +60,19 @@ podman run --rm \
   localhost/oxinimbus:local oxicloud backup create --to /backup
 ```
 
+`--user 1001:1001` is the user the server runs as inside the image, and
+`U` hands the backup directory to it; without both, the command stops with
+"Permission denied" before writing anything. The files then belong to that
+user: read them as yourself (Restic only needs to read), and change them
+only through `oxicloud backup`.
+
 (Docker: the same with `docker run` and your Compose network and volume
-names; drop `:Z,U`.)
+names; drop `:Z,U` and make the directory writable for user 1001.)
+
+A restore is the same one-off container with `backup restore --from
+/backup`, pointed at the empty database, while the server container is
+stopped. A storage volume that has never been used is owned by root, so
+mount it with `:U` for that one run.
 
 Each run adds a snapshot under `snapshots/`. Stored files are copied once
 and shared by all snapshots, so a nightly backup of a quiet server is

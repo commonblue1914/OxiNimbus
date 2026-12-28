@@ -152,6 +152,9 @@ bugs:
   the 10k-user target, not a design for much larger databases.
 - Scheduling, off-site copies and encryption of the repository are left to
   the tools operators already run.
+- Tried in containers (Podman as root, image built from this tree): backup,
+  verify, list, and a restore into a new database and a new volume. Not
+  tried: rootless Podman with SELinux enforcing, and Docker.
 - The practice run uses local storage without encryption at rest. S3,
   Azure and the encrypted wrapper go through the same backend trait but
   have no end-to-end run yet.
