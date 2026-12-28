@@ -107,6 +107,9 @@ enable_video_thumbnails = true
 # searches and reads their files. Each organization turns it on for itself.
 # See docs/config/ai-connector.md.
 # enable_ai_connector = true
+# Vault keys: whether people can set up the keys for end-to-end encrypted
+# drives. Off unless set. See docs/architecture/vault-keys.md.
+# enable_vaults = false
 
 [integrations.smtp]
 host = "smtp.example.org"

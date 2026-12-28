@@ -2786,6 +2786,7 @@ impl FeaturesConfig {
             enable_shared_worker_bus: true,
             enable_ocm: true,
             enable_ai_connector: true,
+            enable_vaults: true,
             ai_connector_client_metadata: base.ai_connector_client_metadata,
             webdav_drive_listing_prefix: base.webdav_drive_listing_prefix,
             grant_cleanup: base.grant_cleanup,
@@ -3061,6 +3062,17 @@ pub struct FeaturesConfig {
     ///
     /// Env: `OXICLOUD_ENABLE_AI_CONNECTOR` (default `true`).
     pub enable_ai_connector: bool,
+
+    /// Whether people can set up vault keys: the keys their browser makes
+    /// and keeps for end-to-end encrypted drives. The server only stores
+    /// them wrapped. OFF by default: nothing can be put in a vault yet,
+    /// and an operator should turn the feature on knowingly. `false`:
+    /// every `/api/vault` route but `status` answers 404. Turning it off
+    /// later deletes nothing and never makes protected content readable.
+    /// See `docs/architecture/vault-keys.md`.
+    ///
+    /// Env: `OXICLOUD_ENABLE_VAULTS` (default `false`).
+    pub enable_vaults: bool,
 
     /// Whether this server fetches what an AI app publishes about itself
     /// (Client ID Metadata Documents), which is how Claude and ChatGPT say
@@ -3858,6 +3870,8 @@ impl Default for FeaturesConfig {
             // server-to-server endpoints and lets the server call out.
             enable_ocm: false,
             enable_ai_connector: true,
+            // Off until an operator asks for it, like OCR, scanning and DLP.
+            enable_vaults: false,
             ai_connector_client_metadata: true,
             grant_cleanup: GrantCleanupConfig::default(),
             app_password_lifecycle: AppPasswordLifecycleConfig::default(),
@@ -5521,6 +5535,9 @@ impl AppConfig {
                 "OXICLOUD_AI_CONNECTOR_CLIENT_METADATA",
                 &mut config.features.ai_connector_client_metadata,
             ),
+            // Vault keys. Strict too: a typo must not leave the feature
+            // on for an operator who believes it is off.
+            ("OXICLOUD_ENABLE_VAULTS", &mut config.features.enable_vaults),
         ] {
             if let Ok(v) = env::var(name) {
                 *flag = match v.trim().to_ascii_lowercase().as_str() {

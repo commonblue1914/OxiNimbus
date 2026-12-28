@@ -59,6 +59,24 @@ export const CREDITS: readonly Credit[] = [
 		why: 'the glyphs are inlined into the generated icon registry, so no file is vendored'
 	},
 	{
+		name: 'noble-hashes',
+		licence: 'MIT',
+		url: 'https://github.com/paulmillr/noble-hashes',
+		why: 'an npm dependency bundled into the vault worker (Argon2id), so no file is vendored'
+	},
+	{
+		name: 'noble-post-quantum',
+		licence: 'MIT',
+		url: 'https://github.com/paulmillr/noble-post-quantum',
+		why: 'an npm dependency bundled into the vault worker (ML-KEM-768), so no file is vendored'
+	},
+	{
+		name: 'scure-bip39',
+		licence: 'MIT',
+		url: 'https://github.com/paulmillr/scure-bip39',
+		why: 'an npm dependency bundled into the vault worker (recovery phrase word list), so no file is vendored'
+	},
+	{
 		name: 'DejaVu Fonts',
 		licence: 'Bitstream-Vera',
 		url: 'https://dejavu-fonts.github.io/',

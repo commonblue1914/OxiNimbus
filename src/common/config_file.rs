@@ -264,6 +264,7 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("features", "OXICLOUD_ENABLE_SEARCH"),
     ("features", "OXICLOUD_ENABLE_SHARED_WORKER_BUS"),
     ("features", "OXICLOUD_ENABLE_TRASH"),
+    ("features", "OXICLOUD_ENABLE_VAULTS"),
     ("features", "OXICLOUD_ENABLE_VIDEO_THUMBNAILS"),
     ("features", "OXICLOUD_ENABLE_WEBDAV"),
     ("features", "OXICLOUD_FACES_DETECTOR_MODEL"),

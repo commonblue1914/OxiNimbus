@@ -350,6 +350,10 @@ pub struct FeaturesDto {
     /// organization uses it is `GET /api/ai-connector`. See
     /// `FeaturesConfig::enable_ai_connector`.
     pub ai_connector: bool,
+    /// Whether the operator has vault keys on (the key and unlock step
+    /// of end-to-end encrypted drives). `false`: the web app shows none
+    /// of it. See `FeaturesConfig::enable_vaults`.
+    pub vaults: bool,
     /// What the loaded IP→country database calls itself, or absent when no
     /// database is configured.
     ///
@@ -480,6 +484,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ServerConfig
             // (the OpenAPI generator's state) offers nothing.
             partner_sharing: f.enable_ocm && state.partner_service.is_some(),
             ai_connector: f.enable_ai_connector,
+            vaults: f.enable_vaults,
             // Named so the About dialog credits the vendor whose data is
             // ACTUALLY loaded, rather than the one we happen to document.
             geoip_database: state.ip_geolocation.as_ref().map(|g| g.database_type()),

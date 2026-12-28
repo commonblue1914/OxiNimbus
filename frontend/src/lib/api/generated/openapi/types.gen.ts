@@ -1587,6 +1587,24 @@ export type CreateUploadResponseDto = {
 };
 
 /**
+ * Body of `POST /api/vault/keys`.
+ */
+export type CreateVaultKeysDto = {
+    format: number;
+    kem_public: string;
+    key_proof: string;
+    sig_public: string;
+    /**
+     * Base64, 32 bytes, derived from the master key. The server keeps
+     * only its SHA-256 and asks for the value again before a wrap is
+     * replaced.
+     */
+    verifier: string;
+    wrapped_private: string;
+    wraps: NewVaultKeyWrapsDto;
+};
+
+/**
  * A new key. The key itself is shown this once; the server keeps only
  * its hash.
  */
@@ -3408,6 +3426,12 @@ export type FeaturesDto = {
      */
     trash: boolean;
     /**
+     * Whether the operator has vault keys on (the key and unlock step
+     * of end-to-end encrypted drives). `false`: the web app shows none
+     * of it. See `FeaturesConfig::enable_vaults`.
+     */
+    vaults: boolean;
+    /**
      * Server-side video-thumbnail generation via ffmpeg. See
      * `FeaturesConfig::enable_video_thumbnails`.
      */
@@ -5105,6 +5129,15 @@ export type NewPartnerInviteDto = {
      */
     invite_code: string;
     partner_host: string;
+};
+
+/**
+ * The two wraps a new key set starts with. Both are required: nobody
+ * gets a vault key without a recovery phrase.
+ */
+export type NewVaultKeyWrapsDto = {
+    passphrase: VaultKeyWrapInputDto;
+    recovery: VaultKeyWrapInputDto;
 };
 
 /**
@@ -6967,6 +7000,24 @@ export type RenamePersonRequest = {
 
 export type ReorderTracksDto = {
     item_ids: Array<string>;
+};
+
+/**
+ * Body of `PUT /api/vault/keys/wraps/{method}`.
+ */
+export type ReplaceVaultKeyWrapDto = {
+    /**
+     * How the browser unlocked for this change: `passphrase` or
+     * `recovery`. Recorded in the audit log; a recovery is worth an
+     * administrator's notice.
+     */
+    unlocked_with: string;
+    /**
+     * The value given as `verifier` when the key set was made. Only a
+     * browser that has the master key open can derive it.
+     */
+    verifier: string;
+    wrap: VaultKeyWrapInputDto;
 };
 
 /**
@@ -9394,6 +9445,105 @@ export type UploadStatusResponseDto = {
  * through [`UserRoleDto::from_str`] mean a corrupt row.
  */
 export type UserRoleDto = 'owner' | 'admin' | 'user';
+
+/**
+ * How the browser turned a secret into the key that wraps the master
+ * key.
+ */
+export type VaultKdfDto = {
+    /**
+     * Argon2id passes, at least 3. Absent for `hkdf-sha256`.
+     */
+    iterations?: number | null;
+    /**
+     * Argon2id memory in KiB, at least 65536. Absent for `hkdf-sha256`.
+     */
+    memory_kib?: number | null;
+    /**
+     * `argon2id` for a passphrase, `hkdf-sha256` for a recovery phrase.
+     */
+    name: string;
+    /**
+     * Argon2id lanes. Absent for `hkdf-sha256`.
+     */
+    parallelism?: number | null;
+};
+
+/**
+ * One wrapped copy of the master key, as stored.
+ */
+export type VaultKeyWrapDto = {
+    created_at: string;
+    kdf: VaultKdfDto;
+    /**
+     * `passphrase` or `recovery`.
+     */
+    method: string;
+    salt: string;
+    wrapped_master: string;
+};
+
+/**
+ * One wrapped copy of the master key, as sent by the browser.
+ */
+export type VaultKeyWrapInputDto = {
+    kdf: VaultKdfDto;
+    /**
+     * Base64, 16 to 64 bytes.
+     */
+    salt: string;
+    /**
+     * Base64, 60 bytes: nonce, the encrypted master key, tag.
+     */
+    wrapped_master: string;
+};
+
+/**
+ * `GET /api/vault/keys`: the caller's own key set. Never anybody else's
+ * wraps.
+ */
+export type VaultKeysDto = {
+    created_at: string;
+    /**
+     * Layout and algorithm set. `1`: X25519 with ML-KEM-768, Ed25519,
+     * AES-256-GCM.
+     */
+    format: number;
+    /**
+     * Base64, 1216 bytes: X25519 public key, then ML-KEM-768.
+     */
+    kem_public: string;
+    /**
+     * Base64, 64 bytes: the signing key's signature over the format,
+     * the owner's id and both public halves.
+     */
+    key_proof: string;
+    /**
+     * Base64, 32 bytes: Ed25519 public key.
+     */
+    sig_public: string;
+    updated_at: string;
+    /**
+     * Base64: the private halves, wrapped by the master key.
+     */
+    wrapped_private: string;
+    wraps: Array<VaultKeyWrapDto>;
+};
+
+/**
+ * `GET /api/vault/status`.
+ */
+export type VaultStatusDto = {
+    /**
+     * Whether the operator has vault keys on. `false`: every other
+     * `/api/vault` route answers 404.
+     */
+    enabled: boolean;
+    /**
+     * Whether the caller has set up their key set.
+     */
+    has_keys: boolean;
+};
 
 export type VerifyPasswordRequest = {
     password: string;
@@ -23079,6 +23229,137 @@ export type GetUserProfileResponses = {
 };
 
 export type GetUserProfileResponse = GetUserProfileResponses[keyof GetUserProfileResponses];
+
+export type GetVaultKeysData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/vault/keys';
+};
+
+export type GetVaultKeysErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller has no key set yet, or vault keys are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type GetVaultKeysError = GetVaultKeysErrors[keyof GetVaultKeysErrors];
+
+export type GetVaultKeysResponses = {
+    /**
+     * The caller's own key set: public halves, the wrapped private halves and one wrapped master key per unlock method. Nothing here opens without a secret the server never receives
+     */
+    200: VaultKeysDto;
+};
+
+export type GetVaultKeysResponse = GetVaultKeysResponses[keyof GetVaultKeysResponses];
+
+export type CreateVaultKeysData = {
+    body: CreateVaultKeysDto;
+    path?: never;
+    query?: never;
+    url: '/api/vault/keys';
+};
+
+export type CreateVaultKeysErrors = {
+    /**
+     * A field has the wrong size, the format is unknown, or the passphrase wrap is stretched below the floor (Argon2id, 64 MiB, 3 passes)
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Vault keys are off on this server
+     */
+    404: ApiErrorBody;
+    /**
+     * The caller already has a key set. It is never overwritten
+     */
+    409: ApiErrorBody;
+};
+
+export type CreateVaultKeysError = CreateVaultKeysErrors[keyof CreateVaultKeysErrors];
+
+export type CreateVaultKeysResponses = {
+    /**
+     * Key set stored
+     */
+    201: VaultKeysDto;
+};
+
+export type CreateVaultKeysResponse = CreateVaultKeysResponses[keyof CreateVaultKeysResponses];
+
+export type ReplaceVaultKeyWrapData = {
+    body: ReplaceVaultKeyWrapDto;
+    path: {
+        /**
+         * `passphrase` or `recovery`
+         */
+        method: string;
+    };
+    query?: never;
+    url: '/api/vault/keys/wraps/{method}';
+};
+
+export type ReplaceVaultKeyWrapErrors = {
+    /**
+     * Unknown method, a field of the wrong size, or stretching below the floor
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The verifier does not match: this browser has not unlocked the key set
+     */
+    403: ApiErrorBody;
+    /**
+     * The caller has no key set, or vault keys are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ReplaceVaultKeyWrapError = ReplaceVaultKeyWrapErrors[keyof ReplaceVaultKeyWrapErrors];
+
+export type ReplaceVaultKeyWrapResponses = {
+    /**
+     * Wrap replaced. The old passphrase or recovery phrase no longer opens the key set
+     */
+    204: void;
+};
+
+export type ReplaceVaultKeyWrapResponse = ReplaceVaultKeyWrapResponses[keyof ReplaceVaultKeyWrapResponses];
+
+export type GetVaultStatusData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/vault/status';
+};
+
+export type GetVaultStatusErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+};
+
+export type GetVaultStatusResponses = {
+    /**
+     * Whether vault keys are on for this server and whether the caller has set up a key set
+     */
+    200: VaultStatusDto;
+};
+
+export type GetVaultStatusResponse = GetVaultStatusResponses[keyof GetVaultStatusResponses];
 
 export type GetEditorUrlData = {
     body?: never;
