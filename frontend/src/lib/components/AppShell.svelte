@@ -319,6 +319,16 @@
 				section: 'profile-ai-apps'
 			});
 		}
+		// Vault key: there when the operator has vault keys on. Guests too,
+		// since a guest can be made a member of a vault.
+		if (serverConfig.features.vaults) {
+			links.push({
+				href: '/profile/vault',
+				label: t('profile.section_vault', 'Vault key'),
+				icon: 'shield-alt',
+				section: 'profile-vault'
+			});
+		}
 		return links;
 	});
 

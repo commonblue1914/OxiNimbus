@@ -738,6 +738,13 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
             "/ai-connector",
             crate::interfaces::api::handlers::ai_connector_handler::routes(),
         )
+        // Each person's key set for end-to-end encrypted drives. Declares
+        // `security` per route: their own credentials, nothing an app
+        // password or an AI app carries.
+        .nest(
+            "/vault",
+            crate::interfaces::api::handlers::vault_key_handler::routes(),
+        )
         // Whether the organization has comments on (M4): a GET any member
         // may make, so the web app knows whether to show them.
         .nest(

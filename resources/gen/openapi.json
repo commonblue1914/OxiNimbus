@@ -26188,6 +26188,238 @@
         }
       }
     },
+    "/api/vault/keys": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "get_vault_keys",
+        "responses": {
+          "200": {
+            "description": "The caller's own key set: public halves, the wrapped private halves and one wrapped master key per unlock method. Nothing here opens without a secret the server never receives",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultKeysDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "The caller has no key set yet, or vault keys are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      },
+      "post": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "create_vault_keys",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateVaultKeysDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Key set stored",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultKeysDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A field has the wrong size, the format is unknown, or the passphrase wrap is stretched below the floor (Argon2id, 64 MiB, 3 passes)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "404": {
+            "description": "Vault keys are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller already has a key set. It is never overwritten",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/keys/wraps/{method}": {
+      "put": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "replace_vault_key_wrap",
+        "parameters": [
+          {
+            "name": "method",
+            "in": "path",
+            "description": "`passphrase` or `recovery`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReplaceVaultKeyWrapDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Wrap replaced. The old passphrase or recovery phrase no longer opens the key set"
+          },
+          "400": {
+            "description": "Unknown method, a field of the wrong size, or stretching below the floor",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The verifier does not match: this browser has not unlocked the key set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The caller has no key set, or vault keys are off on this server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:rw"
+          ]
+        }
+      }
+    },
+    "/api/vault/status": {
+      "get": {
+        "tags": [
+          "vault"
+        ],
+        "operationId": "get_vault_status",
+        "responses": {
+          "200": {
+            "description": "Whether vault keys are on for this server and whether the caller has set up a key set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultStatusDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": null,
+          "scope": [
+            "security:ro"
+          ]
+        }
+      }
+    },
     "/api/wopi/editor-url": {
       "get": {
         "tags": [
@@ -29233,6 +29465,45 @@
           }
         }
       },
+      "CreateVaultKeysDto": {
+        "type": "object",
+        "description": "Body of `POST /api/vault/keys`.",
+        "required": [
+          "format",
+          "kem_public",
+          "sig_public",
+          "key_proof",
+          "wrapped_private",
+          "verifier",
+          "wraps"
+        ],
+        "properties": {
+          "format": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "kem_public": {
+            "type": "string"
+          },
+          "key_proof": {
+            "type": "string"
+          },
+          "sig_public": {
+            "type": "string"
+          },
+          "verifier": {
+            "type": "string",
+            "description": "Base64, 32 bytes, derived from the master key. The server keeps\nonly its SHA-256 and asks for the value again before a wrap is\nreplaced."
+          },
+          "wrapped_private": {
+            "type": "string"
+          },
+          "wraps": {
+            "$ref": "#/components/schemas/NewVaultKeyWrapsDto"
+          }
+        },
+        "additionalProperties": false
+      },
       "CreatedAiKeyDto": {
         "type": "object",
         "description": "A new key. The key itself is shown this once; the server keeps only\nits hash.",
@@ -31152,7 +31423,8 @@
           "markdown_collab",
           "shared_worker_bus",
           "partner_sharing",
-          "ai_connector"
+          "ai_connector",
+          "vaults"
         ],
         "properties": {
           "ai_connector": {
@@ -31237,6 +31509,10 @@
           "trash": {
             "type": "boolean",
             "description": "Recycle bin / soft-delete flow. When `false`, deletes are\npermanent — no `/api/trash` endpoint. See\n`FeaturesConfig::enable_trash`."
+          },
+          "vaults": {
+            "type": "boolean",
+            "description": "Whether the operator has vault keys on (the key and unlock step\nof end-to-end encrypted drives). `false`: the web app shows none\nof it. See `FeaturesConfig::enable_vaults`."
           },
           "video_thumbnails": {
             "type": "boolean",
@@ -33340,6 +33616,23 @@
             "type": "string"
           }
         }
+      },
+      "NewVaultKeyWrapsDto": {
+        "type": "object",
+        "description": "The two wraps a new key set starts with. Both are required: nobody\ngets a vault key without a recovery phrase.",
+        "required": [
+          "passphrase",
+          "recovery"
+        ],
+        "properties": {
+          "passphrase": {
+            "$ref": "#/components/schemas/VaultKeyWrapInputDto"
+          },
+          "recovery": {
+            "$ref": "#/components/schemas/VaultKeyWrapInputDto"
+          }
+        },
+        "additionalProperties": false
       },
       "NotificationDto": {
         "type": "object",
@@ -36131,6 +36424,29 @@
             }
           }
         }
+      },
+      "ReplaceVaultKeyWrapDto": {
+        "type": "object",
+        "description": "Body of `PUT /api/vault/keys/wraps/{method}`.",
+        "required": [
+          "verifier",
+          "unlocked_with",
+          "wrap"
+        ],
+        "properties": {
+          "unlocked_with": {
+            "type": "string",
+            "description": "How the browser unlocked for this change: `passphrase` or\n`recovery`. Recorded in the audit log; a recovery is worth an\nadministrator's notice."
+          },
+          "verifier": {
+            "type": "string",
+            "description": "The value given as `verifier` when the key set was made. Only a\nbrowser that has the master key open can derive it."
+          },
+          "wrap": {
+            "$ref": "#/components/schemas/VaultKeyWrapInputDto"
+          }
+        },
+        "additionalProperties": false
       },
       "ResourceCategory": {
         "type": "string",
@@ -39588,6 +39904,169 @@
           "user"
         ]
       },
+      "VaultKdfDto": {
+        "type": "object",
+        "description": "How the browser turned a secret into the key that wraps the master\nkey.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "iterations": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Argon2id passes, at least 3. Absent for `hkdf-sha256`.",
+            "minimum": 0
+          },
+          "memory_kib": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Argon2id memory in KiB, at least 65536. Absent for `hkdf-sha256`.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "`argon2id` for a passphrase, `hkdf-sha256` for a recovery phrase."
+          },
+          "parallelism": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Argon2id lanes. Absent for `hkdf-sha256`.",
+            "minimum": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "VaultKeyWrapDto": {
+        "type": "object",
+        "description": "One wrapped copy of the master key, as stored.",
+        "required": [
+          "method",
+          "kdf",
+          "salt",
+          "wrapped_master",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "kdf": {
+            "$ref": "#/components/schemas/VaultKdfDto"
+          },
+          "method": {
+            "type": "string",
+            "description": "`passphrase` or `recovery`."
+          },
+          "salt": {
+            "type": "string"
+          },
+          "wrapped_master": {
+            "type": "string"
+          }
+        }
+      },
+      "VaultKeyWrapInputDto": {
+        "type": "object",
+        "description": "One wrapped copy of the master key, as sent by the browser.",
+        "required": [
+          "kdf",
+          "salt",
+          "wrapped_master"
+        ],
+        "properties": {
+          "kdf": {
+            "$ref": "#/components/schemas/VaultKdfDto"
+          },
+          "salt": {
+            "type": "string",
+            "description": "Base64, 16 to 64 bytes."
+          },
+          "wrapped_master": {
+            "type": "string",
+            "description": "Base64, 60 bytes: nonce, the encrypted master key, tag."
+          }
+        },
+        "additionalProperties": false
+      },
+      "VaultKeysDto": {
+        "type": "object",
+        "description": "`GET /api/vault/keys`: the caller's own key set. Never anybody else's\nwraps.",
+        "required": [
+          "format",
+          "kem_public",
+          "sig_public",
+          "key_proof",
+          "wrapped_private",
+          "wraps",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "format": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Layout and algorithm set. `1`: X25519 with ML-KEM-768, Ed25519,\nAES-256-GCM."
+          },
+          "kem_public": {
+            "type": "string",
+            "description": "Base64, 1216 bytes: X25519 public key, then ML-KEM-768."
+          },
+          "key_proof": {
+            "type": "string",
+            "description": "Base64, 64 bytes: the signing key's signature over the format,\nthe owner's id and both public halves."
+          },
+          "sig_public": {
+            "type": "string",
+            "description": "Base64, 32 bytes: Ed25519 public key."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "wrapped_private": {
+            "type": "string",
+            "description": "Base64: the private halves, wrapped by the master key."
+          },
+          "wraps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/VaultKeyWrapDto"
+            }
+          }
+        }
+      },
+      "VaultStatusDto": {
+        "type": "object",
+        "description": "`GET /api/vault/status`.",
+        "required": [
+          "enabled",
+          "has_keys"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "Whether the operator has vault keys on. `false`: every other\n`/api/vault` route answers 404."
+          },
+          "has_keys": {
+            "type": "boolean",
+            "description": "Whether the caller has set up their key set."
+          }
+        }
+      },
       "VerifyPasswordRequest": {
         "type": "object",
         "required": [
@@ -39767,6 +40246,10 @@
     {
       "name": "ai-connector",
       "description": "AI apps connected over the Model Context Protocol: what a person has connected, and consenting to an app that asks"
+    },
+    {
+      "name": "vault",
+      "description": "Vault keys: each person's key set for end-to-end encrypted drives, stored wrapped"
     },
     {
       "name": "secure-view",

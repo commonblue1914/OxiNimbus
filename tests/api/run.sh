@@ -882,6 +882,9 @@ HURL_FILES=( \
   # M4: an AI app at /mcp. Own users; turns the default tenant's AI
   # connector, secure view and data protection on and off again.
   "$API_DIR/ai_connector.hurl" \
+  # Vault keys (the operator's switch is on in server.env). Own users,
+  # deleted at the end.
+  "$API_DIR/vault_keys.hurl" \
   `# Engages the operator write-lock, which refuses user writes and makes` \
   `# backend-writer jobs defer, so it runs near the end where the fewest` \
   `# scenarios sit behind it. It releases the gate twice (step 9 is an` \
@@ -1128,7 +1131,9 @@ fi
 # for no gain over turning off the one subsystem that interferes.
 #
 # Selector name: the scenario's own, `auth_email_verified_required`.
-if selected auth_email_verified_required; then
+# The same pass also runs with OXICLOUD_ENABLE_VAULTS=false (the default,
+# which server.env turns on for the main pass): `vault_keys_off`.
+if selected auth_email_verified_required || selected vault_keys_off; then
   log "Restarting OxiCloud with OXICLOUD_REQUIRE_VERIFIED_EMAIL=true..."
   if [[ -n "$SERVER_PID" ]]; then
     kill "$SERVER_PID" 2>/dev/null || true
@@ -1136,6 +1141,7 @@ if selected auth_email_verified_required; then
   fi
   OXICLOUD_REQUIRE_VERIFIED_EMAIL=true \
   OXICLOUD_AUTH_OPAQUE_MODE=off \
+  OXICLOUD_ENABLE_VAULTS=false \
     "$OXICLOUD_BIN" --config "$COMMON/server.env" &
   # Reassign so the EXIT trap kills THIS server. Without it the trap would
   # kill a dead pid and leave the second server holding the port.
@@ -1143,8 +1149,11 @@ if selected auth_email_verified_required; then
   wait_for_http "$base_url/ready" 120
   log "Server ready with the verified-email policy ON."
 
-  hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
+  mapfile -t POLICY_PASS < <(filter_scenarios \
     "$API_DIR/auth_email_verified_required.hurl" \
+    "$API_DIR/vault_keys_off.hurl")
+  hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
+    "${POLICY_PASS[@]}" \
     || die "verified-email policy pass failed"
 fi
 

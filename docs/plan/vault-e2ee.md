@@ -173,6 +173,25 @@ Required key separations and lifecycle:
    or silently replace a user's Vault. Explain loss-of-recovery consequences
    before the first write, and prove restore on another device.
 
+### As built: account key sets (OxiNimbus, 2026-12-28)
+
+Items 5 and 6 are built for the account's own key set, described in
+[`docs/architecture/vault-keys.md`](../architecture/vault-keys.md): X25519
+with ML-KEM-768 and Ed25519 key pairs, a master key wrapped by an Argon2id
+passphrase key and by a 24-word recovery phrase, versioned as format 1 with
+test vectors from a second implementation.
+
+Decided against, for now: unlocking by sign-in through the OPAQUE export
+key. OPAQUE is off by default, the older sign-in and the change-password
+form send the password to the server, and every re-registration changes the
+export key, so the server would see the secret that opens the vault on most
+installs. Everyone gets a vault passphrase instead; sign-in unlock can be
+added as a further wrap for OPAQUE-only servers. A password change therefore
+has nothing to rewrap.
+
+Not built yet: items 1 to 4 (fingerprints and changed-key warnings,
+membership epochs, file keys), and any use of the key set to encrypt.
+
 Keep unlocked secrets out of localStorage, logs and notification payloads.
 Clear in-memory handles on logout, account switch and locking; persist only
 appropriately wrapped material. Use the `oxi-` preference namespace for any

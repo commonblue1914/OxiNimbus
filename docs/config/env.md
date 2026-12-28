@@ -212,6 +212,17 @@ administrator turns it on in the web app; until then nothing answers. See
 | `OXICLOUD_ENABLE_AI_CONNECTOR` | `true` | Whether organizations may turn it on at all. `false`: `/mcp`, `/oauth/*` and the two `/.well-known/oauth-*` documents answer 404 for everybody; a browser that an app sends to `/oauth/authorize` gets a page that says AI apps are off. Only `true` or `false`; anything else stops the start |
 | `OXICLOUD_AI_CONNECTOR_CLIENT_METADATA` | `true` | Whether the server reads the document an AI app publishes about itself (Claude, ChatGPT and Codex have one) when a person connects it: an HTTPS request to a public address, at most 16 KiB and at most three per sign-in. `false`: apps register instead, and the server calls nobody |
 
+### Vault keys (end-to-end encrypted drives, key step)
+
+Lets each person set up the keys their browser makes and keeps for
+end-to-end encrypted drives. The server stores them only wrapped by a
+passphrase and a recovery phrase it never receives. Nothing can be put in
+a vault yet. See [Vault keys](../architecture/vault-keys.md).
+
+| Variable | Default | Description |
+|---|---|---|
+| `OXICLOUD_ENABLE_VAULTS` | `false` | `false`: every `/api/vault` route except `status` answers 404 and the web app shows none of it. Turning it off later deletes no key and never makes protected content readable. Only `true` or `false`; anything else stops the start |
+
 ### Secure view (view-only sharing with watermarks)
 
 Each organization turns the secure viewer role on itself

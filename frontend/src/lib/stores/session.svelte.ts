@@ -16,6 +16,7 @@ import { secureView } from '$lib/stores/secureView.svelte';
 import { commentsFeature } from '$lib/stores/comments.svelte';
 import { officeEditors } from '$lib/stores/officeEditors.svelte';
 import { orgAccess } from '$lib/stores/orgAccess.svelte';
+import { vault } from '$lib/stores/vault.svelte';
 import type { PublicUser, SelfUser } from '$lib/api/types';
 import { ensureActiveUser } from '$lib/utils/localStoragePrefs';
 
@@ -232,6 +233,8 @@ class SessionStore {
 		commentsFeature.reset();
 		officeEditors.reset();
 		orgAccess.reset();
+		// An opened vault key belongs to the person who is leaving.
+		vault.reset();
 		// Mark the store as `loaded` so any subsequent `session.load()` —
 		// notably the login page's existing-session probe and the root
 		// layout's post-nav mount — short-circuits to `null` instead of

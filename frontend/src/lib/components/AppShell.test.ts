@@ -139,7 +139,8 @@ function resetFeatures() {
 		shared_worker_bus: true,
 		recent_changes: true,
 		partner_sharing: false,
-		ai_connector: false
+		ai_connector: false,
+		vaults: false
 	};
 }
 
@@ -362,6 +363,20 @@ it.each([
 	expect(screen.getByTestId('appshell-nav-profile-app-passwords-link')).toBeTruthy();
 	const link = screen.queryByTestId('appshell-nav-profile-ai-apps-link');
 	expect(link?.getAttribute('href') ?? null).toBe(outcome === 'shows' ? '/profile/ai-apps' : null);
+});
+
+// The Vault key page is there only where the operator has vault keys on:
+// elsewhere every `/api/vault` route answers 404 and the page could only
+// say so. Guests are not left out: they can be members of a vault.
+it.each([
+	['shows', true],
+	['hides', false]
+])('%s Vault key in My Profile (feature %s)', (outcome, on) => {
+	pageState.url = new URL('http://localhost/profile/app-passwords');
+	serverConfig.features = { ...serverConfig.features, vaults: on };
+	render(AppShell, { props: { children } });
+	const link = screen.queryByTestId('appshell-nav-profile-vault-link');
+	expect(link?.getAttribute('href') ?? null).toBe(outcome === 'shows' ? '/profile/vault' : null);
 });
 
 // ── Drop onto a drive in the sidebar picker ──────────────────────────

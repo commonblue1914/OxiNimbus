@@ -1199,6 +1199,20 @@ impl AppServiceFactory {
             (comment_service, suggestion_service)
         };
 
+        // Vault keys: each person's key set for end-to-end encrypted
+        // drives, stored wrapped. Always built; the operator's switch is
+        // inside, so "off" is one answer at every route.
+        let vault_key_service = Arc::new(
+            crate::application::services::vault_key_service::VaultKeyService::new(
+                Arc::new(
+                    crate::infrastructure::repositories::pg::vault_key_pg_repository::VaultKeyPgRepository::new(
+                        pool.clone(),
+                    ),
+                ),
+                self.config.features.enable_vaults,
+            ),
+        );
+
         // What an AI app finds and reads (M4). The same limits as content
         // search: a file too large to be searched by its text is too large
         // to be read out.
@@ -1237,6 +1251,7 @@ impl AppServiceFactory {
             secure_view_service,
             comment_service,
             suggestion_service,
+            vault_key_service,
             file_version_service,
             // Concrete types for handlers that need them
             folder_service_concrete: folder_service.clone(),
@@ -5270,6 +5285,9 @@ pub struct ApplicationServices {
     /// Suggested edits to text files (M4), behind the same switch.
     pub suggestion_service:
         Arc<crate::application::services::suggestion_service::SuggestionService>,
+    /// Each person's vault key set, stored wrapped. Off unless the
+    /// operator sets `OXICLOUD_ENABLE_VAULTS`.
+    pub vault_key_service: Arc<crate::application::services::vault_key_service::VaultKeyService>,
 }
 
 /// Container for authentication services
