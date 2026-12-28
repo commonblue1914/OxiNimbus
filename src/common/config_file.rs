@@ -247,6 +247,8 @@ pub const KNOWN: &[(&str, &str)] = &[
     ("features", "OXICLOUD_COLLAB_IDLE_TTL_MINUTES"),
     ("features", "OXICLOUD_COLLAB_IDLE_TTL_SECONDS"),
     ("features", "OXICLOUD_COLLAB_MAX_DOC_BYTES"),
+    ("features", "OXICLOUD_AI_CONNECTOR_CLIENT_METADATA"),
+    ("features", "OXICLOUD_ENABLE_AI_CONNECTOR"),
     ("features", "OXICLOUD_ENABLE_FILE_SHARING"),
     ("features", "OXICLOUD_ENABLE_FILE_VERSIONS"),
     ("features", "OXICLOUD_ENABLE_MARKDOWN_COLLAB"),

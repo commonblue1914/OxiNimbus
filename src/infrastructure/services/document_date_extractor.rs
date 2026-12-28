@@ -7,21 +7,19 @@
 //! `docs/architecture/dates.md`.
 //!
 //! **This parses untrusted input to read one timestamp**, so every entry
-//! point is bounded and panic-guarded. The codebase has already been bitten
-//! here: `text_extractor::extract_pdf` carries a `catch_unwind` because a
-//! malformed PDF *panics* `pdf_extract`, pinned by
-//! `corrupt_pdf_fails_terminally_instead_of_panicking` and
-//! `tests/api/broken_pdf_resilience.hurl`. A date is worth far less than the
-//! worker, so the rule here is: any failure yields `None` and the content is
-//! simply recorded as claiming no date.
+//! point is bounded and panic-guarded: a malformed file can panic a parser,
+//! as `corrupt_pdf_fails_terminally_instead_of_panicking`
+//! (`search_index/text_extractor.rs`) pins. A PDF whose date only shows once
+//! the file is unpacked is not parsed in the server at all
+//! ([`date_in_pdf_objects`]). A date is worth far less than the worker, so
+//! the rule here is: any failure yields `None` and the content is simply
+//! recorded as claiming no date.
 //!
 //! (Related: `panic = "abort"` must stay off release builds, or every
 //! `catch_unwind` in this file silently stops working.)
 
-use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::Path;
 
 use chrono::{DateTime, NaiveDateTime, TimeZone, Utc};
 use quick_xml::events::Event;
@@ -52,7 +50,7 @@ const PDF_SCAN_WINDOW: usize = 64 * 1024;
 /// the window scan does not. 64 MiB is far above any document whose `/Info`
 /// is worth chasing and well under `MAX_DERIVE_BYTES`; past it the file
 /// reports no claimed date, exactly as it did before the pass existed.
-const MAX_PDF_PARSE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_PDF_PARSE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// The creation date this document claims, or `None`.
 ///
@@ -62,20 +60,12 @@ const MAX_PDF_PARSE_BYTES: u64 = 64 * 1024 * 1024;
 /// creation date, so `nc:creation_time` reports `0` and `media_sort_date`
 /// falls through to the content clock. Never guess a date; see
 /// `docs/architecture/dates.md` § When creation date is unknown.
-pub fn extract(path: &Path, mime_type: &str) -> Option<DateTime<Utc>> {
-    // Cheap refusal before touching the file, as before.
-    document_format::classify("", mime_type)?.creation_date_source()?;
-    let file = File::open(path).ok()?;
-    let len = file.metadata().ok()?.len();
-    extract_from(file, len, mime_type)
-}
-
-/// [`extract`] over any seekable source of `len` bytes.
 ///
-/// What production uses: the source is a `BlobSeekReader`, so the windows
-/// below (one zip entry behind the central directory, or the two ends of a
-/// PDF) are fetched from the blob store as ranges and the document is never
-/// copied to the temp directory.
+/// Reads any seekable source of `len` bytes. In the server that is a
+/// `BlobSeekReader`, so the windows below (one zip entry behind the central
+/// directory, or the two ends of a PDF) are fetched from the blob store as
+/// ranges and the document is never copied to the temp directory. For a PDF
+/// `None` can also mean that [`date_in_pdf_objects`] is still to ask.
 pub fn extract_from<R: Read + Seek>(
     mut reader: R,
     len: u64,
@@ -93,7 +83,7 @@ pub fn extract_from<R: Read + Seek>(
             zipped_property(&mut reader, "docProps/core.xml", b"created")
         }
         CreationDateSource::OdfMeta => zipped_property(&mut reader, "meta.xml", b"creation-date"),
-        CreationDateSource::PdfTrailer => pdf_creation_date(&mut reader, len),
+        CreationDateSource::PdfTrailer => pdf_creation_date_scanned(&mut reader, len),
     })) {
         Ok(found) => found,
         Err(_) => {
@@ -159,9 +149,9 @@ fn local_suffix(name: &[u8]) -> &[u8] {
     }
 }
 
-/// Find `/CreationDate` in a PDF's `/Info` dictionary.
-///
-/// Two passes, cheapest first.
+/// Pass 1 of 2 to find `/CreationDate` in a PDF's `/Info` dictionary: the
+/// fixed window scan. The caller goes on to the second when this finds
+/// nothing. Cheapest first:
 ///
 /// 1. **Scan a fixed window** at each end for `/CreationDate`. The trailer
 ///    lives at the tail and a linearized document repeats `/Info` near the
@@ -170,7 +160,7 @@ fn local_suffix(name: &[u8]) -> &[u8] {
 /// 2. **Resolve `/Info` through the object model** only when the scan finds
 ///    nothing. PDF 1.5+ may place the `/Info` dictionary inside a
 ///    *compressed object stream*, where the key is deflated and no byte scan
-///    can see it. That needs a real parse.
+///    can see it. That needs a real parse ([`date_in_pdf_objects`]).
 ///
 /// Keeping the scan rather than always parsing is the point: the second pass
 /// reads and inflates the whole file, so making it the only path would turn a
@@ -179,14 +169,6 @@ fn local_suffix(name: &[u8]) -> &[u8] {
 /// If a revised document has several `/CreationDate` entries, the LAST one in
 /// the file wins: PDF appends revisions, so the latest trailer is the live
 /// one.
-fn pdf_creation_date<R: Read + Seek>(source: &mut R, len: u64) -> Option<DateTime<Utc>> {
-    if let Some(found) = pdf_creation_date_scanned(source, len) {
-        return Some(found);
-    }
-    pdf_creation_date_parsed(source, len)
-}
-
-/// Pass 1 — the fixed window scan.
 fn pdf_creation_date_scanned<R: Read + Seek>(source: &mut R, len: u64) -> Option<DateTime<Utc>> {
     let mut window = |from: u64, size: usize| -> Option<Vec<u8>> {
         source.seek(SeekFrom::Start(from)).ok()?;
@@ -230,28 +212,13 @@ fn pdf_creation_date_scanned<R: Read + Seek>(source: &mut R, len: u64) -> Option
 /// it was compiled in but not importable. Declaring it directly costs a line
 /// in `Cargo.toml` and no build time.
 ///
-/// **Size-gated**, because this pass reads and inflates the whole document
-/// rather than a window. Above the cap a PDF simply reports no claimed date,
-/// which is the same answer it gave before this pass existed — the cheap
-/// scan already had its chance.
-///
-/// Still inside the caller's `catch_unwind`, and that is not belt-and-braces:
-/// `text_extractor::extract_pdf` needs its own guard because `pdf_extract`
-/// panics on malformed input, and `lopdf` is the parser underneath it.
-fn pdf_creation_date_parsed<R: Read + Seek>(source: &mut R, len: u64) -> Option<DateTime<Utc>> {
-    if len > MAX_PDF_PARSE_BYTES {
-        return None;
-    }
-    // The object model wants the whole document; the gate above is what
-    // bounds this buffer, and `take` holds it to that even if `len` lied.
-    source.seek(SeekFrom::Start(0)).ok()?;
-    let mut bytes = Vec::with_capacity(len as usize);
-    source
-        .by_ref()
-        .take(MAX_PDF_PARSE_BYTES)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    let doc = lopdf::Document::load_mem(&bytes).ok()?;
+/// **Only in the helper process** (`DocumentReader::pdf_creation_date`): what
+/// a stream inflates to has no limit here, and a file of a few kilobytes can
+/// ask for all the memory there is. Not for files over
+/// [`MAX_PDF_PARSE_BYTES`]: above it a PDF simply reports no claimed date,
+/// the cheap scan already had its chance.
+pub fn date_in_pdf_objects(bytes: &[u8]) -> Option<DateTime<Utc>> {
+    let doc = lopdf::Document::load_mem(bytes).ok()?;
     // `/Info` is normally an indirect reference, but a direct dictionary is
     // legal and some producers emit one.
     let info = doc.trailer.get(b"Info").ok()?;
@@ -407,6 +374,8 @@ fn parse_iso_8601(s: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
+    use std::path::Path;
 
     #[test]
     fn ooxml_and_odf_timestamps_both_parse() {
@@ -491,7 +460,7 @@ mod tests {
         // An unterminated string must not walk off the end.
         assert_eq!(scan_pdf_creation_date(b"/CreationDate (D:2019"), None);
         // A reference instead of a literal. The SCAN cannot follow it, by
-        // design — that is what `pdf_creation_date_parsed` is for, and the
+        // design — that is what `date_in_pdf_objects` is for, and the
         // two-pass test below pins the handover.
         assert_eq!(scan_pdf_creation_date(b"/CreationDate 12 0 R"), None);
     }
@@ -538,8 +507,25 @@ mod tests {
     }
 
     fn parsed(path: &Path) -> Option<DateTime<Utc>> {
-        let (mut file, len) = open(path);
-        pdf_creation_date_parsed(&mut file, len)
+        date_in_pdf_objects(&std::fs::read(path).expect("read fixture"))
+    }
+
+    /// Both passes, as `MediaMetadataService` puts them together.
+    fn both<R: Read + Seek>(mut source: R, len: u64, mime: &str) -> Option<DateTime<Utc>> {
+        extract_from(&mut source, len, mime).or_else(|| {
+            if document_format::classify("", mime) != Some(document_format::DocumentFormat::Pdf) {
+                return None;
+            }
+            let mut content = Vec::new();
+            source.seek(SeekFrom::Start(0)).ok()?;
+            source.read_to_end(&mut content).ok()?;
+            date_in_pdf_objects(&content)
+        })
+    }
+
+    fn extract(path: &Path, mime: &str) -> Option<DateTime<Utc>> {
+        let (file, len) = open(path);
+        both(file, len, mime)
     }
 
     /// A source that hands out at most `step` bytes per `read`, as a blob
@@ -591,7 +577,7 @@ mod tests {
                 inner: file,
                 step: 7,
             };
-            assert_eq!(extract_from(short, len, mime), want, "{name}");
+            assert_eq!(both(short, len, mime), want, "{name}");
         }
     }
 
@@ -813,11 +799,21 @@ mod tests {
     /// gates differ (extractable text, no extractable date).
     #[test]
     fn unsupported_content_never_reaches_a_parser() {
-        let missing = Path::new("/nonexistent/oxicloud-test-file");
-        assert_eq!(extract(missing, "text/plain"), None);
-        assert_eq!(extract(missing, "image/jpeg"), None);
-        assert_eq!(extract(missing, ""), None);
-        // Supported, but the file is absent: still None, never a panic.
-        assert_eq!(extract(missing, "application/pdf"), None);
+        struct NoRead;
+        impl Read for NoRead {
+            fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+                panic!("read")
+            }
+        }
+        impl Seek for NoRead {
+            fn seek(&mut self, _: SeekFrom) -> std::io::Result<u64> {
+                panic!("read")
+            }
+        }
+        for mime in ["text/plain", "image/jpeg", ""] {
+            assert_eq!(extract_from(NoRead, 100, mime), None);
+        }
+        // Supported, but the source is broken: still None, never a panic.
+        assert_eq!(extract_from(NoRead, 100, "application/pdf"), None);
     }
 }

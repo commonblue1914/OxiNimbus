@@ -256,6 +256,10 @@ maxminddb = { version = "0.33.0", features = ["mmap"] }
 # file that changed since. MIT OR Apache-2.0; no dependencies without the
 # optional features.
 diffy = { version = "0.5", default-features = false }
+# Plain text files that are not UTF-8 (search_index/plain_text.rs): UTF-16
+# and Windows-1252. (Apache-2.0 OR MIT) AND BSD-3-Clause; lopdf and multer
+# bring it in anyway.
+encoding_rs = "0.8"
 
 [features]
 default = []

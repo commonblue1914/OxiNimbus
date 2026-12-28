@@ -37,6 +37,12 @@ pub enum SearchTypeFilter {
     /// Folders only. The value that fixes the leak: with any variant other
     /// than this or `All`, the folder branch is skipped entirely.
     Folder,
+    /// Files only, of every kind. For a caller with no use for folders:
+    /// they take the first places on every page, so a search that many
+    /// folders match shows no file at all on its first page. Server-side
+    /// only so far (the AI connector's `search`); the SPA picker does not
+    /// offer it.
+    File,
     Image,
     Video,
     Audio,
@@ -840,4 +846,23 @@ pub struct SearchSuggestionItem {
     pub mime_type: Arc<str>,
     /// Relevance score
     pub relevance_score: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Folders take the first places on every page. A caller that only
+    // reads files (the AI connector's `search`) asked with `All` and got a
+    // first page of nothing but folders once 200 of them matched: no file
+    // was ever found. `File` is the filter that leaves the folder branch
+    // out and narrows the file branch by nothing.
+    #[test]
+    fn files_only_leaves_folders_out_and_no_file() {
+        use SearchTypeFilter as F;
+        assert!(F::File.includes_files() && !F::File.includes_folders());
+        assert!(F::Folder.includes_folders() && !F::Folder.includes_files());
+        assert!(F::All.includes_folders() && F::All.includes_files());
+        assert_eq!(serde_json::to_string(&F::File).unwrap(), "\"file\"");
+    }
 }

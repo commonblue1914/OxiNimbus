@@ -1,5 +1,6 @@
 pub mod api;
 pub mod errors;
+pub mod mcp;
 pub mod metrics;
 pub mod middleware;
 pub mod nextcloud;

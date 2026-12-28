@@ -1,3 +1,6 @@
+pub mod ai_client_metadata;
+pub mod ai_connections_cleanup_service;
+pub mod ai_text_reader;
 pub mod antivirus;
 pub mod app_password_cleanup_service;
 pub mod audio_metadata_service;
@@ -44,6 +47,7 @@ pub mod files_consistency_service;
 pub mod folders_consistency_service;
 pub mod geoip_update_service;
 pub mod grant_cleanup_service;
+pub mod helper_process;
 pub mod image_decode;
 pub mod image_transcode_service;
 pub mod in_process_message_bus;

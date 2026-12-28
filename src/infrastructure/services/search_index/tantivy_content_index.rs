@@ -60,13 +60,22 @@ use crate::domain::entities::tenant::TenantId;
 ///       The extractor output did not change, so [`EXTRACTOR_VERSION`]
 ///       stays: the reseed re-indexes from the cached text without
 ///       extracting anything again.
-pub const INDEX_SCHEMA_VERSION: &str = "3";
+///   4 — the extractor reads the cells of workbooks and more encodings
+///       ([`EXTRACTOR_VERSION`] 2). The worker queues the files whose text
+///       it drops, but not those that never had a row, or whose row is from
+///       another version than the last: the reseed queues them all.
+pub const INDEX_SCHEMA_VERSION: &str = "4";
 
 /// Recorded in `storage.blob_extracted_text.extractor`; rows from another
-/// version are dropped at worker startup (the reseed re-extracts them).
+/// version are dropped at worker startup and their files read again.
 /// Bump it whenever the text extractor's OUTPUT changes; a schema-only
 /// change ([`INDEX_SCHEMA_VERSION`]) re-indexes from the cached text.
-pub const EXTRACTOR_VERSION: &str = "rust-native-1";
+///
+/// Version history:
+///   1 — one line of text per file; the shared strings of a workbook
+///   2 — line breaks, whether the text was cut, the cells of a workbook,
+///       UTF-16 and Windows-1252
+pub const EXTRACTOR_VERSION: &str = "rust-native-2";
 
 /// The same record for text the OCR extractor (Apache Tika) produced
 /// (M3 phase B). Kept apart from [`EXTRACTOR_VERSION`] so that switching
@@ -74,7 +83,9 @@ pub const EXTRACTOR_VERSION: &str = "rust-native-1";
 /// so that a Tika verdict ("no text", "failed") is never mistaken for the
 /// built-in one: the built-in "no text" on a scanned PDF is exactly what
 /// sends it to Tika. Bump it when the Tika request or the parsing of its
-/// answer changes what text comes out.
+/// answer changes what text comes out, and that is worth reading every scan
+/// again. Line breaks were not: rows from before them hold one line and no
+/// word on whether it was cut (`content_index_worker::stored_text`).
 pub const TIKA_EXTRACTOR_VERSION: &str = "tika-1";
 
 /// Marker file inside the index directory carrying the schema version.

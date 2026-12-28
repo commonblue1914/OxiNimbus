@@ -160,6 +160,20 @@ pub fn extract_client_ip<B>(req: &Request<B>) -> String {
     super::trusted_proxy::client_ip(req, false)
 }
 
+/// Whom a budget of a client address is for, where the address is known
+/// parsed: the address itself, or its network of 64 bits for IPv6, all of
+/// which one customer gets and can call from.
+pub fn budget_key(client: Option<std::net::IpAddr>) -> String {
+    match client.map(|ip| ip.to_canonical()) {
+        Some(std::net::IpAddr::V6(ip)) => {
+            let [a, b, c, d, ..] = ip.segments();
+            format!("{a:x}:{b:x}:{c:x}:{d:x}::/64")
+        }
+        Some(ip) => ip.to_string(),
+        None => "unknown".to_string(),
+    }
+}
+
 /// Build a rate-limit response with the standard `Retry-After` header.
 ///
 /// Public so handlers that do their own (non-middleware) rate checks —
@@ -388,6 +402,16 @@ impl AuthFailureBackoff {
 #[cfg(test)]
 mod window_limiter_tests {
     use super::*;
+
+    #[test]
+    fn a_v6_customer_has_one_budget_not_one_per_address() {
+        let key = |ip: &str| budget_key(Some(ip.parse().unwrap()));
+        assert_eq!(key("2001:db8:1:2::1"), key("2001:db8:1:2:ffff:1:2:3"));
+        assert_ne!(key("2001:db8:1:2::1"), key("2001:db8:1:3::1"));
+        assert_eq!(key("203.0.113.9"), "203.0.113.9");
+        // Not one budget for all of IPv4.
+        assert_eq!(key("::ffff:203.0.113.9"), "203.0.113.9");
+    }
 
     #[test]
     fn each_key_has_its_own_budget() {

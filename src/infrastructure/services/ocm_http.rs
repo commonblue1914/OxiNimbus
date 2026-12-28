@@ -52,14 +52,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use bytes::{Bytes, BytesMut};
+use bytes::Bytes;
 use futures::Stream;
 use reqwest::header::{self, HeaderMap, HeaderValue};
 use reqwest::{Method, RequestBuilder, Response};
 use serde_json::Value;
 use uuid::Uuid;
 
-use super::ocm_net_guard::{GuardRefusal, PublicOnlyResolver, refusal_in};
+use super::ocm_net_guard::{self, BodyError, GuardRefusal, client_builder, refusal_in};
 use super::ocm_secrets::{hash_secret, hashes_equal, new_token};
 use crate::application::ports::tenant_ports::{TenantDirectoryPort, normalize_hostname};
 use crate::application::services::ocm_address::OcmHost;
@@ -396,19 +396,10 @@ struct Clients {
 impl Clients {
     fn build(guarded: bool, timeouts: &Timeouts) -> Result<Self, String> {
         let base = || {
-            let builder = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .referer(false)
+            client_builder(guarded)
                 .user_agent(USER_AGENT)
                 .connect_timeout(timeouts.connect)
                 .pool_idle_timeout(Duration::from_secs(30))
-                .https_only(guarded);
-            if guarded {
-                builder.dns_resolver(Arc::new(PublicOnlyResolver))
-            } else {
-                builder
-            }
         };
         let build = |b: reqwest::ClientBuilder| {
             b.build()
@@ -996,30 +987,15 @@ fn bearer(secret: &str) -> Result<HeaderMap, OcmHttpError> {
 
 async fn read_capped(
     host: &OcmHost,
-    mut response: Response,
+    response: Response,
     cap: usize,
 ) -> Result<Answer, OcmHttpError> {
     let status = response.status().as_u16();
-    if response.content_length().is_some_and(|n| n > cap as u64) {
-        return Err(OcmHttpError::TooLarge);
+    match ocm_net_guard::read_capped(response, cap).await {
+        Ok(body) => Ok(Answer { status, body }),
+        Err(BodyError::TooLarge) => Err(OcmHttpError::TooLarge),
+        Err(BodyError::Transport(error)) => Err(transport_error(host, error)),
     }
-    let mut body = BytesMut::new();
-    loop {
-        match response.chunk().await {
-            Ok(Some(chunk)) => {
-                if body.len() + chunk.len() > cap {
-                    return Err(OcmHttpError::TooLarge);
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(None) => break,
-            Err(error) => return Err(transport_error(host, error)),
-        }
-    }
-    Ok(Answer {
-        status,
-        body: body.freeze(),
-    })
 }
 
 /// A path segment for a name read from, or typed for, a partner's folder:

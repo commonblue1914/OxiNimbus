@@ -103,6 +103,10 @@ enable_video_thumbnails = true
 # itself. See docs/architecture/secure-view.md.
 # secure_view_max_input_size = "50MB"
 # secure_view_workers = 2
+# AI apps: whether organizations may let people connect an AI app that
+# searches and reads their files. Each organization turns it on for itself.
+# See docs/config/ai-connector.md.
+# enable_ai_connector = true
 
 [integrations.smtp]
 host = "smtp.example.org"

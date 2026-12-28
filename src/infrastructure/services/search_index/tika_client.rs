@@ -37,7 +37,7 @@ use bytes::Bytes;
 use reqwest::StatusCode;
 use serde_json::{Map, Value};
 
-use super::text_extractor::normalize_and_cap;
+use super::kept_text::{KeptText, TextKeeper};
 
 /// How long Tika may take to answer `GET /version`. It answers that even
 /// while it is busy with a hard file.
@@ -61,8 +61,8 @@ const EXCEPTION_KEYS: &[&str] = &[
 /// What became of one file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TikaOutcome {
-    /// Usable text (whitespace-normalized, capped).
-    Text(String),
+    /// Usable text.
+    Text(KeptText),
     /// Tika read the file and found no text.
     Empty,
     /// Tika could not read this file (broken, encrypted, took too long
@@ -231,23 +231,21 @@ pub fn parse_rmeta(body: &[u8], max_text_bytes: usize) -> TikaOutcome {
         return TikaOutcome::Failed(cause);
     }
 
-    let mut text = String::new();
+    let mut keeper = TextKeeper::new(max_text_bytes);
     for entry in &entries {
+        if keeper.is_full() {
+            break;
+        }
         if let Some(content) = first_string(entry, CONTENT_KEYS) {
-            if !text.is_empty() {
-                text.push('\n');
-            }
-            text.push_str(&content);
-            if text.len() > max_text_bytes.saturating_mul(2) {
-                break;
-            }
+            keeper.break_line();
+            keeper.push_text(&content);
         }
     }
-    let text = normalize_and_cap(&text, max_text_bytes);
-    if text.is_empty() {
+    let kept = keeper.finish();
+    if kept.text.is_empty() {
         TikaOutcome::Empty
     } else {
-        TikaOutcome::Text(text)
+        TikaOutcome::Text(kept)
     }
 }
 
@@ -259,6 +257,14 @@ mod tests {
     use axum::http::StatusCode as AxStatus;
     use axum::routing::{get, put};
 
+    /// Text that is all the file has.
+    fn whole(text: &str) -> TikaOutcome {
+        TikaOutcome::Text(KeptText {
+            text: text.into(),
+            cut_off: false,
+        })
+    }
+
     // ── Parsing: the shapes the two Tika generations really return ─────
     // (recorded from apache/tika:4.3.0-full and 3.4.0.0-full, trimmed).
 
@@ -267,7 +273,7 @@ mod tests {
         let body = br#"[{"Content-Type":"image/png","tk:content":"\n\n\nInvoice quokkacanary 4471\n\nScanned for OCR testing\n\n"}]"#;
         assert_eq!(
             parse_rmeta(body, 1024),
-            TikaOutcome::Text("Invoice quokkacanary 4471 Scanned for OCR testing".into())
+            whole("Invoice quokkacanary 4471\nScanned for OCR testing")
         );
     }
 
@@ -275,10 +281,7 @@ mod tests {
     fn tika3_content_is_read() {
         let body =
             br#"[{"Content-Type":"image/png","X-TIKA:content":"\nInvoice quokkacanary 4471\n"}]"#;
-        assert_eq!(
-            parse_rmeta(body, 1024),
-            TikaOutcome::Text("Invoice quokkacanary 4471".into())
-        );
+        assert_eq!(parse_rmeta(body, 1024), whole("Invoice quokkacanary 4471"));
     }
 
     /// The pin for the one case a status code cannot tell: Tika answers a
@@ -306,7 +309,7 @@ mod tests {
         ]"#;
         assert_eq!(
             parse_rmeta(body, 1024),
-            TikaOutcome::Text("cover letter scanned page two".into())
+            whole("cover letter\nscanned page two")
         );
     }
 
@@ -330,12 +333,27 @@ mod tests {
         ));
     }
 
+    // Guards the cut flag for OCR text: data protection treats a file whose
+    // end nobody read as unread.
     #[test]
-    fn text_is_capped() {
+    fn text_is_capped_and_says_so() {
         let words = "palabra ".repeat(500);
         let body = serde_json::to_vec(&serde_json::json!([{ "tk:content": words }])).unwrap();
         match parse_rmeta(&body, 64) {
-            TikaOutcome::Text(t) => assert!(t.len() <= 64 && t.ends_with("palabra")),
+            TikaOutcome::Text(t) => {
+                assert!(t.text.len() <= 64 && t.text.ends_with("palabra"));
+                assert!(t.cut_off);
+            }
+            other => panic!("expected Text, got {other:?}"),
+        }
+        // A picture inside the file that comes after the limit counts too.
+        let body = serde_json::json!([
+            { "tk:content": "a".repeat(64) },
+            { "tk:content": "\n\n" },
+            { "tk:content": "page two" },
+        ]);
+        match parse_rmeta(&serde_json::to_vec(&body).unwrap(), 64) {
+            TikaOutcome::Text(t) => assert!(t.cut_off && t.text.len() == 64),
             other => panic!("expected Text, got {other:?}"),
         }
     }
@@ -367,7 +385,7 @@ mod tests {
             client(&base, Duration::from_secs(5))
                 .extract(Bytes::from_static(b"PNG BYTES"), 1024)
                 .await,
-            TikaOutcome::Text("quokkacanary".into())
+            whole("quokkacanary")
         );
     }
 

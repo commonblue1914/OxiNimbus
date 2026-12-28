@@ -541,6 +541,25 @@
         place-self: start end;
     }
 
+    /* My Profile → AI apps: the app and its button first, then the three
+       dates, a line each for the reason `partner-contacts` has. */
+    .section-page .section-table--ai-connections tbody tr {
+        grid-template-columns: minmax(0, 1fr) auto;
+        grid-template-areas:
+            'app actions'
+            'connected connected'
+            'lastused lastused'
+            'ends ends';
+    }
+
+    .section-page .section-table--ai-connections tbody td[data-area='app'] {
+        min-width: 0;
+    }
+
+    .section-page .section-table--ai-connections tbody td[data-area='actions'] {
+        place-self: start end;
+    }
+
     .section-page .section-table--cards tbody tr:last-child {
         margin-bottom: 0;
     }

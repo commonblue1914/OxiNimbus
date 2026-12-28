@@ -910,6 +910,9 @@ impl AppServiceFactory {
         office_editor_service: Arc<
             crate::application::services::office_editor_service::OfficeEditorService,
         >,
+        ai_connector_service: Arc<
+            crate::application::services::ai_connector_service::AiConnectorService,
+        >,
         pool: &Arc<PgPool>,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
@@ -1157,6 +1160,18 @@ impl AppServiceFactory {
             ),
         );
 
+        // Reads a file's text and saves it back, for suggested edits; reads
+        // it for an AI app.
+        let file_texts = Arc::new(
+            crate::infrastructure::services::file_text_adapter::FileTextAdapter::new(
+                repos.file_read_repository.clone(),
+                repos.file_version_repository.clone(),
+                core.blob_handler.clone(),
+                core.upload_scan.clone(),
+                file_upload_service.clone(),
+            ),
+        );
+
         // Comments and suggested edits on files (M4). Always built: on per
         // organization unless its administrators turn them off
         // (`comment_service::DEFAULT_ENABLED`). Accepting a suggestion
@@ -1172,15 +1187,7 @@ impl AppServiceFactory {
                     suggestions.clone(),
                     Arc::new(pg::CommentSettingsPgRepository::new(pool.clone())),
                     Arc::new(pg::PeopleDirectoryPgRepository::new(pool.clone())),
-                    Arc::new(
-                        crate::infrastructure::services::file_text_adapter::FileTextAdapter::new(
-                            repos.file_read_repository.clone(),
-                            repos.file_version_repository.clone(),
-                            core.blob_handler.clone(),
-                            core.upload_scan.clone(),
-                            file_upload_service.clone(),
-                        ),
-                    ),
+                    file_texts.clone(),
                 ),
             );
             let suggestion_service = Arc::new(
@@ -1192,9 +1199,38 @@ impl AppServiceFactory {
             (comment_service, suggestion_service)
         };
 
+        // What an AI app finds and reads (M4). The same limits as content
+        // search: a file too large to be searched by its text is too large
+        // to be read out.
+        let ai_files_service = Arc::new(
+            crate::application::services::ai_files_service::AiFilesService::new(
+                Arc::new(
+                    crate::infrastructure::services::ai_text_reader::AiTextReader::new(
+                        file_texts,
+                        core.blob_handler.clone(),
+                        pool.clone(),
+                        self.config.content_search.max_extract_file_bytes,
+                        self.config.content_search.max_text_bytes,
+                    ),
+                ),
+                dlp_service.clone(),
+                search_service.clone(),
+                file_retrieval_service.clone(),
+                folder_service.clone(),
+                drive_repo.clone(),
+                // Its own key, made from the secret every instance of this
+                // server shares: a cursor from one opens at the next.
+                crate::application::services::ai_files_service::CursorSeal::new(
+                    self.config.auth.jwt_secret.as_bytes(),
+                ),
+            ),
+        );
+
         tracing::info!("Application services initialized");
 
         ApplicationServices {
+            ai_connector_service,
+            ai_files_service,
             office_editor_service,
             dlp_service,
             network_rules_service,
@@ -2752,6 +2788,38 @@ impl AppServiceFactory {
             ),
         );
 
+        // AI connector (M4): sign-in, connections and each organization's
+        // choice. Always built, so that people can see and end what they
+        // connected while it is off.
+        let ai_connector_service = {
+            use crate::infrastructure::repositories::pg::ai_connector_pg_repository as pg;
+            use crate::infrastructure::services::ai_client_metadata::HttpClientDocuments;
+            let features = &self.config.features;
+            let documents: Option<
+                Arc<dyn crate::application::ports::ai_connector_ports::ClientDocumentPort>,
+            > = if features.enable_ai_connector && features.ai_connector_client_metadata {
+                Some(Arc::new(HttpClientDocuments::new().map_err(|e| {
+                    DomainError::internal_error(
+                        "AiConnector",
+                        format!(
+                            "cannot build the client that reads AI apps' own descriptions: {e}"
+                        ),
+                    )
+                })?))
+            } else {
+                None
+            };
+            Arc::new(
+                crate::application::services::ai_connector_service::AiConnectorService::new(
+                    features.enable_ai_connector,
+                    Arc::new(pg::AiConnectorSettingsPgRepository::new(pool.clone())),
+                    Arc::new(pg::AiConnectionPgRepository::new(pool.clone())),
+                    documents,
+                    network_rules_service.clone(),
+                ),
+            )
+        };
+
         // 3g. Secure view (M3 phase F): view-only sharing with watermarked
         // pages. Off per organization until its administrators turn it
         // on; the engine asks the same switch before it writes a
@@ -2835,6 +2903,7 @@ impl AppServiceFactory {
             network_rules_service,
             secure_view_service,
             office_editor_service,
+            ai_connector_service,
             &pool,
         );
 
@@ -3372,6 +3441,13 @@ impl AppServiceFactory {
                 .set_app_passwords(app_pw.clone());
         }
 
+        // The same for AI apps: a password change or a sign-out everywhere
+        // ends what they were given.
+        if let Some(auth) = auth_services.as_ref() {
+            auth.auth_application_service
+                .set_ai_connector(apps.ai_connector_service.clone());
+        }
+
         // Session-liveness Prometheus poller — three COUNT(*) reads
         // every 30 s, publishing `oxicloud_sessions_active`,
         // `_active_users`, `_total_non_revoked`. Only spawned when
@@ -3551,6 +3627,26 @@ impl AppServiceFactory {
             // member cannot use it up for everyone else here.
             partner_accept_rate_limiter: Arc::new(
                 crate::interfaces::middleware::rate_limit::WindowLimiter::new(10, 60, 50_000),
+            ),
+            // 120 a minute for each client network of each organization
+            // (`rate_limit::budget_key`: an address, or a /64 of IPv6):
+            // registering, tokens and giving them up. Apps that live in a
+            // cloud arrive from few addresses for many people, and each
+            // asks for a token about once an hour. The two documents under
+            // `/.well-known/` are fixed text and have no budget.
+            ai_sign_in_rate_limiter: Arc::new(
+                crate::interfaces::middleware::rate_limit::WindowLimiter::new(120, 60, 50_000),
+            ),
+            // 20 a minute for starting a sign-in, which a person does with
+            // a browser: each one waits in memory for its answer, and one
+            // address must not be able to take up all the room.
+            ai_browser_rate_limiter: Arc::new(
+                crate::interfaces::middleware::rate_limit::WindowLimiter::new(20, 60, 50_000),
+            ),
+            // 120 a minute for each connection: an assistant at work asks
+            // a few times per question.
+            ai_call_rate_limiter: Arc::new(
+                crate::interfaces::middleware::rate_limit::WindowLimiter::new(120, 60, 50_000),
             ),
             email_sender: None,                   // populated below
             mock_email_sender: None,              // populated below
@@ -4394,6 +4490,16 @@ impl AppServiceFactory {
             app_state.app_password_service = shared_app_pw_svc.clone();
         }
 
+        // Registered while the AI connector is off too: what was connected
+        // before it was switched off still runs out.
+        let _ = Arc::new(
+            crate::infrastructure::services::ai_connections_cleanup_service::AiConnectionsCleanup::new(
+                app_state.applications.ai_connector_service.clone(),
+            ),
+        )
+        .register(&app_state.core.job_registry)
+        .await;
+
         // 9e. Wire PathResolver for single-query WebDAV path resolution
         {
             app_state.path_resolver = Some(Arc::new(PathResolverService::new(pool.clone())));
@@ -5153,6 +5259,11 @@ pub struct ApplicationServices {
     /// document. Without any editor when the operator set up none.
     pub office_editor_service:
         Arc<crate::application::services::office_editor_service::OfficeEditorService>,
+    /// Who connected which AI app, and what the organization allows (M4).
+    pub ai_connector_service:
+        Arc<crate::application::services::ai_connector_service::AiConnectorService>,
+    /// What a connected AI app finds and reads.
+    pub ai_files_service: Arc<crate::application::services::ai_files_service::AiFilesService>,
     /// Comments on files (M4). Always built: on per organization unless
     /// its administrators turn them off.
     pub comment_service: Arc<crate::application::services::comment_service::CommentService>,
@@ -5473,6 +5584,13 @@ pub struct AppState {
     /// calls the partner's server.
     pub partner_accept_rate_limiter:
         Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
+    /// One budget per organization and client network for what an AI app
+    /// asks without a credential (`/oauth/{register,token,revoke}`).
+    pub ai_sign_in_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
+    /// The same for `/oauth/authorize`, where a person's browser arrives.
+    pub ai_browser_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
+    /// Per connection: the calls an AI app makes to `/mcp`.
+    pub ai_call_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
     /// Outbound transactional email — `None` when `OXICLOUD_SMTP_HOST` is
     /// empty. Endpoints that need email (magic-link invite, login-via-email)
     /// must return 503 when this is `None` rather than silently dropping

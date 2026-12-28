@@ -732,6 +732,12 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
             "/office-editing",
             crate::interfaces::api::handlers::office_editing_handler::routes().policy(FILES),
         )
+        // Which AI apps can read the caller's files (M4). The apps
+        // themselves call `/mcp`, beside this tree.
+        .nest(
+            "/ai-connector",
+            crate::interfaces::api::handlers::ai_connector_handler::routes(),
+        )
         // Whether the organization has comments on (M4): a GET any member
         // may make, so the web app knows whether to show them.
         .nest(

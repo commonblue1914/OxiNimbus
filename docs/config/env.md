@@ -200,6 +200,18 @@ web app; until then nothing is exchanged. See
 | `OXICLOUD_OCM_INTERNAL_HOSTS` | — | Comma-separated partner hosts the server may reach on a private address, on a port other than 443, or over plain HTTP when written with `http://` (an intranet partner, a test rig). A partner whose certificate is signed by an authority of its own also needs that authority in the file `SSL_CERT_FILE` names (it replaces the system's list). Every other partner must be a DNS name whose addresses are all public, over HTTPS. With several organizations each entry names the one it is for: `<organization id>=<host>` |
 | `OXICLOUD_OCM_SECRET_KEY` | created in `<storage>/.ocm_key` | Key that seals the secrets partners hand this server: 32 bytes, base64 (`openssl rand -base64 32`). Back it up with the database; without it every share received from a partner has to be sent again. Set it explicitly when more than one instance runs or the storage directory is not kept. The file is only ever created while the database holds no partner secrets: once it does, a start without the key is refused and names the fingerprint of the key that is missing. Every start logs the fingerprint of the key in use |
 
+### AI apps
+
+Lets people connect an AI app (Claude, ChatGPT, a local one) that searches
+and reads their files over the Model Context Protocol. Each organization's
+administrator turns it on in the web app; until then nothing answers. See
+[AI Apps](ai-connector.md).
+
+| Variable | Default | Description |
+|---|---|---|
+| `OXICLOUD_ENABLE_AI_CONNECTOR` | `true` | Whether organizations may turn it on at all. `false`: `/mcp`, `/oauth/*` and the two `/.well-known/oauth-*` documents answer 404 for everybody; a browser that an app sends to `/oauth/authorize` gets a page that says AI apps are off. Only `true` or `false`; anything else stops the start |
+| `OXICLOUD_AI_CONNECTOR_CLIENT_METADATA` | `true` | Whether the server reads the document an AI app publishes about itself (Claude, ChatGPT and Codex have one) when a person connects it: an HTTPS request to a public address, at most 16 KiB and at most three per sign-in. `false`: apps register instead, and the server calls nobody |
+
 ### Secure view (view-only sharing with watermarks)
 
 Each organization turns the secure viewer role on itself

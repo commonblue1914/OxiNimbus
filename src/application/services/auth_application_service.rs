@@ -887,6 +887,12 @@ pub struct AuthApplicationService {
     app_passwords: std::sync::RwLock<
         Option<Arc<crate::application::services::app_password_service::AppPasswordService>>,
     >,
+    /// The AI connector, whose connections end with a password change or
+    /// a sign-out everywhere. Wired after construction, like
+    /// `app_passwords`. Set via [`Self::set_ai_connector`].
+    ai_connector: std::sync::RwLock<
+        Option<Arc<crate::application::services::ai_connector_service::AiConnectorService>>,
+    >,
     /// Path to the storage directory, used for disk-space–aware quota calculation
     storage_path: PathBuf,
     /// Quota stamped on new accounts, per role. See [`Self::capped_quota`].
@@ -1275,6 +1281,7 @@ impl AuthApplicationService {
             token_service,
             user_lifecycle: None,
             app_passwords: std::sync::RwLock::new(None),
+            ai_connector: std::sync::RwLock::new(None),
             storage_path,
             default_quotas: DefaultQuotas::default(),
             cap_quotas_to_disk: true,
@@ -1681,6 +1688,42 @@ impl AuthApplicationService {
     ) {
         if let Ok(mut slot) = self.app_passwords.write() {
             *slot = Some(app_passwords);
+        }
+    }
+
+    /// Wire the AI connector. `&self` for the same reason as
+    /// [`Self::set_app_passwords`].
+    pub fn set_ai_connector(
+        &self,
+        ai_connector: Arc<crate::application::services::ai_connector_service::AiConnectorService>,
+    ) {
+        if let Ok(mut slot) = self.ai_connector.write() {
+            *slot = Some(ai_connector);
+        }
+    }
+
+    /// Disconnect every AI app and key of a person.
+    ///
+    /// Removed, not disabled like an app password: connecting again is a
+    /// press of a button in the app, and an app whose key was put back
+    /// would read files again without anybody having asked it to.
+    ///
+    /// Never fails its caller, whose own work is done by now. Where the
+    /// revocation cutoff was stamped too, a connection that could not be
+    /// removed is refused all the same.
+    async fn disconnect_ai_apps(&self, user_id: Uuid, reason: &'static str) {
+        let Some(connector) = self.ai_connector.read().ok().and_then(|slot| slot.clone()) else {
+            return;
+        };
+        if let Err(e) = connector.disconnect_all(user_id, reason).await {
+            tracing::error!(
+                target: "audit",
+                event = "ai_connector.disconnect_all_failed",
+                reason = reason,
+                user_id = %user_id,
+                error = %e,
+                "AI apps may still be connected after a password change or sign-out",
+            );
         }
     }
 
@@ -3509,6 +3552,8 @@ impl AuthApplicationService {
         // revoked row holds the refresh token, while every access token
         // minted from it stayed valid for the rest of its hour.
         self.stamp_revocation_cutoff(user_id).await;
+        self.disconnect_ai_apps(user_id, "signed_out_everywhere")
+            .await;
 
         Ok(revoked_count)
     }
@@ -3999,11 +4044,21 @@ impl AuthApplicationService {
         // password, and the user would be locked out on next OPAQUE
         // login. `None` = caller has no session context (CLI, admin
         // flows), fall back to full revocation.
-        match keep_session_id {
+        let sessions_ended = match keep_session_id {
             Some(keep) => {
                 self.session_storage
                     .revoke_other_user_sessions(user_id, keep)
-                    .await?;
+                    .await
+            }
+            None => self.session_storage.revoke_all_user_sessions(user_id).await,
+        };
+        // AI apps too, and also when ending the sessions failed: the new
+        // password is saved, so nobody comes back to do this. In the
+        // keep-one case nothing else ends them, no cutoff is stamped then.
+        self.disconnect_ai_apps(user_id, "password_changed").await;
+        sessions_ended?;
+        match keep_session_id {
+            Some(_) => {
                 // The other devices' sids are now in the revoked set; drop
                 // the cache so their next request reads it. This is what
                 // closes the window the cutoff could not touch here —
@@ -4012,9 +4067,6 @@ impl AuthApplicationService {
                 self.invalidate_user_flags(user_id).await;
             }
             None => {
-                self.session_storage
-                    .revoke_all_user_sessions(user_id)
-                    .await?;
                 // Full revocation, so the cutoff applies.
                 self.stamp_revocation_cutoff(user_id).await;
             }
@@ -5687,10 +5739,11 @@ impl AuthApplicationService {
         }
 
         // Invalidate all existing sessions so the user must re-login
-        // with the new password.  Mirrors the behaviour of change_password().
-        self.session_storage
-            .revoke_all_user_sessions(user_id)
-            .await?;
+        // with the new password.  Mirrors the behaviour of change_password(),
+        // also in ending the AI apps before an error can leave early.
+        let sessions_ended = self.session_storage.revoke_all_user_sessions(user_id).await;
+        self.disconnect_ai_apps(user_id, "password_reset").await;
+        sessions_ended?;
 
         // And stamp the cutoff, so "must re-login" is true immediately
         // rather than once each access token expires. This one matters
@@ -6240,6 +6293,8 @@ impl AuthApplicationService {
             .await?;
         self.stamp_revocation_cutoff(user_id).await;
         self.user_flags_cache.invalidate(&user_id).await;
+        self.disconnect_ai_apps(user_id, "signed_out_everywhere")
+            .await;
         Ok(())
     }
 

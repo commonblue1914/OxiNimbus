@@ -1,4 +1,8 @@
 pub mod admin_settings_service;
+pub mod ai_connector_service;
+pub mod ai_files_service;
+pub mod ai_oauth_wire;
+pub mod ai_sign_in_requests;
 pub mod app_password_service;
 pub mod auth_application_service;
 pub mod backend_write_gate;

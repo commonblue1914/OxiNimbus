@@ -10,6 +10,13 @@
 //! pattern cannot stall the worker. Patterns are also compiled with a size
 //! limit.
 //!
+//! The text comes with its lines and, from a spreadsheet, a tab between the
+//! cells. A phrase or a number may be spread over two lines or two cells,
+//! so every rule looks at the text on one line. There a card number in a
+//! cell also runs into the number in the next one and is no card number any
+//! more, so the number detectors look at the lines and cells apart as well,
+//! and the higher count stands.
+//!
 //! Design: `docs/architecture/data-loss-prevention.md`.
 
 use std::collections::BTreeMap;
@@ -17,6 +24,7 @@ use std::sync::LazyLock;
 
 use regex::{Regex, RegexBuilder};
 
+use crate::common::text::on_one_line;
 use crate::domain::entities::dlp::{ContentStatus, DlpDetector, DlpPolicyDocument, PolicyInvalid};
 
 /// Matches are counted up to this many per rule; a count at the cap reads
@@ -332,7 +340,7 @@ impl CompiledPolicy {
     }
 
     /// Check one content. `text` is `None` when nothing could be read;
-    /// `partial` when the text stopped at the extraction cap.
+    /// `partial` when there is more in the file than `text`.
     pub fn evaluate(&self, text: Option<&str>, partial: bool) -> Evaluation {
         let Some(text) = text else {
             return Evaluation {
@@ -342,14 +350,22 @@ impl CompiledPolicy {
                 partial: false,
             };
         };
+        let line = on_one_line(text);
+        let numbers = |count: fn(&str, u32) -> u32| {
+            let joined = count(&line, MAX_COUNTED_MATCHES);
+            if line == text {
+                return joined;
+            }
+            joined.max(count(text, MAX_COUNTED_MATCHES))
+        };
         let mut matches = BTreeMap::new();
         let mut label: Option<&str> = None;
         for rule in &self.rules {
             let n = match &rule.matcher {
-                Matcher::CardNumber => count_card_numbers(text, MAX_COUNTED_MATCHES),
-                Matcher::Iban => count_ibans(text, MAX_COUNTED_MATCHES),
-                Matcher::UsSsn => count_us_ssns(text, MAX_COUNTED_MATCHES),
-                Matcher::Regex(re) => count_regex(re, text, MAX_COUNTED_MATCHES),
+                Matcher::CardNumber => numbers(count_card_numbers),
+                Matcher::Iban => numbers(count_ibans),
+                Matcher::UsSsn => numbers(count_us_ssns),
+                Matcher::Regex(re) => count_regex(re, &line, MAX_COUNTED_MATCHES),
             };
             if n >= rule.min_matches {
                 matches.insert(rule.key.clone(), n);
@@ -558,6 +574,59 @@ mod tests {
         // The stored evaluation names rules and counts, never the number.
         let shown = format!("{e:?}");
         assert!(!shown.contains("4111"), "{shown}");
+    }
+
+    // Guards matching against how the text is laid out: a phrase or number
+    // over a line break, or over two cells, is found like one on one line.
+    #[test]
+    fn a_line_break_or_a_cell_border_hides_nothing() {
+        let mut falcon = rule("falcon", DlpDetector::Keyword, "secret");
+        falcon.keywords = vec!["Project Falcon".into()];
+        let mut employee = rule("employee", DlpDetector::Pattern, "internal");
+        employee.pattern = Some(r"^Staff: EMP \d{6}.*end$".into());
+        let p = CompiledPolicy::compile(
+            policy_with(vec![
+                falcon,
+                employee,
+                rule("cards", DlpDetector::CardNumber, "secret"),
+                rule("ibans", DlpDetector::Iban, "secret"),
+                rule("ssns", DlpDetector::UsSsn, "secret"),
+            ]),
+            1,
+        )
+        .unwrap();
+        let text = "Staff: EMP 123456 Project Falcon 4111 1111 1111 1111 \
+                    IBAN DE89 3704 0044 0532 0130 00 SSN 536 22 1234 end";
+        let on_one_line = p.evaluate(Some(text), false);
+        assert_eq!(on_one_line.matches.len(), 5);
+        for gap in ["\n", "\t", "\t\t"] {
+            assert_eq!(
+                p.evaluate(Some(&text.replace(' ', gap)), false),
+                on_one_line
+            );
+        }
+    }
+
+    // Guards numbers in a spreadsheet: read on one line, the amount in the
+    // next cell becomes part of the card number, which then is none.
+    #[test]
+    fn a_number_in_its_own_cell_is_found_next_to_other_numbers() {
+        let p = CompiledPolicy::compile(
+            policy_with(vec![
+                rule("cards", DlpDetector::CardNumber, "secret"),
+                rule("ibans", DlpDetector::Iban, "secret"),
+                rule("ssns", DlpDetector::UsSsn, "secret"),
+            ]),
+            1,
+        )
+        .unwrap();
+        let e = p.evaluate(
+            Some("17\t4111111111111111\t250\nAB12\tDE89370400440532013000\t5\n7\t536-22-1234\t9"),
+            false,
+        );
+        assert_eq!(e.matches.get("cards"), Some(&1));
+        assert_eq!(e.matches.get("ibans"), Some(&1));
+        assert_eq!(e.matches.get("ssns"), Some(&1));
     }
 
     #[test]

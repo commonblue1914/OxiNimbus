@@ -62,7 +62,9 @@ Everything OxiCloud does, plus the following.
 - **Optional virus scanning.** Uploads are scanned by ClamAV or any ICAP server while they arrive, before they are stored. An infected upload is refused and held in a quarantine that the organization's administrators release or delete. See [Virus scanning](#virus-scanning).
 - **Office editing with Collabora Online, ONLYOFFICE Docs or both.** The operator approves the editors, each organization picks which it uses and the default. A document open in an editor can't be replaced from elsewhere, and view-only Office files are shown as watermarked pages. See [Office editing](#office-editing).
 
-These add-ons are off by default: the server operator turns one on, then each organization decides whether to use it.
+- **AI apps of your choice.** People can connect Claude, ChatGPT or an app with a local model, which then searches and reads their files with their own permissions, over the open [Model Context Protocol](https://modelcontextprotocol.io/). Read only; data protection, view-only sharing and network rules hold for it too. Off until an organization's administrator turns it on. See [AI apps](docs/config/ai-connector.md).
+
+The OCR, virus-scan and Office add-ons are off by default: the server operator turns one on, then each organization decides whether to use it.
 
 Plans and results of this work: [M2 file platform](docs/plan/multi-tenant-m2.md) · [M3 content protection](docs/plan/m3-content-protection.md).
 
@@ -182,7 +184,7 @@ ONLYOFFICE, both together, HTTPS and what to check when it doesn't work: [Office
 | Organizations    | Separate users, files, shares, quotas, links and search per organization on one server                                 |
 | Sync and clients | WebDAV, CalDAV, CardDAV, Nextcloud desktop client, native OS clients, Thunderbird, DAVx5                               |
 | Security         | JWT auth, Argon2id, OIDC/SSO, shared links, quotas, admin/user roles, audit log, optional virus scanning               |
-| Integrations     | REST API and WOPI for Collabora Online or ONLYOFFICE                                                                   |
+| Integrations     | REST API, WOPI for Collabora Online or ONLYOFFICE, and MCP for AI apps                                                  |
 | Operations       | OCI image for Podman (Compose or rootless Quadlet) and Docker Compose, env-driven config, PostgreSQL backend            |
 | Project tooling  | Architecture docs, Helm chart, Nix module                                                                              |
 
@@ -224,6 +226,7 @@ OxiNimbus covers the core self-hosted cloud workflow. Multi-tenant mode is new a
 | CalDAV and CardDAV      | Ready        | Single-organization mode only for now                                                                                                                                                                                                  |
 | OIDC / SSO              | Ready        | Documentation and config examples included                                                                                                                                                                                             |
 | WOPI office editing     | Ready        | Collabora Online and ONLYOFFICE Docs, one or both; each organization picks. Documents stay locked against other changes while open ([what was tested](docs/architecture/office-editors.md#what-was-tested))                            |
+| AI apps (MCP)           | New          | Read only, for any app that speaks MCP; off until an organization turns it on ([setup](docs/config/ai-connector.md))                                                                                                       |
 | DAVx5 Android support   | Partial      | File sync works well; calendar and contact behavior is still being refined                                                                                                                                                             |
 | End-to-end encryption   | Planned      | Roadmap item                                                                                                                                                                                                                           |
 
@@ -276,7 +279,7 @@ Start with [example.env](example.env). The most important settings are:
 - `OXICLOUD_WOPI_ENABLED` and `OXICLOUD_WOPI_EDITORS` for office editing
 - `MIMALLOC_PURGE_DELAY=0` for lower idle RSS in constrained environments
 
-Integration docs: [OIDC setup](docs/config/oidc.md) · [OIDC config examples](docs/config/oidc-config-examples.md) · [Office editing](docs/config/wopi.md)
+Integration docs: [OIDC setup](docs/config/oidc.md) · [OIDC config examples](docs/config/oidc-config-examples.md) · [Office editing](docs/config/wopi.md) · [AI apps](docs/config/ai-connector.md)
 
 ## Documentation
 

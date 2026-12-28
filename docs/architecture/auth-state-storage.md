@@ -11,10 +11,12 @@ it is not visible from any single module.
 |---|---|---|
 | NextCloud pending login flows | `Arc<Mutex<HashMap>>` — `application/services/nextcloud_login_flow_service.rs` | no |
 | OPAQUE login exchange | moka — `infrastructure/services/opaque_login_exchange.rs` | no |
+| AI apps' sign-ins waiting for the person's yes | `Mutex<HashMap>` — `application/services/ai_sign_in_requests.rs` | no |
 | Realtime / WebSocket tickets | `DashMap` — `infrastructure/services/rt_ticket_store.rs` | no |
 | Basic-auth verification cache | moka, 300 s TTL — `application/services/app_password_service.rs` | no |
 | Sessions and refresh tokens | DB — `auth.sessions` | yes |
 | App passwords | DB — `auth.app_passwords` | yes |
+| AI connections: keys, tokens, one-minute codes | DB — `auth.ai_connections`, `ai_connection_tokens`, `ai_sign_in_codes` | yes |
 | Device-flow codes | DB — `auth.device_codes` | yes |
 | Magic-link tokens | DB — `auth.magic_link_tokens` | yes |
 
@@ -54,16 +56,18 @@ invisible to instance B, so behind a round-robin load balancer:
 
 - OPAQUE logins fail when `ke1` and `ke3` land on different instances;
 - WebSocket upgrades fail when the ticket was issued elsewhere;
-- NextCloud pairings fail when the client's poll reaches the wrong instance.
+- NextCloud pairings fail when the client's poll reaches the wrong instance;
+- an AI app's sign-in fails when the person's yes reaches another instance
+  than the one the app sent their browser to.
 
-Each failure looks like a different bug, and all three are the same cause.
-**Three independent subsystems share this constraint**, so it is a property
-of the deployment rather than of any one feature — adding a fourth
+Each failure looks like a different bug, and all four are the same cause.
+**Four independent subsystems share this constraint**, so it is a property
+of the deployment rather than of any one feature — adding a fifth
 in-process store does not change the posture, and removing one would not
 lift it.
 
 So: run one instance, or pin a client to one. If horizontal scaling is ever
-wanted, the work is to move these three stores to shared storage — not to
+wanted, the work is to move these four stores to shared storage — not to
 discover the constraint one subsystem at a time.
 
 This sits comfortably within the stated target (self-hosted, up to ~10k

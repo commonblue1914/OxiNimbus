@@ -395,8 +395,9 @@
 			// Carry the pairing, if one is in flight. The email path is where
 			// the continuation is most easily lost — the user leaves for
 			// their mail client and comes back minutes later through a URL
-			// this page never sees.
-			const result = await sendMagicLink(username, page.url.searchParams.get('flow') ?? undefined);
+			// this page never sees. `flowToken`, not the URL's: a flow parked
+			// before a trip to the identity provider is not in the URL.
+			const result = await sendMagicLink(username, flowToken ?? undefined);
 			magicStatus =
 				result === 'sent'
 					? {
@@ -788,13 +789,27 @@
 	did. Two copies would be two chances for one of them to stop saying it.
 -->
 	{#snippet pairingBanner()}
-		{#if flowKind === 'nextcloud_pairing'}
+		{#if flowKind === 'nextcloud_pairing' || flowKind === 'ai_connector'}
+			{@const aiApp = flowKind === 'ai_connector'}
 			<div class="auth-success" style="display: flex" role="status" data-testid="login-flow-notice">
 				<span>
-					{t('login.flow_nextcloud_pairing', 'Sign in to finish connecting your Nextcloud client.')}
+					{aiApp
+						? t('login.flow_ai_connector', 'Sign in to connect your AI app to OxiNimbus.')
+						: t(
+								'login.flow_nextcloud_pairing',
+								'Sign in to finish connecting your Nextcloud client.'
+							)}
 					{#if flowClock.expired}
 						<strong data-testid="login-flow-expired">
-							{t('login.flow_expired', 'The request has expired — start again from your client.')}
+							{aiApp
+								? t(
+										'login.flow_ai_connector_expired',
+										'The request has expired. Start again from the app.'
+									)
+								: t(
+										'login.flow_expired',
+										'The request has expired — start again from your client.'
+									)}
 						</strong>
 					{:else if flowClock.remaining !== null}
 						<span class="login-flow__clock" data-testid="login-flow-clock">

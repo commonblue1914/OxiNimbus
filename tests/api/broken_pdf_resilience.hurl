@@ -1,14 +1,12 @@
 # =============================================================
 # OxiCloud – resilience to a malformed PDF upload
 #
-# Server-side defense already exists: `text_extractor::extract_pdf`
-# wraps `pdf_extract::extract_text_from_mem` in `catch_unwind` and
-# a corresponding unit test (`corrupt_pdf_fails_terminally_instead_of_panicking`)
-# pins "panic → ExtractedText::Failed, not process crash". This
-# scenario is the integration pin on top: a malformed PDF
-# traversing the whole upload → store → retrieve → thumbnail-probe
-# chain must not take the server down, poison the file row, or
-# break downstream reads.
+# Documents are read for search in a helper process
+# (`document_reader.rs`), and `tests/document_text_helper.rs` pins
+# what comes back when that ends badly. This scenario is the
+# integration pin on top: a malformed PDF traversing the whole
+# upload → store → retrieve → thumbnail-probe chain must not take
+# the server down, poison the file row, or break downstream reads.
 #
 # What's exercised:
 #   - Upload path: multipart POST with a byte sequence that
@@ -21,11 +19,8 @@
 #     both false — not an error, "no thumbnail available").
 #     Must not try to decode the PDF content.
 #   - Search-index text extraction (fires async off the lifecycle
-#     hook): the extractor's `catch_unwind` guard swallows any
-#     pdf-extract panic and records `ExtractedText::Failed`. No
-#     visible failure here, but if the guard ever regresses the
-#     server will crash during this scenario rather than much
-#     later in production.
+#     hook): the helper reports a pdf-extract panic as
+#     `ExtractedText::Failed`. No visible failure here.
 #   - Name-based search: content extraction failing MUST NOT
 #     prevent FILENAME indexing. The file is renamed to a
 #     unique needle (`broken-pdf-needle-xyzzy-aaa.pdf`), and a
@@ -34,11 +29,20 @@
 #     indexing path (instead of being caught per-document),
 #     this search would return 0 results and the test would
 #     flag that regression immediately.
+#   - A PDF whose form draws itself: reading it ends the process
+#     that does. The server must still answer afterwards, and find
+#     the next file by its CONTENT, so its indexing worker is
+#     alive too.
 #
 # Fixture: `tests/fixtures/broken.pdf` — 430 bytes, starts with a
 # valid PDF-1.4 header, structurally malformed thereafter.
 # Preserved as a known-bad input so the resilience path has a
 # stable regression target.
+#
+# Fixture: `tests/fixtures/self-drawing.pdf` — one page, one form
+# XObject that draws itself, made by
+#   cargo test --features dev --test document_text_helper \
+#        write_the_fixture -- --ignored
 #
 # Prerequisites: setup.hurl must have run (admin user exists).
 #
@@ -183,8 +187,7 @@ header "Content-Length" == "{{file_size}}"
 # ─────────────────────────────────────────────────────────────
 # Step 8 – Name-based search. The real resilience assertion:
 # even though the PDF content extractor rejects the malformed
-# body (via the `catch_unwind` guard around `pdf_extract`), the
-# FILENAME path through the search index must still work.
+# body, the FILENAME path through the search index must still work.
 # Content-extraction failure MUST NOT prevent name indexing;
 # otherwise a broken-document upload would silently become
 # invisible in search.
@@ -207,7 +210,61 @@ body contains "{{file_id}}"
 
 
 # ─────────────────────────────────────────────────────────────
-# Step 9 – Cleanup. Standard teardown so re-runs or sibling
+# Step 9 – The self-drawing PDF, and a text file right behind it in
+# the indexing queue. The worker takes the queue in order, so when the
+# text is found the PDF has been read before it.
+# ─────────────────────────────────────────────────────────────
+POST {{base_url}}/api/files/upload
+Authorization: Bearer {{token}}
+[MultipartFormData]
+folder_id: {{folder_id}}
+file: file,fixtures/self-drawing.pdf; application/pdf
+
+HTTP 201
+[Captures]
+self_drawing_id: jsonpath "$.id"
+
+
+PUT {{base_url}}/webdav/hurl-broken-pdf/note.txt
+Authorization: Bearer {{token}}
+Content-Type: text/plain
+`the turnipledger comes after it`
+
+HTTP 201
+
+
+# Asked once, after a wait: an empty answer would stay in the search
+# cache.
+GET {{base_url}}/api/search?query=turnipledger
+Authorization: Bearer {{token}}
+[Options]
+delay: 4000ms
+
+HTTP 200
+[Asserts]
+jsonpath "$.items" count == 1
+jsonpath "$.items[0].resource.name" == "note.txt"
+
+
+# Found by its name, and still there to download.
+GET {{base_url}}/api/search?query=self-drawing
+Authorization: Bearer {{token}}
+
+HTTP 200
+[Asserts]
+body contains "{{self_drawing_id}}"
+
+
+GET {{base_url}}/api/files/{{self_drawing_id}}?inline=true
+Authorization: Bearer {{token}}
+
+HTTP 200
+[Asserts]
+header "Content-Type" == "application/pdf"
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 10 – Cleanup. Standard teardown so re-runs or sibling
 # scenarios don't see this folder lingering.
 # ─────────────────────────────────────────────────────────────
 DELETE {{base_url}}/api/folders/{{folder_id}}

@@ -22,9 +22,10 @@
 ///
 /// The OOXML trio stay separate variants although they share a container:
 /// their *text* lives in different entries (`word/document.xml` versus a
-/// workbook's shared strings versus slide parts), even though their *date*
+/// workbook's sheets versus slide parts), even though their *date*
 /// lives in the same `docProps/core.xml`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum DocumentFormat {
     Plain,
     Pdf,
