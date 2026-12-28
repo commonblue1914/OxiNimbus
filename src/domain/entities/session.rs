@@ -112,7 +112,24 @@ pub struct Session {
     /// on session rotation (silent refresh), so its resolution is
     /// capped at the access-token TTL. See `docs/plan/sessions.md`.
     last_seen_at: DateTime<Utc>,
+    /// The scope set this session's access tokens carry, as the wire
+    /// string (`oxicloud:files:ro`). `None` means EVERY scope, the same
+    /// rule as the token's `scope` claim: a browser session's ceiling is
+    /// everything, so it stores nothing.
+    ///
+    /// Stored on the row, not only in the first access token, because a
+    /// refresh mints the next token from the ROW. While this lived in the
+    /// token alone, a device sign-in approved for `files:ro` came back
+    /// from its first refresh with no `scope` claim, which reads as every
+    /// scope. Inherited across rotations and never widened; see
+    /// [`Self::renewal_scopes`].
+    scopes: Option<String>,
 }
+
+/// A session whose scope set cannot be established, so no token may be
+/// minted from it. See [`Session::renewal_scopes`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScopesUnknown;
 
 impl Session {
     /// Create a session for an ADMITTED account.
@@ -168,7 +185,23 @@ impl Session {
             dpop_jkt: None,
             origin,
             last_seen_at: now,
+            scopes: None,
         }
+    }
+
+    /// Limit the session to a scope set (wire string). Call at
+    /// construction for a credential minted below "everything" (the
+    /// device flow), and when rotating, to carry the parent's set over.
+    ///
+    /// Set once, like [`Self::with_dpop_jkt`]: this panics on a session
+    /// that already has a set, so a later call cannot quietly replace a
+    /// narrow set with a wide one.
+    pub fn with_scopes(mut self, scopes: String) -> Self {
+        if self.scopes.is_some() {
+            panic!("Session.scopes is immutable — call at construction time only");
+        }
+        self.scopes = Some(scopes);
+        self
     }
 
     /// Bind the session to a DPoP-Nonce browser keypair. Called by every
@@ -221,6 +254,7 @@ impl Session {
         origin: SessionOrigin,
         last_seen_at: DateTime<Utc>,
         last_seen_ip: Option<String>,
+        scopes: Option<String>,
     ) -> Self {
         Self {
             id,
@@ -238,6 +272,7 @@ impl Session {
             dpop_jkt,
             origin,
             last_seen_at,
+            scopes,
         }
     }
 
@@ -309,6 +344,31 @@ impl Session {
 
     pub fn last_seen_at(&self) -> DateTime<Utc> {
         self.last_seen_at
+    }
+
+    /// The stored scope set; `None` is every scope. Use
+    /// [`Self::renewal_scopes`] to mint a token.
+    pub fn scopes(&self) -> Option<&str> {
+        self.scopes.as_deref()
+    }
+
+    /// The scope set a token minted from this session must carry:
+    /// `Ok(None)` is every scope, `Ok(Some(_))` goes into the `scope`
+    /// claim as is.
+    ///
+    /// The one case that is refused: a DEVICE session with nothing
+    /// stored. The device flow's ceiling is below "everything"
+    /// (`CredentialKind::DeviceFlow.ceiling()`), so such a row was never
+    /// granted every scope. It predates the column, and what its user
+    /// approved went away with the `device_codes` row. Reading the
+    /// absence as "everything" is the fault this column closes, and any
+    /// narrower guess could still be more than was approved, so the
+    /// device signs in again.
+    pub fn renewal_scopes(&self) -> Result<Option<&str>, ScopesUnknown> {
+        match (self.origin, self.scopes.as_deref()) {
+            (SessionOrigin::Device, None) => Err(ScopesUnknown),
+            (_, scopes) => Ok(scopes),
+        }
     }
 }
 
@@ -383,8 +443,66 @@ mod tests {
             SessionOrigin::Unknown,
             Utc::now(),
             None,
+            None,
         );
         assert_eq!(s.dpop_jkt(), Some("thumbprint-xyz"));
+    }
+
+    fn device_session() -> Session {
+        Session::new(
+            &admitted(),
+            "refresh-token".to_string(),
+            None,
+            None,
+            30,
+            Uuid::new_v4(),
+            SessionOrigin::Device,
+        )
+    }
+
+    /// A browser session stores nothing and renews with every scope:
+    /// `None` is the claim's own spelling of "everything", and its
+    /// ceiling is everything.
+    #[test]
+    fn a_session_without_scopes_renews_with_every_scope() {
+        assert_eq!(fresh_session().scopes(), None);
+        assert_eq!(fresh_session().renewal_scopes(), Ok(None));
+    }
+
+    /// Regression pin: a device sign-in approved for `files:ro` renewed
+    /// into a token with every scope, because the set was only ever in
+    /// the first token. What renews must be exactly what was stored.
+    #[test]
+    fn a_limited_session_renews_with_exactly_its_stored_scopes() {
+        let s = device_session().with_scopes("oxicloud:files:ro".to_string());
+        assert_eq!(s.scopes(), Some("oxicloud:files:ro"));
+        assert_eq!(s.renewal_scopes(), Ok(Some("oxicloud:files:ro")));
+    }
+
+    /// The row written before the column existed: a device session with
+    /// nothing stored. The absence must NOT read as every scope here, as
+    /// it does for a browser session. That reading is the fault itself,
+    /// kept alive for every device connected before the fix.
+    #[test]
+    fn a_device_session_without_scopes_does_not_renew() {
+        assert_eq!(device_session().renewal_scopes(), Err(ScopesUnknown));
+    }
+
+    /// An EMPTY stored set is a set (it grants nothing), not an absent
+    /// one. Treating `Some("")` as `None` would turn "no areas" into
+    /// "all areas".
+    #[test]
+    fn an_empty_stored_set_is_not_an_absent_one() {
+        let s = device_session().with_scopes(String::new());
+        assert_eq!(s.renewal_scopes(), Ok(Some("")));
+    }
+
+    #[test]
+    #[should_panic(expected = "Session.scopes is immutable")]
+    fn with_scopes_cannot_replace_a_set() {
+        device_session()
+            .with_scopes("oxicloud:files:ro".to_string())
+            .with_scopes("oxicloud:files:rw".to_string());
     }
 
     #[test]

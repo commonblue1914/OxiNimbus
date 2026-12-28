@@ -289,7 +289,11 @@ impl DeviceAuthService {
             self.token_service.refresh_token_expiry_days(),
             Uuid::new_v4(),
             crate::domain::entities::session::SessionOrigin::Device,
-        );
+        )
+        // On the session row as well as in the first token: the next
+        // token is minted from the row at refresh, long after `poll()`
+        // deleted the device code that held the approval.
+        .with_scopes(dc.scopes().to_string());
         // The device code's STORED scope set — already narrowed to the
         // device-flow ceiling at `authorize`, so this freezes into the
         // token exactly what the user saw and approved on the consent
@@ -600,10 +604,9 @@ impl DevicePollError {
 /// absence is the point:
 ///
 /// * `scopes` — recorded on the `device_codes` row, which `poll()`
-///   deletes once the tokens are collected, so a connected device's
-///   approved scopes are not retrievable. They are also not enforced
-///   yet (`scope-gates.md`); the field returns when a session carries a
-///   `ScopeSet` and the value is real.
+///   deletes once the tokens are collected. The session row now keeps
+///   the approved set (`auth.sessions.scopes`, read at every refresh),
+///   so the field can return from there; it is not projected yet.
 /// * `authorized_at` — would duplicate `created_at`, since the session
 ///   row IS created at the moment of approval. The device's own earlier
 ///   request time lived on the deleted row.

@@ -335,6 +335,7 @@ mod tests {
             crate::domain::entities::session::SessionOrigin::Oidc,
             Utc::now(),
             None,
+            None,
         )
     }
 
@@ -537,6 +538,7 @@ mod tests {
             SessionOrigin::Password,
             stale,
             None,
+            None,
         );
         let dto = SessionSummaryDto::from(s);
         assert!(!dto.is_online, "1h-idle session must not be online");
@@ -581,6 +583,7 @@ mod tests {
             SessionOrigin::Password,
             Utc::now(), // last_seen_at fresh
             None,
+            None,
         );
         let dto = SessionSummaryDto::from(s);
         assert!(!dto.is_active, "expired session is not active");
@@ -619,6 +622,7 @@ mod tests {
             None,
             crate::domain::entities::session::SessionOrigin::Unknown,
             past,
+            None,
             None,
         );
         let dto = SessionSummaryDto::from(s);
