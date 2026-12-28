@@ -12,7 +12,7 @@ use crate::infrastructure::repositories::pg::SettingsPgRepository;
 use crate::infrastructure::services::oidc_service::OidcService;
 
 /// Env var → admin-panel field it pins.
-const OIDC_ENV_FIELDS: [(&str, &str); 10] = [
+const OIDC_ENV_FIELDS: [(&str, &str); 12] = [
     ("OXICLOUD_OIDC_ENABLED", "enabled"),
     ("OXICLOUD_OIDC_ISSUER_URL", "issuer_url"),
     ("OXICLOUD_OIDC_CLIENT_ID", "client_id"),
@@ -24,6 +24,8 @@ const OIDC_ENV_FIELDS: [(&str, &str); 10] = [
         "auto_link_email_match",
     ),
     ("OXICLOUD_OIDC_ADMIN_GROUPS", "admin_groups"),
+    ("OXICLOUD_OIDC_REQUIRED_GROUPS", "required_groups"),
+    ("OXICLOUD_OIDC_GROUPS_CLAIM", "groups_claim"),
     (
         "OXICLOUD_OIDC_DISABLE_PASSWORD_LOGIN",
         "disable_password_login",
@@ -105,6 +107,12 @@ impl AdminSettingsService {
         if std::env::var("OXICLOUD_OIDC_ADMIN_GROUPS").is_ok() {
             config.admin_groups = e.admin_groups.clone();
         }
+        if std::env::var("OXICLOUD_OIDC_REQUIRED_GROUPS").is_ok() {
+            config.required_groups = e.required_groups.clone();
+        }
+        if std::env::var("OXICLOUD_OIDC_GROUPS_CLAIM").is_ok() {
+            config.groups_claim = e.groups_claim.clone();
+        }
         if std::env::var("OXICLOUD_OIDC_DISABLE_PASSWORD_LOGIN").is_ok() {
             config.disable_password_login = e.disable_password_login;
         }
@@ -140,6 +148,18 @@ impl AdminSettingsService {
                 .get("oidc.admin_groups")
                 .cloned()
                 .unwrap_or(d.admin_groups),
+            required_groups: db
+                .get("oidc.required_groups")
+                .cloned()
+                .unwrap_or(d.required_groups),
+            // A blank claim name would read no groups at all, which with a
+            // required group set refuses every sign-in; fall back to the
+            // default instead, as the env parser does.
+            groups_claim: db
+                .get("oidc.groups_claim")
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+                .unwrap_or(d.groups_claim),
             disable_password_login: db
                 .get("oidc.disable_password_login")
                 .and_then(|v| v.parse().ok())
@@ -195,6 +215,8 @@ impl AdminSettingsService {
             scopes: effective.scopes,
             auto_provision: effective.auto_provision,
             admin_groups: effective.admin_groups,
+            required_groups: effective.required_groups,
+            groups_claim: effective.groups_claim,
             disable_password_login: effective.disable_password_login,
             provider_name: effective.provider_name,
             callback_url,
@@ -221,6 +243,8 @@ impl AdminSettingsService {
             "scopes" => text(&dto.scopes, &e.scopes),
             "auto_provision" => dto.auto_provision.is_some_and(|v| v != e.auto_provision),
             "admin_groups" => text(&dto.admin_groups, &e.admin_groups),
+            "required_groups" => text(&dto.required_groups, &e.required_groups),
+            "groups_claim" => text(&dto.groups_claim, &e.groups_claim),
             "disable_password_login" => dto
                 .disable_password_login
                 .is_some_and(|v| v != e.disable_password_login),
@@ -282,6 +306,16 @@ impl AdminSettingsService {
         if let Some(ref v) = dto.admin_groups {
             self.settings_repo
                 .set("oidc.admin_groups", v, cat, false, by)
+                .await?;
+        }
+        if let Some(ref v) = dto.required_groups {
+            self.settings_repo
+                .set("oidc.required_groups", v, cat, false, by)
+                .await?;
+        }
+        if let Some(ref v) = dto.groups_claim {
+            self.settings_repo
+                .set("oidc.groups_claim", v.trim(), cat, false, by)
                 .await?;
         }
         if let Some(v) = dto.disable_password_login {

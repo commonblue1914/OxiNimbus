@@ -74,6 +74,18 @@ const TEST_USER_NO_PICTURE_USERNAME = 'oidcnopicture';
 // every Authentik/Keycloak/Entra deployment uses to map IdP groups to
 // app roles.
 const TEST_USER_GROUPS = ['admin-users'];
+// The third fixture: an identity this OP signs in happily but that holds
+// none of the groups OxiCloud is told to require — the person
+// `OXICLOUD_OIDC_REQUIRED_GROUPS` exists to keep out
+// (required_groups.hurl). Its own email and username for the same reason
+// as the no-picture fixture above. It carries a flat `groups` claim AND a
+// nested `realm_access.roles` one, the shape Keycloak uses for realm
+// roles, so the suite can point OxiCloud's group claim at either.
+const TEST_USER_SUB_OUTSIDE = 'sub-user-outside-groups';
+const TEST_USER_OUTSIDE_EMAIL = 'oidc-outside@example.com';
+const TEST_USER_OUTSIDE_USERNAME = 'oidcoutside';
+const TEST_USER_OUTSIDE_GROUPS = ['outside-team'];
+const TEST_USER_OUTSIDE_REALM_ROLES = ['nested-role'];
 
 // OxiCloud's base URL — derived from the callback URI so run.sh only
 // has one place (test.env) to change the port. Used by the BCL control
@@ -250,6 +262,7 @@ const configuration = {
       'preferred_username',
       'picture',
       'groups',
+      'realm_access',
     ],
   },
 
@@ -265,6 +278,19 @@ const configuration = {
         // Which of the two fixtures is signing in. Everything that must
         // be unique per account keys off this.
         const noPicture = currentSub === TEST_USER_SUB_NO_PICTURE;
+        if (currentSub === TEST_USER_SUB_OUTSIDE) {
+          return {
+            sub: currentSub,
+            email: emailOverride ?? TEST_USER_OUTSIDE_EMAIL,
+            email_verified: emailVerifiedState,
+            name: 'OIDC Outside User',
+            given_name: 'OIDC',
+            family_name: 'Outside',
+            preferred_username: TEST_USER_OUTSIDE_USERNAME,
+            groups: TEST_USER_OUTSIDE_GROUPS,
+            realm_access: { roles: TEST_USER_OUTSIDE_REALM_ROLES },
+          };
+        }
         return {
           sub: currentSub,
           email:

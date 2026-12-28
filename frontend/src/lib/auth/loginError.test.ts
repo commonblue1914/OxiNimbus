@@ -38,6 +38,17 @@ describe('loginErrorMessage', () => {
 		expect(msg).toMatch(/administrator/i);
 	});
 
+	// Required-group gate (OXICLOUD_OIDC_REQUIRED_GROUPS). Without its own
+	// case this key fell to the generic "please try again", which sends a
+	// person who lacks the group round the same refusal for ever; the copy
+	// has to say that access is the problem and who can grant it.
+	it('not_permitted → not allowed + ask the administrator', () => {
+		const msg = loginErrorMessage('not_permitted');
+		expect(msg).toMatch(/allowed/i);
+		expect(msg).toMatch(/administrator/i);
+		expect(msg).not.toBe(loginErrorMessage('some_unknown_key'));
+	});
+
 	// ── Auto-link refusals (docs/plan/oidc-account-linking.md § Auto-link)
 	it('auto_link_disabled → server-policy explanation', () => {
 		expect(loginErrorMessage('auto_link_disabled')).toMatch(/auto-link/i);

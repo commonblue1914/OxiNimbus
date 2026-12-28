@@ -1997,6 +1997,9 @@ pub async fn oidc_callback(
             let key = match reason {
                 "idp_asserts_unverified" => "email_not_verified_at_idp",
                 "claim_absent_and_required" => "email_verification_required",
+                // `OXICLOUD_OIDC_REQUIRED_GROUPS`: signed in at the IdP,
+                // but holds none of the groups this server admits.
+                "missing_required_group" => "not_permitted",
                 // Future-proof fallback — a new backend reason without an
                 // explicit map here lands on the generic bucket rather
                 // than silently 200'ing the user through.
