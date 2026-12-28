@@ -916,6 +916,7 @@ SHELL_CHECKS=(
   "$API_DIR/thumb_import_check.sh"
   "$API_DIR/drive_protection_check.sh"
   "$API_DIR/vault_drives_check.sh"
+  "$API_DIR/vault_sharing_check.sh"
   "$API_DIR/rechunk_legacy_check.sh"
   "$API_DIR/storage_cleanup_check.sh"
   "$API_DIR/rt_bus_check.sh"
@@ -993,6 +994,9 @@ selected drive_protection_check && bash "$API_DIR/drive_protection_check.sh"
 # Personal vaults: the doors for what is inside a client-encrypted drive.
 # Here for the same two reasons as the check above.
 selected vault_drives_check && bash "$API_DIR/vault_drives_check.sh"
+
+# Shared vaults: members, their copies of the key, replacing it, leaving.
+selected vault_sharing_check && bash "$API_DIR/vault_sharing_check.sh"
 
 # `backend_rechunk`: manufactures a pre-CDC whole-file blob (which no API can
 # create on a current build) and asserts the job converts it to real chunks

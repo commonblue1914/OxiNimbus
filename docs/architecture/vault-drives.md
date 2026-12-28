@@ -8,8 +8,8 @@ This page is the third step of [the plan](../plan/vault-e2ee.md). The
 first is the boundary around such a drive
 ([Drive Protection](./drive-protection.md)); the second is the key set
 each person holds ([Vault Keys](./vault-keys.md)). This step is a
-**personal** vault: one person, their own files. Sharing a vault with
-other people is the next step and is not built.
+vault itself: its key, names and files. Other people in a vault are the
+step after it: [Vault Sharing](./vault-sharing.md).
 
 ## The rule
 
@@ -269,8 +269,6 @@ item to another place, or swap two items.
 
 ## Not built
 
-- Sharing a vault, changing its key when a member leaves, and checking
-  another person's key (the next step of the plan).
 - Renaming a vault.
 - Upload in pieces, and encrypting a file without holding it in memory.
 - An organization recovery key (planned as optional and off by default).

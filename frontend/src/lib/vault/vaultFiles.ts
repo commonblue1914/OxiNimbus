@@ -28,6 +28,12 @@ import {
 } from '$lib/api/endpoints/vaultDrives';
 import { VaultLockedError, vaultCall } from './vaultClient';
 import { VaultError } from './vaultErrors';
+import {
+	PersonHasNoKeyError,
+	PersonKeyChangedError,
+	openVaultKey,
+	type VaultRole
+} from './vaultPeople';
 import type { VaultMeta } from './vaultDriveCrypto';
 
 /** A vault whose key is open in the worker. */
@@ -40,13 +46,21 @@ export interface Vault {
 	usedBytes: number;
 	quotaBytes: number | null;
 	createdAt: string;
+	/** What the signed-in person may do here. */
+	role: VaultRole;
+	/** Somebody who held the key lost access. An owner replaces the key. */
+	rotationDue: boolean;
 }
 
 /** A vault in the list whose key could not be opened here. */
 export interface ClosedVault {
 	driveId: string;
 	createdAt: string;
-	/** A `VaultError` code, or `failed`. */
+	/**
+	 * A `VaultError` code, `failed`, or: `key_changed` (the person who
+	 * shared it now has another key than the one seen before),
+	 * `sharer_gone` (their key can no longer be looked up).
+	 */
 	problem: string;
 }
 
@@ -68,15 +82,13 @@ function newId(): string {
 	return crypto.randomUUID();
 }
 
+function roleOf(dto: VaultDriveDto): VaultRole {
+	// A role the vault doors do not hand out reads as the least one.
+	return dto.role === 'owner' || dto.role === 'editor' ? dto.role : 'viewer';
+}
+
 async function openVault(dto: VaultDriveDto): Promise<Vault> {
-	await vaultCall({
-		op: 'driveOpen',
-		driveId: dto.drive_id,
-		keyVersion: dto.key_version,
-		wrap: dto.wrap,
-		signature: dto.signature,
-		wrappedBy: dto.wrapped_by
-	});
+	await openVaultKey(dto);
 	const opened = await vaultCall({
 		op: 'metaOpen',
 		driveId: dto.drive_id,
@@ -89,7 +101,9 @@ async function openVault(dto: VaultDriveDto): Promise<Vault> {
 		name: opened.metas[0]?.name ?? null,
 		usedBytes: dto.used_bytes,
 		quotaBytes: dto.quota_bytes ?? null,
-		createdAt: dto.created_at
+		createdAt: dto.created_at,
+		role: roleOf(dto),
+		rotationDue: dto.rotation_due
 	};
 }
 
@@ -111,7 +125,14 @@ export async function listVaults(): Promise<{ open: Vault[]; closed: ClosedVault
 			closed.push({
 				driveId: dto.drive_id,
 				createdAt: dto.created_at,
-				problem: e instanceof VaultError ? e.code : 'failed'
+				problem:
+					e instanceof PersonKeyChangedError
+						? 'key_changed'
+						: e instanceof PersonHasNoKeyError
+							? 'sharer_gone'
+							: e instanceof VaultError
+								? e.code
+								: 'failed'
 			});
 		}
 	}
@@ -135,7 +156,9 @@ export async function createVault(name: string): Promise<Vault> {
 		name,
 		usedBytes: dto.used_bytes,
 		quotaBytes: dto.quota_bytes ?? null,
-		createdAt: dto.created_at
+		createdAt: dto.created_at,
+		role: 'owner',
+		rotationDue: false
 	};
 }
 
@@ -167,7 +190,9 @@ export async function listFolder(vault: Vault, folderId: string): Promise<VaultE
 				// item is in: a name opens only where it was put.
 				parentId: folderId
 			},
-			encMeta: d.enc_meta as string
+			encMeta: d.enc_meta as string,
+			// Sealed under the key the vault had when it was last written.
+			keyVersion: d.key_version ?? undefined
 		}))
 	});
 	const metas = new Map(readable.map((d, i) => [d.id, opened.metas[i]]));

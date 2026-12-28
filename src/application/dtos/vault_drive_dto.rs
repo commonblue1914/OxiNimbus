@@ -48,6 +48,25 @@ pub struct VaultDriveDto {
     pub quota_bytes: Option<i64>,
     pub used_bytes: i64,
     pub created_at: DateTime<Utc>,
+    /// The caller's role in the vault: `owner`, `editor` or `viewer`.
+    pub role: String,
+    /// Somebody who held this vault's key lost access. An owner's browser
+    /// replaces the key; for everybody else this is information.
+    pub rotation_due: bool,
+    /// Earlier keys, newest first. Each opens with the key one version
+    /// above it, so a member who holds the current key reaches all of
+    /// them. Empty until a key has been replaced.
+    pub key_history: Vec<VaultKeyHistoryDto>,
+}
+
+/// An earlier vault key, sealed in the browser under the key that
+/// replaced it.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VaultKeyHistoryDto {
+    /// The version of the key inside.
+    pub key_version: i32,
+    /// Base64, 61 bytes.
+    pub sealed: String,
 }
 
 /// `POST /api/vault/folders`.
@@ -108,4 +127,119 @@ pub struct UploadVaultFileQuery {
     pub id: Uuid,
     pub parent_id: Uuid,
     pub key_version: i32,
+}
+
+/// The public halves of a person's vault key set
+/// (`GET /api/vault/people/{user_id}/keys`).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VaultPersonKeysDto {
+    pub user_id: Uuid,
+    pub username: String,
+    pub format: i16,
+    /// Base64: the X25519 and ML-KEM public keys.
+    pub kem_public: String,
+    /// Base64, 32 bytes: the Ed25519 public key.
+    pub sig_public: String,
+    /// Base64, 64 bytes: the person's signature tying the two together.
+    /// The browser checks it; the server cannot make one.
+    pub key_proof: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VaultMemberDto {
+    pub user_id: Uuid,
+    pub username: String,
+    /// `owner`, `editor` or `viewer`.
+    pub role: String,
+    /// `false`: listed, but holds no copy of the current key and can open
+    /// nothing until an owner hands it over.
+    pub has_key: bool,
+}
+
+/// `GET /api/vault/drives/{id}/members`.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VaultMembersDto {
+    pub members: Vec<VaultMemberDto>,
+    pub rotation_due: bool,
+}
+
+/// `POST /api/vault/drives/{id}/members`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AddVaultMemberDto {
+    pub user_id: Uuid,
+    /// `owner`, `editor` or `viewer`.
+    pub role: String,
+    /// The vault's key version the wrap was made for. Refused when the
+    /// key was replaced in the meantime.
+    pub key_version: i32,
+    /// Base64: the vault key wrapped to this person's public key.
+    pub wrap: String,
+    /// Base64, 64 bytes: the caller's signature over the wrap.
+    pub signature: String,
+}
+
+/// `PATCH /api/vault/drives/{id}/members/{user_id}`.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetVaultMemberRoleDto {
+    /// `owner`, `editor` or `viewer`.
+    pub role: String,
+}
+
+/// One member's copy of a new vault key.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VaultMemberWrapDto {
+    pub user_id: Uuid,
+    pub wrap: String,
+    pub signature: String,
+}
+
+/// `POST /api/vault/drives/{id}/key`: replace the vault's key.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RotateVaultKeyDto {
+    /// The new version: the current one plus one.
+    pub key_version: i32,
+    /// Base64: the vault's name, sealed again under the new key.
+    pub enc_meta: String,
+    /// Base64, 61 bytes: the key being replaced, sealed under the new one.
+    pub previous_key: String,
+    /// The new key for every person who keeps access, the caller
+    /// included. A member left out stays listed without a key.
+    pub wraps: Vec<VaultMemberWrapDto>,
+    /// Present: this person is taken out of the vault in the same step.
+    #[serde(default)]
+    #[schema(nullable)]
+    pub remove: Option<Uuid>,
+}
+
+/// What the caller recorded about another person's public key
+/// (`GET /api/vault/pins`, `PUT /api/vault/pins/{subject_id}`).
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct VaultKeyPinDto {
+    pub subject_id: Uuid,
+    /// Base64, 32 bytes: SHA-256 over the subject's public halves.
+    pub key_hash: String,
+    /// Base64, 64 bytes: the caller's own signature. The browser checks
+    /// it and ignores a pin it did not sign.
+    pub signature: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PutVaultKeyPinDto {
+    pub key_hash: String,
+    pub signature: String,
+}
+
+/// `PUT /api/vault/drives/{id}/own-key`: the caller's copy of the vault
+/// key, wrapped again by the caller.
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AdoptVaultKeyDto {
+    pub key_version: i32,
+    pub wrap: String,
+    pub signature: String,
 }

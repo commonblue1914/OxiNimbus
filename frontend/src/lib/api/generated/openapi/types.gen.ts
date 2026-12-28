@@ -129,6 +129,30 @@ export type AddTracksDto = {
 };
 
 /**
+ * `POST /api/vault/drives/{id}/members`.
+ */
+export type AddVaultMemberDto = {
+    /**
+     * The vault's key version the wrap was made for. Refused when the
+     * key was replaced in the meantime.
+     */
+    key_version: number;
+    /**
+     * `owner`, `editor` or `viewer`.
+     */
+    role: string;
+    /**
+     * Base64, 64 bytes: the caller's signature over the wrap.
+     */
+    signature: string;
+    user_id: string;
+    /**
+     * Base64: the vault key wrapped to this person's public key.
+     */
+    wrap: string;
+};
+
+/**
  * Address book entry with `is_readonly` and `is_system` flags.
  */
 export type AddressBookResponse = {
@@ -224,6 +248,16 @@ export type AdminUsersPageResponse = {
     offset: number;
     total: number;
     users: Array<FullUserDto>;
+};
+
+/**
+ * `PUT /api/vault/drives/{id}/own-key`: the caller's copy of the vault
+ * key, wrapped again by the caller.
+ */
+export type AdoptVaultKeyDto = {
+    key_version: number;
+    signature: string;
+    wrap: string;
 };
 
 /**
@@ -6789,6 +6823,11 @@ export type PublicUserDto = {
     username?: string | null;
 };
 
+export type PutVaultKeyPinDto = {
+    key_hash: string;
+    signature: string;
+};
+
 /**
  * An upload the scanner refused, kept for the organization's
  * administrators to release or delete.
@@ -7114,6 +7153,33 @@ export type RestoreFromTrashRequest = {
  * a 422 on POST/PUT, which surfaces the upgrade cleanly.
  */
 export type RoleDto = 'viewer' | 'commenter' | 'contributor' | 'editor' | 'owner' | 'secure_viewer';
+
+/**
+ * `POST /api/vault/drives/{id}/key`: replace the vault's key.
+ */
+export type RotateVaultKeyDto = {
+    /**
+     * Base64: the vault's name, sealed again under the new key.
+     */
+    enc_meta: string;
+    /**
+     * The new version: the current one plus one.
+     */
+    key_version: number;
+    /**
+     * Base64, 61 bytes: the key being replaced, sealed under the new one.
+     */
+    previous_key: string;
+    /**
+     * Present: this person is taken out of the vault in the same step.
+     */
+    remove?: string | null;
+    /**
+     * The new key for every person who keeps access, the caller
+     * included. A member left out stays listed without a key.
+     */
+    wraps: Array<VaultMemberWrapDto>;
+};
 
 /**
  * Mirror of the `TEXT` values allowed in `jobs.recoverable_runs.status`.
@@ -8267,6 +8333,16 @@ export type SetTenantQuotaDto = {
      * lifts the quota (unlimited); a negative number is refused.
      */
     quota_bytes?: number | null;
+};
+
+/**
+ * `PATCH /api/vault/drives/{id}/members/{user_id}`.
+ */
+export type SetVaultMemberRoleDto = {
+    /**
+     * `owner`, `editor` or `viewer`.
+     */
+    role: string;
 };
 
 /**
@@ -9513,6 +9589,12 @@ export type VaultDriveDto = {
     enc_meta: string;
     format: number;
     /**
+     * Earlier keys, newest first. Each opens with the key one version
+     * above it, so a member who holds the current key reaches all of
+     * them. Empty until a key has been replaced.
+     */
+    key_history: Array<VaultKeyHistoryDto>;
+    /**
      * The key version new items are written under.
      */
     key_version: number;
@@ -9521,9 +9603,18 @@ export type VaultDriveDto = {
      */
     quota_bytes?: number | null;
     /**
+     * The caller's role in the vault: `owner`, `editor` or `viewer`.
+     */
+    role: string;
+    /**
      * The vault's top folder: list it to see what is inside.
      */
     root_folder_id: string;
+    /**
+     * Somebody who held this vault's key lost access. An owner's browser
+     * replaces the key; for everybody else this is information.
+     */
+    rotation_due: boolean;
     signature: string;
     used_bytes: number;
     /**
@@ -9582,6 +9673,38 @@ export type VaultKdfDto = {
      * Argon2id lanes. Absent for `hkdf-sha256`.
      */
     parallelism?: number | null;
+};
+
+/**
+ * An earlier vault key, sealed in the browser under the key that
+ * replaced it.
+ */
+export type VaultKeyHistoryDto = {
+    /**
+     * The version of the key inside.
+     */
+    key_version: number;
+    /**
+     * Base64, 61 bytes.
+     */
+    sealed: string;
+};
+
+/**
+ * What the caller recorded about another person's public key
+ * (`GET /api/vault/pins`, `PUT /api/vault/pins/{subject_id}`).
+ */
+export type VaultKeyPinDto = {
+    /**
+     * Base64, 32 bytes: SHA-256 over the subject's public halves.
+     */
+    key_hash: string;
+    /**
+     * Base64, 64 bytes: the caller's own signature. The browser checks
+     * it and ignores a pin it did not sign.
+     */
+    signature: string;
+    subject_id: string;
 };
 
 /**
@@ -9644,6 +9767,60 @@ export type VaultKeysDto = {
      */
     wrapped_private: string;
     wraps: Array<VaultKeyWrapDto>;
+};
+
+export type VaultMemberDto = {
+    /**
+     * `false`: listed, but holds no copy of the current key and can open
+     * nothing until an owner hands it over.
+     */
+    has_key: boolean;
+    /**
+     * `owner`, `editor` or `viewer`.
+     */
+    role: string;
+    user_id: string;
+    username: string;
+};
+
+/**
+ * One member's copy of a new vault key.
+ */
+export type VaultMemberWrapDto = {
+    signature: string;
+    user_id: string;
+    wrap: string;
+};
+
+/**
+ * `GET /api/vault/drives/{id}/members`.
+ */
+export type VaultMembersDto = {
+    members: Array<VaultMemberDto>;
+    rotation_due: boolean;
+};
+
+/**
+ * The public halves of a person's vault key set
+ * (`GET /api/vault/people/{user_id}/keys`).
+ */
+export type VaultPersonKeysDto = {
+    format: number;
+    /**
+     * Base64: the X25519 and ML-KEM public keys.
+     */
+    kem_public: string;
+    /**
+     * Base64, 64 bytes: the person's signature tying the two together.
+     * The browser checks it; the server cannot make one.
+     */
+    key_proof: string;
+    /**
+     * Base64, 32 bytes: the Ed25519 public key.
+     */
+    sig_public: string;
+    user_id: string;
+    username: string;
 };
 
 /**
@@ -23416,6 +23593,234 @@ export type CreateVaultDriveResponses = {
 
 export type CreateVaultDriveResponse = CreateVaultDriveResponses[keyof CreateVaultDriveResponses];
 
+export type RotateVaultKeyData = {
+    body: RotateVaultKeyDto;
+    path: {
+        /**
+         * A vault
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/drives/{id}/key';
+};
+
+export type RotateVaultKeyErrors = {
+    /**
+     * A field has the wrong size or format, the version is not the next one, a copy is for somebody who is not a member, the caller's own copy is missing, the vault would have no active owner, or the caller holds no copy of the key
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such vault for the caller, the caller is not an owner, the person to remove is not a member, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type RotateVaultKeyError = RotateVaultKeyErrors[keyof RotateVaultKeyErrors];
+
+export type RotateVaultKeyResponses = {
+    /**
+     * The vault has a new key. Every copy of the old one is gone from the server, and the person named in `remove` is no longer a member
+     */
+    204: void;
+};
+
+export type RotateVaultKeyResponse = RotateVaultKeyResponses[keyof RotateVaultKeyResponses];
+
+export type LeaveVaultData = {
+    body?: never;
+    path: {
+        /**
+         * A vault
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/drives/{id}/leave';
+};
+
+export type LeaveVaultErrors = {
+    /**
+     * The caller is the vault's only active owner
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such vault for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type LeaveVaultError = LeaveVaultErrors[keyof LeaveVaultErrors];
+
+export type LeaveVaultResponses = {
+    /**
+     * The caller is no longer a member. The vault is marked for a new key
+     */
+    204: void;
+};
+
+export type LeaveVaultResponse = LeaveVaultResponses[keyof LeaveVaultResponses];
+
+export type ListVaultMembersData = {
+    body?: never;
+    path: {
+        /**
+         * A vault
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/drives/{id}/members';
+};
+
+export type ListVaultMembersErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such vault for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListVaultMembersError = ListVaultMembersErrors[keyof ListVaultMembersErrors];
+
+export type ListVaultMembersResponses = {
+    /**
+     * The people in the vault
+     */
+    200: VaultMembersDto;
+};
+
+export type ListVaultMembersResponse = ListVaultMembersResponses[keyof ListVaultMembersResponses];
+
+export type AddVaultMemberData = {
+    body: AddVaultMemberDto;
+    path: {
+        /**
+         * A vault
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/drives/{id}/members';
+};
+
+export type AddVaultMemberErrors = {
+    /**
+     * A field has the wrong size or format, the person has no vault key set or is a guest, the key was replaced in the meantime, or the caller holds no copy of the key
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such vault for the caller, the caller is not an owner, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type AddVaultMemberError = AddVaultMemberErrors[keyof AddVaultMemberErrors];
+
+export type AddVaultMemberResponses = {
+    /**
+     * The person is a member and holds a copy of the key
+     */
+    204: void;
+};
+
+export type AddVaultMemberResponse = AddVaultMemberResponses[keyof AddVaultMemberResponses];
+
+export type SetVaultMemberRoleData = {
+    body: SetVaultMemberRoleDto;
+    path: {
+        /**
+         * A vault
+         */
+        id: string;
+        /**
+         * A member
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/vault/drives/{id}/members/{user_id}';
+};
+
+export type SetVaultMemberRoleErrors = {
+    /**
+     * Unknown role, the vault would have no active owner, or the caller holds no copy of the key
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such vault or member for the caller, the caller is not an owner, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type SetVaultMemberRoleError = SetVaultMemberRoleErrors[keyof SetVaultMemberRoleErrors];
+
+export type SetVaultMemberRoleResponses = {
+    /**
+     * Role changed
+     */
+    204: void;
+};
+
+export type SetVaultMemberRoleResponse = SetVaultMemberRoleResponses[keyof SetVaultMemberRoleResponses];
+
+export type AdoptVaultKeyData = {
+    body: AdoptVaultKeyDto;
+    path: {
+        /**
+         * A vault
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/vault/drives/{id}/own-key';
+};
+
+export type AdoptVaultKeyErrors = {
+    /**
+     * A field has the wrong size or format, or the caller holds no copy of the key at that version
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such vault for the caller, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type AdoptVaultKeyError = AdoptVaultKeyErrors[keyof AdoptVaultKeyErrors];
+
+export type AdoptVaultKeyResponses = {
+    /**
+     * The caller's copy of the key is now one the caller made and signed
+     */
+    204: void;
+};
+
+export type AdoptVaultKeyResponse = AdoptVaultKeyResponses[keyof AdoptVaultKeyResponses];
+
 export type UploadVaultFileData = {
     /**
      * The file, encrypted in the browser in the vault file layout: a 112-byte header naming the vault, the file id and the key version, then the encrypted chunks
@@ -23782,6 +24187,107 @@ export type ReplaceVaultKeyWrapResponses = {
 };
 
 export type ReplaceVaultKeyWrapResponse = ReplaceVaultKeyWrapResponses[keyof ReplaceVaultKeyWrapResponses];
+
+export type GetVaultPersonKeysData = {
+    body?: never;
+    path: {
+        /**
+         * A person of the caller's organization
+         */
+        user_id: string;
+    };
+    query?: never;
+    url: '/api/vault/people/{user_id}/keys';
+};
+
+export type GetVaultPersonKeysErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such person, they have no vault key set, the caller is a guest, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type GetVaultPersonKeysError = GetVaultPersonKeysErrors[keyof GetVaultPersonKeysErrors];
+
+export type GetVaultPersonKeysResponses = {
+    /**
+     * The person's public keys. The browser checks `key_proof` and compares the key with the one it saw before
+     */
+    200: VaultPersonKeysDto;
+};
+
+export type GetVaultPersonKeysResponse = GetVaultPersonKeysResponses[keyof GetVaultPersonKeysResponses];
+
+export type ListVaultKeyPinsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/vault/pins';
+};
+
+export type ListVaultKeyPinsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type ListVaultKeyPinsError = ListVaultKeyPinsErrors[keyof ListVaultKeyPinsErrors];
+
+export type ListVaultKeyPinsResponses = {
+    /**
+     * The public keys the caller has seen for other people, each signed by the caller
+     */
+    200: Array<VaultKeyPinDto>;
+};
+
+export type ListVaultKeyPinsResponse = ListVaultKeyPinsResponses[keyof ListVaultKeyPinsResponses];
+
+export type PutVaultKeyPinData = {
+    body: PutVaultKeyPinDto;
+    path: {
+        /**
+         * The person whose key was seen
+         */
+        subject_id: string;
+    };
+    query?: never;
+    url: '/api/vault/pins/{subject_id}';
+};
+
+export type PutVaultKeyPinErrors = {
+    /**
+     * A field has the wrong size or format
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * No such person, the caller is a guest, or vaults are off on this server
+     */
+    404: ApiErrorBody;
+};
+
+export type PutVaultKeyPinError = PutVaultKeyPinErrors[keyof PutVaultKeyPinErrors];
+
+export type PutVaultKeyPinResponses = {
+    /**
+     * Recorded
+     */
+    204: void;
+};
+
+export type PutVaultKeyPinResponse = PutVaultKeyPinResponses[keyof PutVaultKeyPinResponses];
 
 export type GetVaultStatusData = {
     body?: never;

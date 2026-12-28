@@ -11,19 +11,35 @@
 import { apiErrorFromResponse, apiFetch, apiJson } from '$lib/api/client';
 import { getCsrfHeaders } from '$lib/api/csrf';
 import type {
+	AddVaultMemberDto,
+	AdoptVaultKeyDto,
 	CreateVaultDriveDto,
 	CreateVaultFolderDto,
+	PutVaultKeyPinDto,
+	RotateVaultKeyDto,
 	UpdateVaultItemDto,
 	VaultDriveDto,
-	VaultItemDto
+	VaultItemDto,
+	VaultKeyPinDto,
+	VaultMemberDto,
+	VaultMembersDto,
+	VaultPersonKeysDto
 } from '$lib/api/generated/openapi/types.gen';
 
 export type {
+	AddVaultMemberDto,
+	AdoptVaultKeyDto,
 	CreateVaultDriveDto,
 	CreateVaultFolderDto,
+	PutVaultKeyPinDto,
+	RotateVaultKeyDto,
 	UpdateVaultItemDto,
 	VaultDriveDto,
-	VaultItemDto
+	VaultItemDto,
+	VaultKeyPinDto,
+	VaultMemberDto,
+	VaultMembersDto,
+	VaultPersonKeysDto
 };
 
 export type VaultItemKind = 'file' | 'folder';
@@ -121,4 +137,68 @@ export async function deleteVaultItem(kind: VaultItemKind, id: string): Promise<
 		headers: getCsrfHeaders()
 	});
 	if (!res.ok) throw await apiErrorFromResponse(res);
+}
+
+// ── people in a vault ───────────────────────────────────────────────────
+// What is done with these, and what is checked before: `lib/vault/vaultPeople.ts`.
+
+async function sendEmpty(url: string, method: string): Promise<void> {
+	const res = await apiFetch(url, {
+		method,
+		credentials: 'same-origin',
+		headers: getCsrfHeaders()
+	});
+	if (!res.ok) throw await apiErrorFromResponse(res);
+}
+
+const drive = (driveId: string) => `${BASE}/drives/${encodeURIComponent(driveId)}`;
+
+/**
+ * A person's public keys.
+ *
+ * @throws ApiError 404 when they have not set up a vault key.
+ */
+export function fetchVaultPersonKeys(userId: string): Promise<VaultPersonKeysDto> {
+	return apiJson<VaultPersonKeysDto>(`${BASE}/people/${encodeURIComponent(userId)}/keys`, {
+		credentials: 'same-origin'
+	});
+}
+
+export function fetchVaultMembers(driveId: string): Promise<VaultMembersDto> {
+	return apiJson<VaultMembersDto>(`${drive(driveId)}/members`, { credentials: 'same-origin' });
+}
+
+/** Adds a person, with the copy of the vault key made for them. */
+export async function addVaultMember(driveId: string, member: AddVaultMemberDto): Promise<void> {
+	await sendJson(`${drive(driveId)}/members`, 'POST', member);
+}
+
+export async function setVaultMemberRole(
+	driveId: string,
+	userId: string,
+	role: string
+): Promise<void> {
+	await sendJson(`${drive(driveId)}/members/${encodeURIComponent(userId)}`, 'PATCH', { role });
+}
+
+/** Replaces the vault's key; with `remove`, takes that person out in the same step. */
+export async function rotateVaultKey(driveId: string, rotation: RotateVaultKeyDto): Promise<void> {
+	await sendJson(`${drive(driveId)}/key`, 'POST', rotation);
+}
+
+export function leaveVault(driveId: string): Promise<void> {
+	return sendEmpty(`${drive(driveId)}/leave`, 'POST');
+}
+
+/** The caller's own copy of the key, wrapped again by the caller. */
+export async function adoptVaultKey(driveId: string, copy: AdoptVaultKeyDto): Promise<void> {
+	await sendJson(`${drive(driveId)}/own-key`, 'PUT', copy);
+}
+
+export function fetchVaultKeyPins(): Promise<VaultKeyPinDto[]> {
+	return apiJson<VaultKeyPinDto[]>(`${BASE}/pins`, { credentials: 'same-origin' });
+}
+
+export async function putVaultKeyPin(subjectId: string, pin: PutVaultKeyPinDto): Promise<void> {
+	await sendJson(`${BASE}/pins/${encodeURIComponent(subjectId)}`, 'PUT', pin);
 }

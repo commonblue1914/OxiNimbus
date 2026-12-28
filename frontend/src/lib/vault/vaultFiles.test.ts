@@ -2,16 +2,7 @@ import { beforeAll, beforeEach, expect, it, vi } from 'vitest';
 
 // The steps and the worker's logic are real; the server is played in
 // memory and remembers every byte it was shown.
-vi.mock('$lib/api/endpoints/vaultDrives', () => ({
-	fetchVaultDrives: vi.fn(),
-	createVaultDrive: vi.fn(),
-	fetchVaultChildren: vi.fn(),
-	createVaultFolder: vi.fn(),
-	uploadVaultFile: vi.fn(),
-	fetchVaultFile: vi.fn(),
-	updateVaultItem: vi.fn(),
-	deleteVaultItem: vi.fn()
-}));
+vi.mock('$lib/api/endpoints/vaultDrives');
 
 import { playVaultServer, type FakeVaultServer } from './fakeVaultServer.test-util';
 import { setVaultTransport, vaultCall, VaultLockedError } from './vaultClient';
@@ -214,13 +205,16 @@ it('lists a vault whose stored key was altered as closed, and opens the others',
 	expect(closed).toMatchObject([{ driveId: bad.driveId, problem: 'tampered' }]);
 });
 
-it('refuses a vault key that says somebody else wrapped it', async () => {
+// A copy is only opened against the key of the person who signed it. Here
+// the server names somebody it has no key for; `vaultPeople.test.ts` has
+// the cases where it does have one.
+it('refuses a vault key that says somebody unknown wrapped it', async () => {
 	await createVault('Mine');
 	server.drives[0].wrapped_by = '00000000-0000-4000-8000-000000000001';
 	await freshTab();
 	const { open, closed } = await listVaults();
 	expect(open).toEqual([]);
-	expect(closed).toMatchObject([{ problem: 'unsupported' }]);
+	expect(closed).toMatchObject([{ problem: 'sharer_gone' }]);
 });
 
 it('forgets every vault key when the vault key is locked', async () => {

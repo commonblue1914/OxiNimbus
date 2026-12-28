@@ -120,3 +120,62 @@ DELETE {{base_url}}/api/vault/items/folder/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a11
 Authorization: Bearer {{token}}
 
 HTTP 404
+
+# The doors for the people of a vault are off with it: nobody's public
+# keys, no list of members, no add, no role, no new key, no leaving, no
+# own copy, no key records. The same 404, so a switch that is off cannot
+# be told from a vault that is not there.
+GET {{base_url}}/api/vault/people/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a14/keys
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+GET {{base_url}}/api/vault/drives/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a10/members
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+POST {{base_url}}/api/vault/drives/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a10/members
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "user_id": "7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a14", "role": "viewer", "key_version": 1, "wrap": "AA==", "signature": "AA==" }
+
+HTTP 404
+
+PATCH {{base_url}}/api/vault/drives/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a10/members/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a14
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "role": "viewer" }
+
+HTTP 404
+
+POST {{base_url}}/api/vault/drives/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a10/key
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "key_version": 2, "enc_meta": "AA==", "previous_key": "AA==", "wraps": [], "remove": null }
+
+HTTP 404
+
+POST {{base_url}}/api/vault/drives/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a10/leave
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+PUT {{base_url}}/api/vault/drives/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a10/own-key
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "key_version": 1, "wrap": "AA==", "signature": "AA==" }
+
+HTTP 404
+
+GET {{base_url}}/api/vault/pins
+Authorization: Bearer {{token}}
+
+HTTP 404
+
+PUT {{base_url}}/api/vault/pins/7b0f8a52-3d0e-4c57-9a35-5f0b6f1c0a14
+Authorization: Bearer {{token}}
+Content-Type: application/json
+{ "key_hash": "AA==", "signature": "AA==" }
+
+HTTP 404
