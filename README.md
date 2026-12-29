@@ -65,6 +65,11 @@ Everything OxiCloud does, plus the following.
 
 - **AI apps of your choice.** People can connect Claude, ChatGPT or an app with a local model, which then searches and reads their files with their own permissions, over the open [Model Context Protocol](https://modelcontextprotocol.io/). Read only; data protection, view-only sharing and network rules hold for it too. Off until an organization's administrator turns it on. See [AI apps](docs/config/ai-connector.md).
 
+### Running it
+
+- **Backup and restore.** `oxicloud backup` copies the database and the stored files into one directory while the server runs, checks what it wrote, and restores the whole server or one organization. Configuration and keys are kept separately. See the [backup guide](docs/guide/backup-and-restore.md).
+- **Sign-in limited to a group or role.** With single sign-on, only people who hold one of the groups you name are let in. Off by default. See [OIDC setup](docs/config/oidc.md#required-groups).
+
 ### Working together
 
 - **Comments and suggested edits on files**, with mentions and a review step for suggestions. See [comments and suggestions](docs/architecture/comments-and-suggestions.md).
@@ -227,7 +232,7 @@ Client setup guides: [DAV client setup](docs/guide/dav-client-setup.md) · [WebD
 
 ## Project Status
 
-The current version is **0.1.0**, the first release under the OxiNimbus name ([changelog](CHANGELOG.md), [how versions work](docs/architecture/versioning.md)). It is an early release: it can still change between versions, it has not run anywhere for long, and nobody independent has reviewed its security. Keep a backup you have restored at least once.
+The current version is **0.1.0**, the first release under the OxiNimbus name ([changelog](CHANGELOG.md), [how versions work](docs/architecture/versioning.md)). It is an early release: it can still change between versions, it has not run anywhere for long, and nobody independent has reviewed its security. Keep a backup you have restored at least once; the [backup guide](docs/guide/backup-and-restore.md) ends with a drill for that.
 
 OxiNimbus covers the core self-hosted cloud workflow. Multi-tenant mode is new and experimental.
 
@@ -250,11 +255,10 @@ OxiNimbus covers the core self-hosted cloud workflow. Multi-tenant mode is new a
 
 ## Roadmap
 
-Content protection (search per organization, OCR, virus scanning, data loss prevention and labels, network rules, view-only sharing) and vaults are done and part of 0.1.0. What each step decided, and the OpenCloud defaults it follows: [M3 content protection](docs/plan/m3-content-protection.md).
+Backup and restore, content protection (search per organization, OCR, virus scanning, data loss prevention and labels, network rules, view-only sharing) and vaults are done and part of 0.1.0. What each step decided, and the OpenCloud defaults it follows: [M3 content protection](docs/plan/m3-content-protection.md).
 
 | Next                                                                                   | Status      |
 | -------------------------------------------------------------------------------------- | ------- |
-| Backup and restore, for a whole server and for one organization                        | In progress |
 | A built-in AI assistant with a choice of a local model, OpenAI or Claude, off by default | Planned |
 | Container images and binaries to download                                              | Planned |
 | An independent security review, before any 1.0                                         | Planned |

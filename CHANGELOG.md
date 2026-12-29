@@ -29,7 +29,8 @@ up to 2026-12-13. 0.1.0 is not an OxiCloud version, and a lower number than
   repository ([Quick Start](README.md#quick-start)). The Helm chart and the
   install pages under `docs/` are OxiCloud's and install OxiCloud.
 - **Keep a backup you have restored at least once** before you put files
-  you care about on it.
+  you care about on it. The [backup guide](docs/guide/backup-and-restore.md)
+  ends with a drill for that.
 
 ### Coming from OxiCloud
 
@@ -108,6 +109,18 @@ administrator turns them on.
 
 **Running it**
 
+- Backup and restore from the command line: `oxicloud backup` copies the
+  database and the stored files into one directory while the server keeps
+  running, checks what it wrote, and restores the whole server or one
+  organization. Configuration and keys are not in a backup and must be kept
+  separately; vaults are copied still encrypted
+  ([guide](docs/guide/backup-and-restore.md),
+  [design and limits](docs/architecture/backup-and-restore.md)).
+- Single sign-on can require a group or role: only people who hold one of
+  the named groups are let in, and everyone else is refused before an
+  account is created. Off by default. It is checked at sign-in and does not
+  end sessions or app passwords a person already has
+  ([OIDC setup](docs/config/oidc.md#required-groups)).
 - One OCI image, built and run with Podman first (Compose, or rootless
   Quadlet under systemd) and Docker second
   ([containers](docs/architecture/containers.md)).
