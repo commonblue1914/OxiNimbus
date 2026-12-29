@@ -1990,6 +1990,16 @@ pub struct OidcConfig {
     pub auto_provision: bool,
     /// Comma-separated list of OIDC groups that map to admin role
     pub admin_groups: String,
+    /// Comma-separated list of groups or roles of which a person must hold
+    /// at least one to sign in through OIDC. Empty (the default) admits
+    /// everyone the identity provider authenticates. Holding one of
+    /// `admin_groups` admits too. Names are compared exactly.
+    /// See docs/config/oidc.md § Required groups.
+    pub required_groups: String,
+    /// Name of the token claim that carries the groups or roles read by
+    /// `admin_groups` and `required_groups`. A dotted name walks into
+    /// nested objects (`realm_access.roles`). Default `groups`.
+    pub groups_claim: String,
     /// Whether to disable password-based login entirely
     pub disable_password_login: bool,
     /// OIDC provider display name (shown in UI)
@@ -2017,6 +2027,8 @@ impl Default for OidcConfig {
             frontend_url: "http://localhost:8086".to_string(),
             auto_provision: true,
             admin_groups: String::new(),
+            required_groups: String::new(),
+            groups_claim: "groups".to_string(),
             disable_password_login: false,
             provider_name: "SSO".to_string(),
             auto_link_email_match: true,
@@ -2425,6 +2437,14 @@ impl OidcConfig {
         }
         if let Ok(v) = env::var("OXICLOUD_OIDC_ADMIN_GROUPS") {
             cfg.admin_groups = v;
+        }
+        if let Ok(v) = env::var("OXICLOUD_OIDC_REQUIRED_GROUPS") {
+            cfg.required_groups = v;
+        }
+        if let Ok(v) = env::var("OXICLOUD_OIDC_GROUPS_CLAIM")
+            && !v.trim().is_empty()
+        {
+            cfg.groups_claim = v.trim().to_string();
         }
         if let Ok(v) = env::var("OXICLOUD_OIDC_DISABLE_PASSWORD_LOGIN") {
             cfg.disable_password_login = v.parse::<bool>().unwrap_or(false);
@@ -6299,6 +6319,14 @@ impl AppConfig {
         }
         if let Ok(v) = env::var("OXICLOUD_OIDC_ADMIN_GROUPS") {
             config.oidc.admin_groups = v;
+        }
+        if let Ok(v) = env::var("OXICLOUD_OIDC_REQUIRED_GROUPS") {
+            config.oidc.required_groups = v;
+        }
+        if let Ok(v) = env::var("OXICLOUD_OIDC_GROUPS_CLAIM")
+            && !v.trim().is_empty()
+        {
+            config.oidc.groups_claim = v.trim().to_string();
         }
         if let Ok(v) = env::var("OXICLOUD_OIDC_DISABLE_PASSWORD_LOGIN") {
             config.oidc.disable_password_login = v.parse::<bool>().unwrap_or(false);

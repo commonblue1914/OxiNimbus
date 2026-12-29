@@ -58,6 +58,11 @@ export function loginErrorMessage(key: string): string {
 				'auth.login_error_email_verification_required',
 				'This server requires a verified email. Your identity provider did not include an email-verification claim. Contact your administrator.'
 			);
+		case 'not_permitted':
+			return t(
+				'auth.login_error_not_permitted',
+				"Your account isn't allowed to use this server. Ask your administrator for access."
+			);
 		default:
 			return t('auth.login_error_generic', 'SSO sign-in was refused. Please try again.');
 	}

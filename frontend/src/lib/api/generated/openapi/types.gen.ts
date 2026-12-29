@@ -5556,8 +5556,18 @@ export type OidcSettingsDto = {
      * Field names overridden by environment variables (read-only in UI)
      */
     env_overrides: Array<string>;
+    /**
+     * Token claim that carries the groups or roles (default `groups`).
+     */
+    groups_claim: string;
     issuer_url: string;
     provider_name: string;
+    /**
+     * Comma-separated groups or roles; a person must hold one of them (or
+     * an admin group) to sign in through OIDC. Empty admits everyone the
+     * identity provider authenticates.
+     */
+    required_groups: string;
     scopes: string;
 };
 
@@ -7238,8 +7248,16 @@ export type SaveOidcSettingsDto = {
     client_secret?: string | null;
     disable_password_login?: boolean | null;
     enabled: boolean;
+    /**
+     * None = keep existing; blank falls back to `groups`.
+     */
+    groups_claim?: string | null;
     issuer_url: string;
     provider_name?: string | null;
+    /**
+     * None = keep existing; an empty string clears the requirement.
+     */
+    required_groups?: string | null;
     scopes?: string | null;
 };
 

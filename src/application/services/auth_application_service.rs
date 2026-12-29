@@ -6771,8 +6771,18 @@ impl AuthApplicationService {
             .validate_id_token(&token_set.id_token, Some(&nonce))
             .await?;
 
-        // 3. Try to enrich claims from UserInfo endpoint if email is missing
-        let claims = if claims.email.is_none() {
+        // 3. Try to enrich claims from UserInfo endpoint if email is missing,
+        //    or if sign-in requires a group and the ID token named none.
+        //    Identity providers differ on where roles ride — Keycloak's
+        //    role mappers can be set to UserInfo only — and refusing a
+        //    member because their roles sat one request away would make
+        //    the gate look broken. Asking is safe: UserInfo is fetched
+        //    from the discovered endpoint with the access token this same
+        //    exchange returned. A failed fetch keeps the empty list, which
+        //    the gate below refuses on.
+        let groups_wanted =
+            claims.groups.is_empty() && !oidc_config.required_groups.trim().is_empty();
+        let claims = if claims.email.is_none() || groups_wanted {
             match oidc.fetch_user_info(&token_set.access_token).await {
                 Ok(user_info) => OidcIdClaims {
                     email: user_info.email.or(claims.email),
@@ -6816,6 +6826,34 @@ impl AuthApplicationService {
         }
 
         let provider_name = oidc.provider_name().to_string();
+
+        // Required-group gate (`OXICLOUD_OIDC_REQUIRED_GROUPS`). Runs
+        // before the account lookup, so it covers a first sign-in (no
+        // account is provisioned for someone refused) and a returning one
+        // (membership withdrawn at the identity provider ends SSO sign-in
+        // without touching the account or its files). It sits after the
+        // link dispatch on purpose: linking adds an identity to a session
+        // that is already signed in, and that identity then meets this
+        // gate the first time it is used to sign in.
+        //
+        // `Ok(Rejected)` rather than `Err(AccessDenied)` for the same
+        // reason as the email gate below: the login page gets its own
+        // `login_error` key instead of the "link expired" bucket.
+        if !oidc_sign_in_permitted(&claims.groups, &oidc_config) {
+            tracing::info!(
+                target: "audit",
+                event = "oidc.callback_rejected",
+                reason = "missing_required_group",
+                provider = %provider_name,
+                subject = %claims.sub,
+                groups_claim = %oidc_config.groups_claim,
+                groups_presented = claims.groups.len(),
+                "👮🏻‍♂️ OIDC callback: none of the required groups is held"
+            );
+            return Ok(OidcCallbackResult::Rejected {
+                reason: "missing_required_group",
+            });
+        }
         // Email-verification gate. The operator flag
         // `OXICLOUD_REQUIRE_VERIFIED_EMAIL` is the master switch — an
         // operator who opts out is telling us they trust the configured
@@ -7419,6 +7457,43 @@ impl AuthApplicationService {
     // via `dispatch_created` / `dispatch_login`.
 }
 
+/// The names in a comma-separated group setting, trimmed, blanks dropped.
+fn listed_groups(setting: &str) -> impl Iterator<Item = &str> {
+    setting
+        .split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+}
+
+/// Whether `groups` holds one of the configured admin groups.
+fn holds_admin_group(groups: &[String], config: &OidcConfig) -> bool {
+    groups.iter().any(|group| {
+        listed_groups(&config.admin_groups).any(|name| name.eq_ignore_ascii_case(group))
+    })
+}
+
+/// Whether the identity provider's `groups` let this person sign in.
+///
+/// With `required_groups` empty — the default — everyone the identity
+/// provider authenticates is admitted, as before the setting existed.
+/// Otherwise the person must hold one of the required groups or one of the
+/// admin groups; an admin group admits because it already grants the
+/// higher role, and an administrator locked out by the gate could not
+/// reach the panel that configures it.
+///
+/// Required names are compared EXACTLY. Identity providers treat `Staff`
+/// and `staff` as two different roles, and a gate that folded case would
+/// admit the holder of the wrong one. (`admin_groups` folds case and
+/// predates this; it is left alone.)
+fn oidc_sign_in_permitted(groups: &[String], config: &OidcConfig) -> bool {
+    let mut required = listed_groups(&config.required_groups).peekable();
+    if required.peek().is_none() {
+        return true;
+    }
+    required.any(|name| groups.iter().any(|group| group == name))
+        || holds_admin_group(groups, config)
+}
+
 fn oidc_login_role(
     current: UserRole,
     external: bool,
@@ -7428,14 +7503,7 @@ fn oidc_login_role(
     if current == UserRole::Owner || external || config.admin_groups.trim().is_empty() {
         return None;
     }
-    let administrator = groups.iter().any(|group| {
-        config
-            .admin_groups
-            .split(',')
-            .map(str::trim)
-            .filter(|name| !name.is_empty())
-            .any(|name| name.eq_ignore_ascii_case(group))
-    });
+    let administrator = holds_admin_group(groups, config);
     let role = if administrator {
         UserRole::Admin
     } else {
@@ -7471,6 +7539,75 @@ mod oidc_role_sync_tests {
             oidc_login_role(UserRole::Admin, false, &[], &OidcConfig::default()),
             None
         );
+    }
+
+    fn held(names: &[&str]) -> Vec<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    /// With nothing required the gate must stay open — every install that
+    /// predates the setting runs with it empty, and a setting of only
+    /// commas and spaces is empty too.
+    #[test]
+    fn sign_in_is_open_when_no_group_is_required() {
+        for required in ["", "  ", " , ,"] {
+            let config = OidcConfig {
+                required_groups: required.into(),
+                ..Default::default()
+            };
+            assert!(oidc_sign_in_permitted(&[], &config), "{required:?}");
+            assert!(oidc_sign_in_permitted(&held(&["anything"]), &config));
+        }
+    }
+
+    /// The point of the setting: someone the identity provider signs in,
+    /// but who holds none of the required groups, is refused — including
+    /// when the token carried no groups at all.
+    #[test]
+    fn sign_in_needs_one_of_the_required_groups() {
+        let config = OidcConfig {
+            required_groups: "example-staff, example-guests".into(),
+            ..Default::default()
+        };
+        assert!(oidc_sign_in_permitted(&held(&["example-staff"]), &config));
+        assert!(oidc_sign_in_permitted(
+            &held(&["other", "example-guests"]),
+            &config
+        ));
+        assert!(!oidc_sign_in_permitted(&held(&["other"]), &config));
+        assert!(!oidc_sign_in_permitted(&[], &config));
+    }
+
+    /// Exact comparison: a look-alike name must not admit. A substring or
+    /// case-folding match here would let the holder of a different role in.
+    #[test]
+    fn required_group_names_are_compared_exactly() {
+        let config = OidcConfig {
+            required_groups: "example-staff".into(),
+            ..Default::default()
+        };
+        for near in [
+            "Example-Staff",
+            "example-staff ",
+            "example",
+            "example-staff-x",
+        ] {
+            assert!(!oidc_sign_in_permitted(&held(&[near]), &config), "{near}");
+        }
+    }
+
+    /// An admin group admits on its own, so the administrator who sets a
+    /// required group cannot lock themselves out of the panel — but only
+    /// when admin groups are configured, and it admits nobody else.
+    #[test]
+    fn an_admin_group_admits_without_a_required_group() {
+        let config = OidcConfig {
+            required_groups: "example-staff".into(),
+            admin_groups: "example-admins".into(),
+            ..Default::default()
+        };
+        assert!(oidc_sign_in_permitted(&held(&["example-admins"]), &config));
+        assert!(!oidc_sign_in_permitted(&held(&["other"]), &config));
     }
 }
 

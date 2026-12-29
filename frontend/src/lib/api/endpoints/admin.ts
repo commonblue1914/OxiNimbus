@@ -622,6 +622,11 @@ export interface OidcSettings {
 	scopes: string | null;
 	auto_provision: boolean;
 	admin_groups: string | null;
+	/** Comma-separated; holding one (or an admin group) is needed to sign in
+	 *  with SSO. Empty admits everyone the identity provider signs in. */
+	required_groups: string | null;
+	/** Token claim carrying the groups or roles; blank means `groups`. */
+	groups_claim: string | null;
 	disable_password_login: boolean;
 	provider_name: string | null;
 	callback_url?: string;

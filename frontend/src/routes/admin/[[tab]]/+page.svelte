@@ -582,6 +582,10 @@
 				scopes: oidc.scopes || null,
 				auto_provision: oidc.auto_provision,
 				admin_groups: oidc.admin_groups || null,
+				// '' (not null) so clearing the box clears the requirement;
+				// null would mean "keep what is stored".
+				required_groups: oidc.required_groups ?? '',
+				groups_claim: oidc.groups_claim ?? '',
 				disable_password_login: oidc.disable_password_login,
 				provider_name: oidc.provider_name || null
 			});
@@ -2782,6 +2786,38 @@
 							bind:value={oidc.admin_groups}
 							data-testid="admin-oidc-admin-groups-input"
 							disabled={isEnvLocked(oidc.env_overrides, 'admin_groups')}
+						/></label
+					>
+					<label
+						><span
+							>{t('admin.oidc_required_groups', 'Groups required to sign in')}{@render envBadge(
+								isEnvLocked(oidc.env_overrides, 'required_groups')
+							)}</span
+						>
+						<input
+							bind:value={oidc.required_groups}
+							data-testid="admin-oidc-required-groups-input"
+							aria-describedby="admin-oidc-required-groups-hint"
+							disabled={isEnvLocked(oidc.env_overrides, 'required_groups')}
+						/>
+						<span class="field-hint" id="admin-oidc-required-groups-hint"
+							>{t(
+								'admin.oidc_required_groups_hint',
+								'Comma-separated. Only people who hold one of these groups or roles (or an admin group) can sign in with SSO. Leave empty to let in everyone your identity provider signs in.'
+							)}</span
+						></label
+					>
+					<label
+						><span
+							>{t('admin.oidc_groups_claim', 'Group claim')}{@render envBadge(
+								isEnvLocked(oidc.env_overrides, 'groups_claim')
+							)}</span
+						>
+						<input
+							bind:value={oidc.groups_claim}
+							data-testid="admin-oidc-groups-claim-input"
+							placeholder="groups"
+							disabled={isEnvLocked(oidc.env_overrides, 'groups_claim')}
 						/></label
 					>
 					<label class="section-check">
@@ -6350,6 +6386,13 @@
 	.discovery-result .kv {
 		margin-top: var(--space-2);
 		color: var(--color-text);
+	}
+
+	.field-hint {
+		display: block;
+		margin-top: var(--space-1);
+		font-size: var(--text-sm);
+		color: var(--color-text-muted);
 	}
 
 	.secret-hint {

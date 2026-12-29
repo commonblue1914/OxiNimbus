@@ -80,7 +80,6 @@ struct IdTokenClaims {
     name: Option<String>,
     given_name: Option<String>,
     family_name: Option<String>,
-    groups: Option<Vec<String>>,
     nonce: Option<String>,
     picture: Option<String>,
     locale: Option<String>,
@@ -97,6 +96,39 @@ struct IdTokenClaims {
     exp: Option<i64>,
     #[allow(dead_code)]
     iat: Option<i64>,
+    /// Every claim not named above. The groups or roles are read out of
+    /// here by `claim_values`, because the claim that carries them is a
+    /// setting (`OidcConfig::groups_claim`) and may be nested.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
+}
+
+/// The names carried by the claim `path`: a list of strings, or one string.
+///
+/// `path` is first tried as a literal claim name, then as a dotted walk into
+/// nested objects, so both a flat `groups` and Keycloak's
+/// `realm_access.roles` resolve. Anything else at the claim — a number, an
+/// object, a missing claim — yields no names, which a caller that requires
+/// one reads as "not a member".
+fn claim_values(claims: &serde_json::Map<String, serde_json::Value>, path: &str) -> Vec<String> {
+    use serde_json::Value;
+    let path = path.trim();
+    let found = claims.get(path).or_else(|| {
+        let mut parts = path.split('.');
+        let mut at = claims.get(parts.next()?)?;
+        for part in parts {
+            at = at.as_object()?.get(part)?;
+        }
+        Some(at)
+    });
+    match found {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(many)) => many
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_owned))
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// OIDC Back-Channel Logout 1.0, §2.4 — the logout_token JWT.
@@ -134,9 +166,11 @@ struct UserInfoResponse {
     name: Option<String>,
     given_name: Option<String>,
     family_name: Option<String>,
-    groups: Option<Vec<String>>,
     picture: Option<String>,
     locale: Option<String>,
+    /// See `IdTokenClaims::other`.
+    #[serde(flatten)]
+    other: serde_json::Map<String, serde_json::Value>,
 }
 
 // ============================================================================
@@ -577,7 +611,7 @@ impl OidcServicePort for OidcService {
             name: claims.name,
             given_name: claims.given_name,
             family_name: claims.family_name,
-            groups: claims.groups.unwrap_or_default(),
+            groups: claim_values(&claims.other, &self.config.groups_claim),
             picture: claims.picture,
             locale: claims.locale,
             sid: claims.sid,
@@ -639,7 +673,7 @@ impl OidcServicePort for OidcService {
             name: info.name,
             given_name: info.given_name,
             family_name: info.family_name,
-            groups: info.groups.unwrap_or_default(),
+            groups: claim_values(&info.other, &self.config.groups_claim),
             picture: info.picture,
             locale: info.locale,
             // UserInfo endpoint doesn't emit sid — it's an id_token-only
@@ -902,6 +936,78 @@ mod tests {
             }
         });
         addr
+    }
+
+    fn claims(json: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        json.as_object().unwrap().clone()
+    }
+
+    /// The sign-in gate (`OidcConfig::required_groups`) reads whatever this
+    /// returns, so each shape an identity provider really sends has to
+    /// resolve: a flat list, one bare string, and Keycloak's nested
+    /// `realm_access.roles`.
+    #[test]
+    fn claim_values_reads_flat_single_and_nested_claims() {
+        let c = claims(serde_json::json!({
+            "groups": ["staff", "example-admins"],
+            "role": "staff",
+            "realm_access": { "roles": ["staff", 7, null] },
+            "resource_access": { "example-app": { "roles": ["editor"] } },
+        }));
+        assert_eq!(claim_values(&c, "groups"), ["staff", "example-admins"]);
+        assert_eq!(claim_values(&c, "role"), ["staff"]);
+        assert_eq!(claim_values(&c, "realm_access.roles"), ["staff"]);
+        assert_eq!(
+            claim_values(&c, "resource_access.example-app.roles"),
+            ["editor"]
+        );
+    }
+
+    /// A missing or misshapen claim must come back empty, never as an
+    /// error and never as a guess: empty is what the gate refuses on.
+    #[test]
+    fn claim_values_is_empty_for_missing_or_misshapen_claims() {
+        let c = claims(serde_json::json!({
+            "groups": { "staff": true },
+            "count": 3,
+            "realm_access": "staff",
+        }));
+        for path in ["absent", "groups", "count", "realm_access.roles", "", "."] {
+            assert!(claim_values(&c, path).is_empty(), "{path}");
+        }
+    }
+
+    /// A claim whose own name contains a dot wins over the nested walk, so
+    /// a namespaced claim such as `https://example.com/roles` still reads.
+    #[test]
+    fn claim_values_prefers_a_literal_claim_name() {
+        let c = claims(serde_json::json!({
+            "https://example.com/roles": ["staff"],
+            "a.b": ["literal"],
+            "a": { "b": ["nested"] },
+        }));
+        assert_eq!(claim_values(&c, "https://example.com/roles"), ["staff"]);
+        assert_eq!(claim_values(&c, "a.b"), ["literal"]);
+    }
+
+    /// Before the claim name became a setting, `groups` was a typed
+    /// `Vec<String>` field, and an identity provider that sent it as one
+    /// string made the WHOLE id_token fail to parse. Pin that both shapes
+    /// parse, and that the named claims are still picked up beside the
+    /// flattened rest.
+    #[test]
+    fn id_token_claims_parse_with_groups_as_list_or_string() {
+        for groups in [serde_json::json!(["staff"]), serde_json::json!("staff")] {
+            let parsed: IdTokenClaims = serde_json::from_value(serde_json::json!({
+                "sub": "subject-1",
+                "email": "person@example.com",
+                "groups": groups,
+            }))
+            .unwrap();
+            assert_eq!(parsed.sub, "subject-1");
+            assert_eq!(parsed.email.as_deref(), Some("person@example.com"));
+            assert_eq!(claim_values(&parsed.other, "groups"), ["staff"]);
+        }
     }
 
     fn issuer_config(issuer_url: impl Into<String>) -> OidcConfig {
