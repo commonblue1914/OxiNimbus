@@ -1,12 +1,13 @@
 [package]
 name = "oxicloud"
-# Deliberately pinned at 0.0.0. The real version is derived at build time
-# by `build.rs` from (in priority): $OXICLOUD_VERSION → GITHUB_REF_NAME on
-# tag builds → `git describe --tags --always --dirty=-dirty` → fallback.
-# Runtime consumers read `env!("OXICLOUD_VERSION")`; nothing reads this
-# field at runtime. Kept static so tagging a release doesn't require a
-# pre-bump PR — the shipped binary reports the tag verbatim.
-version = "0.0.0"
+# The OxiNimbus version. `build.rs` derives what the binary reports from
+# (in priority): $OXICLOUD_VERSION → GITHUB_REF_NAME on tag builds →
+# `git describe --tags --dirty=-dirty` → this field. The last one is what
+# a container build gets (its build context has no `.git/`), so this must
+# name the release being prepared: keep it equal to the tag on a release
+# commit. Runtime consumers read `env!("OXICLOUD_VERSION")`. Upstream
+# OxiCloud pins this at 0.0.0; see docs/architecture/versioning.md.
+version = "0.1.0"
 edition = "2024"
 default-run = "oxicloud"
 

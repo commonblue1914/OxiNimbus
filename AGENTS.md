@@ -125,6 +125,16 @@ of, the OxiNimbus migrations it lands between, then list it in
 `checks/migrations/from-upstream.txt` so `just check-migrations` lets it
 through.
 
+# Version — OxiNimbus's own, in `Cargo.toml`
+
+OxiNimbus counts its own versions from 0.1.0; they do not continue
+OxiCloud's. The number lives in `Cargo.toml` (upstream pins that field at
+`0.0.0`; keep ours when merging), and `build.rs` falls back to it when git
+has no tag to describe, which is every image build. Fetch upstream with
+`--no-tags`: with OxiCloud's tags present, a build from a checkout calls
+itself `0.10.1-…`. The release steps, and what a pushed `v*` tag sets off:
+`docs/architecture/versioning.md`. Release notes: `CHANGELOG.md`.
+
 # Containers — Podman first, Docker second
 
 The image is a plain OCI image from `Dockerfile`, built, run and documented

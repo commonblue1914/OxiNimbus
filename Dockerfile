@@ -94,13 +94,12 @@ ARG DATABASE_URL="postgres://postgres:postgres@localhost/oxicloud"
 ARG GITHUB_SHA=""
 ARG GITHUB_REF_NAME=""
 ARG GITHUB_HEAD_REF=""
-# Build-time version. Cargo.toml is pinned at 0.0.0 (deliberately —
-# see the comment there); the real version is derived by build.rs
-# from OXICLOUD_VERSION → GITHUB_REF_NAME on tag builds → `git
-# describe` → fallback. The build context has no `.git/`, so we
-# inject the resolved value directly. CI passes it verbatim; local
-# `docker build` can pass `--build-arg OXICLOUD_VERSION=$(git
-# describe --tags --always --dirty=-dirty)`.
+# Build-time version. build.rs derives it from OXICLOUD_VERSION →
+# GITHUB_REF_NAME on tag builds → `git describe` → the Cargo.toml
+# version. The build context has no `.git/`, so a plain `podman build`
+# reports the Cargo.toml version (docs/architecture/versioning.md).
+# To stamp the exact commit instead, pass `--build-arg
+# OXICLOUD_VERSION=$(git describe --tags --dirty=-dirty)`.
 ARG OXICLOUD_VERSION=""
 # Explicit --bin list: defence-in-depth so the prod image never ships
 # test-only bins (e.g. load-seed) even if `required-features` gating
