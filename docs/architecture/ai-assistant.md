@@ -162,6 +162,9 @@ The loop, in `answer_with_perms`:
 
 - The model is asked, with the tools. If it calls tools, they run as the
   asker, their results go back, and it is asked again.
+- On its last round the model is told to answer from what it has read
+  instead of calling another tool. Without that, a model that keeps
+  looking ends with nothing said.
 - At most **8 rounds**, 8 tool calls a round, **150,000 characters** of file
   text per question, 60 seconds for one tool, 10 minutes for the question.
   The request to the model has its own limit
@@ -228,10 +231,17 @@ host and status), not an audit one.
 - **Nobody independent has reviewed it.** Its tests are the project's own:
   `tests/api/ai_assistant.hurl` against a stand-in model, with a check of
   everything that model was sent, and `tests/multitenant/87_ai_assistant.hurl`.
-- **Not tried against the real services.** Both exchanges are written from
-  their published descriptions and tested against the stand-in; no request
-  has been made to OpenAI, Anthropic or a real local model from the test
-  rig.
+- **Tried with one real model, not with the hosted services.** Both
+  exchanges were tried by hand against a 27B Qwen model served by
+  llama.cpp: questions over one and several files, a follow-up, a file with
+  a planted instruction (not obeyed), and a file data protection keeps in
+  (its text reached neither model nor answer). No request has been made to
+  OpenAI or Anthropic; for those the exchanges are written from their
+  published descriptions.
+- **A protected file is invisible to the model**, as it is to an AI app:
+  search and folders leave it out without a word. The model is told that
+  such files exist in general, so that "not found" comes with that caveat;
+  it cannot say which file was kept from it.
 - **The answer arrives in one piece.** The events say what the assistant is
   doing; the text itself is not streamed word by word.
 - **It answers from text.** Pictures, scans without

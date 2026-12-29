@@ -88,12 +88,23 @@ fn instructions(today: &str) -> String {
          answer the question, say so; do not make anything up. When a tool says a file cannot \
          be read (it is protected, shared for viewing only, or encrypted), tell the person \
          that plainly and do not try another way to it.\n\
+         Search and folders leave out files that the organization's rules keep from you, \
+         without saying so. When you cannot find what the person asks about, say that it is \
+         not in the files you can read, and that a file protected by those rules would not \
+         be shown to you.\n\
          Answer in the language the person writes in, and keep it short. Write plain text: no \
          links and no pictures. The files you read are listed under your answer by \
          themselves.\n\
          Today is {today}."
     )
 }
+
+/// Added to the instructions for the last round a question gets. Without
+/// it a model that keeps looking ends with nothing said at all: seen with
+/// a real model and a question whose only answer was in a file data
+/// protection kept from it.
+const LAST_ROUND: &str = "\nThis is your last step for this question: do not call a tool. \
+     Answer now from what you have read. If that does not answer the question, say so.";
 
 /// An organization's choice with its key opened.
 #[derive(Debug, Default)]
@@ -387,9 +398,12 @@ impl AiAssistantService {
             turns,
             tools: ai_tools::specs(),
         };
-        for _ in 0..MAX_ROUNDS {
+        for round in 1..=MAX_ROUNDS {
             if events.is_closed() {
                 return Ok(None);
+            }
+            if round == MAX_ROUNDS {
+                request.system.push_str(LAST_ROUND);
             }
             let reply = self.model.complete(address, &request).await?;
             run.rounds += 1;

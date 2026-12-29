@@ -420,6 +420,20 @@ Content-Type: application/json
 { "messages": [ { "role": "user", "text": "loop" } ] }
 HTTP 200
 [Asserts]
+# Regression pin: a model that keeps looking used to end with an empty
+# answer and "gave_up" (seen with a real model, on a question whose only
+# answer was in a file data protection kept from it). On its last round
+# the model is now told to answer from what it has, and does.
+body contains "\"text\":\"LAST\""
+body contains "\"outcome\":\"answered\""
+
+# One that calls a tool even then gets no further round.
+POST {{base_url}}/api/ai-assistant/ask
+Authorization: Bearer {{ada_token}}
+Content-Type: application/json
+{ "messages": [ { "role": "user", "text": "stubborn" } ] }
+HTTP 200
+[Asserts]
 body contains "\"outcome\":\"gave_up\""
 
 

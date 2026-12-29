@@ -15,7 +15,9 @@
 //! * `search: <words>`  → asks for the `search` tool;
 //! * `fetch: <id>`      → asks for the `fetch` tool;
 //! * `list`             → asks for the `list_folder` tool;
-//! * `loop`             → asks for `list_folder` again and again;
+//! * `loop`             → asks for `list_folder` again and again, until
+//!   the instructions say it is the last step; then it answers `LAST`;
+//! * `stubborn`         → asks for `list_folder` whatever it is told;
 //! * anything else      → answers `ECHO: <the message>`.
 //!
 //! Once the conversation ends with what a tool gave, it answers
@@ -50,9 +52,15 @@ enum Step {
 }
 
 /// What the script says to do after `last_user`, or with `tool_output`.
-fn step(last_user: &str, tool_output: Option<&str>) -> Step {
+fn step(system: &str, last_user: &str, tool_output: Option<&str>) -> Step {
     let said = last_user.trim();
+    if said == "stubborn" {
+        return Step::Call("list_folder", json!({}));
+    }
     if said == "loop" {
+        if system.contains("last step") {
+            return Step::Say("LAST".into());
+        }
         return Step::Call("list_folder", json!({}));
     }
     if let Some(output) = tool_output {
@@ -129,7 +137,12 @@ async fn chat_completions(
         .last()
         .filter(|m| m["role"] == "tool")
         .map(|m| text_of(&m["content"]));
-    let (message, finish) = match step(&last_user, tool_output.as_deref()) {
+    let system = messages
+        .iter()
+        .find(|m| m["role"] == "system")
+        .map(|m| text_of(&m["content"]))
+        .unwrap_or_default();
+    let (message, finish) = match step(&system, &last_user, tool_output.as_deref()) {
         Step::Say(text) => (json!({"role": "assistant", "content": text}), "stop"),
         Step::Call(name, arguments) => (
             json!({
@@ -213,7 +226,8 @@ async fn messages(
         .map(|m| text_of(&m["content"]))
         .unwrap_or_default();
     let tool_output = turns.last().and_then(results_of);
-    let (content, stop) = match step(&last_user, tool_output.as_deref()) {
+    let system = text_of(&body["system"]);
+    let (content, stop) = match step(&system, &last_user, tool_output.as_deref()) {
         Step::Say(text) => (json!([{"type": "text", "text": text}]), "end_turn"),
         Step::Call(name, input) => (
             json!([

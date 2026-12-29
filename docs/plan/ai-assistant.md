@@ -91,7 +91,8 @@ a model the same thing and cannot drift.
 
 ## Open
 
-- Trying both exchanges against real services and a real local model.
+- Trying both exchanges against the hosted services (a local model on
+  llama.cpp was tried by hand, over both).
 - Translations of the new screens.
 - Answers that stream as they are written.
 - Whether the assistant should also be offered next to an open file.

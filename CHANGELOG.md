@@ -17,8 +17,8 @@ release is cut: [versions and releases](docs/architecture/versioning.md).
   the organization's own; files shared view-only and files in encrypted
   vaults are never read. Nothing of a conversation is stored on the server.
   [Setup](docs/config/ai-assistant.md),
-  [design and known limits](docs/architecture/ai-assistant.md). Not yet
-  tried against the real services, only against a stand-in model.
+  [design and known limits](docs/architecture/ai-assistant.md). Tried
+  with one real local model; not yet with the hosted services.
 
 ## 0.1.0 (not released yet)
 
