@@ -172,15 +172,24 @@ major version needs a dump and restore, as with any PostgreSQL upgrade.
 
 ## Back up
 
+One command writes the database rows and the stored files together, while
+the server runs:
+
 ```bash
-podman exec oxinimbus-postgres pg_dump -U postgres -Fc oxicloud > oxinimbus-db.dump
-podman volume export oxinimbus-storage > oxinimbus-storage.tar
+mkdir -p ~/oxinimbus-backup
+podman run --rm --user 1001:1001 \
+  --network oxinimbus \
+  --env-file ~/.config/oxinimbus/oxinimbus.env \
+  -v oxinimbus-storage:/app/storage \
+  -v ~/oxinimbus-backup:/backup:Z,U \
+  localhost/oxinimbus:local oxicloud backup create --to /backup
 ```
 
-Take both at the same time, with the server stopped
-(`systemctl --user stop oxinimbus`) if you want them to match exactly. The
-database without the storage volume, or the reverse, does not restore your
-files.
+Then send `~/oxinimbus-backup` to wherever your backups go. Your
+`oxinimbus.env` and the database password secret are not in it: keep a copy
+of those separately. Restoring, recovering a single organization and a
+drill to practise are in the
+[backup and restore guide](../../docs/guide/backup-and-restore.md).
 
 ## Variations
 

@@ -98,6 +98,7 @@ src/
 - [Resumable Uploads and Conflict Handling →](/architecture/resumable-uploads) — tus 1.0.0 at `/api/uploads/tus`: durable offsets, creator-only access, quotas and budgets for unfinished uploads, expiry; and what every upload door does when a name is taken or a file changed (fail, rename, replace, conflicted copy)
 - [Backend Storage →](/architecture/backend-storage)
 - [Multi-Tenancy →](/architecture/multi-tenancy) — hostname-bound tenants on one server: task-scoped tenant context, row-level security with a non-owner runtime role, per-tenant blob namespaces and job runs; what is switched off in this mode
+- [Backup and Restore →](/architecture/backup-and-restore) — the snapshot repository, why rows are exported before blobs, how a schema is rebuilt from migrations, and how one organization is replaced without touching the others
 - [Derived and Attached Blobs →](/architecture/derived-and-attached-blobs) — thumbnails, transcodes and uploaded previews: why content-keyed and file-keyed artifacts need separate tables
 - [Background Jobs →](/architecture/jobs)
 - [Message Bus & Notifications →](/architecture/message-bus-and-notifications) — real-time WebSocket bus (topics, AuthZ scopes, tab-visibility grace-close), persistent notifications (bell), AsyncAPI vs OpenAPI schema ownership

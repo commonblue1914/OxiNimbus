@@ -485,13 +485,22 @@ async fn set_connection_tenant(
     Ok(())
 }
 
+/// The schema migrations this binary carries, embedded at compile time.
+///
+/// One definition for the server's boot and for `oxicloud backup restore`,
+/// which applies the subset a snapshot was taken at before loading it.
+pub fn migrator() -> &'static sqlx::migrate::Migrator {
+    static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!();
+    &MIGRATOR
+}
+
 /// Run pending migrations from the `migrations/` directory.
 ///
 /// Uses sqlx's built-in migration system which tracks applied migrations
 /// in a `_sqlx_migrations` table. Each migration runs in its own transaction.
 /// Migration files are embedded at compile time via `sqlx::migrate!()`.
 async fn run_migrations(pool: &PgPool) -> Result<()> {
-    match sqlx::migrate!().run(pool).await {
+    match migrator().run(pool).await {
         Ok(()) => Ok(()),
         Err(e) => Err(DbError(format_error_chain("Migration error", &e))),
     }

@@ -438,6 +438,21 @@ fn print_help() {
     println!("                        write-time fix; new installs never need it. Flag:");
     println!("                        --dry-run to preview without writing.");
     println!();
+    println!(
+        "  backup <action>       Back up and restore the server (docs/guide/backup-and-restore.md)."
+    );
+    println!("      create            Write a snapshot of the database rows and the stored");
+    println!("                        files to --to <dir>. The server may keep running.");
+    println!("                        --organization <slug|id> for one organization.");
+    println!("      list | verify     Show the snapshots in --from <dir>, or read one back");
+    println!("                        and check every row file and blob (--quick: sizes).");
+    println!("      restore           Rebuild a server from a snapshot into an EMPTY");
+    println!("                        database. Sessions are ended unless --keep-sessions.");
+    println!("      restore-organization");
+    println!("                        Put ONE organization back as it was in a snapshot,");
+    println!("                        leaving the others untouched. --dry-run to rehearse.");
+    println!("      prune             Keep the newest --keep <n> snapshots.");
+    println!();
     println!("  geoip <action>        IP\u{2192}country database management.");
     println!("      update            Download a fresh database, verify it by OPENING it");
     println!("                        with the server's own reader, and swap it in");

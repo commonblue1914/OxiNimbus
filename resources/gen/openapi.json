@@ -35371,6 +35371,8 @@
           "scopes",
           "auto_provision",
           "admin_groups",
+          "required_groups",
+          "groups_claim",
           "disable_password_login",
           "provider_name",
           "callback_url",
@@ -35415,11 +35417,19 @@
             },
             "description": "Field names overridden by environment variables (read-only in UI)"
           },
+          "groups_claim": {
+            "type": "string",
+            "description": "Token claim that carries the groups or roles (default `groups`)."
+          },
           "issuer_url": {
             "type": "string"
           },
           "provider_name": {
             "type": "string"
+          },
+          "required_groups": {
+            "type": "string",
+            "description": "Comma-separated groups or roles; a person must hold one of them (or\nan admin group) to sign in through OIDC. Empty admits everyone the\nidentity provider authenticates."
           },
           "scopes": {
             "type": "string"
@@ -38009,6 +38019,13 @@
           "enabled": {
             "type": "boolean"
           },
+          "groups_claim": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None = keep existing; blank falls back to `groups`."
+          },
           "issuer_url": {
             "type": "string"
           },
@@ -38017,6 +38034,13 @@
               "string",
               "null"
             ]
+          },
+          "required_groups": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None = keep existing; an empty string clears the requirement."
           },
           "scopes": {
             "type": [

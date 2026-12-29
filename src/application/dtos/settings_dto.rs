@@ -79,6 +79,12 @@ pub struct OidcSettingsDto {
     pub scopes: String,
     pub auto_provision: bool,
     pub admin_groups: String,
+    /// Comma-separated groups or roles; a person must hold one of them (or
+    /// an admin group) to sign in through OIDC. Empty admits everyone the
+    /// identity provider authenticates.
+    pub required_groups: String,
+    /// Token claim that carries the groups or roles (default `groups`).
+    pub groups_claim: String,
     pub disable_password_login: bool,
     pub provider_name: String,
     /// Auto-generated callback URL the admin must register in their IdP
@@ -102,6 +108,10 @@ pub struct SaveOidcSettingsDto {
     pub scopes: Option<String>,
     pub auto_provision: Option<bool>,
     pub admin_groups: Option<String>,
+    /// None = keep existing; an empty string clears the requirement.
+    pub required_groups: Option<String>,
+    /// None = keep existing; blank falls back to `groups`.
+    pub groups_claim: Option<String>,
     pub disable_password_login: Option<bool>,
     pub provider_name: Option<String>,
 }

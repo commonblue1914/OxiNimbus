@@ -49,6 +49,8 @@ OXICLOUD_OIDC_PROVIDER_NAME="Authentik"
 | `OXICLOUD_OIDC_AUTO_PROVISION` | `true` | Auto-create users on first login |
 | `OXICLOUD_OIDC_AUTO_LINK_EMAIL_MATCH` | `true` | Auto-link existing local users to their OIDC identity when the IdP-returned email (with `email_verified=true`) matches an existing local account. See narrative below. |
 | `OXICLOUD_OIDC_ADMIN_GROUPS` | — | OIDC groups that grant admin role |
+| `OXICLOUD_OIDC_REQUIRED_GROUPS` | — | Groups or roles of which a person must hold one to sign in. See [Required groups](#required-groups). |
+| `OXICLOUD_OIDC_GROUPS_CLAIM` | `groups` | Token claim that carries the groups or roles |
 | `OXICLOUD_OIDC_DISABLE_PASSWORD_LOGIN` | `false` | **DEPRECATED** — use `OXICLOUD_AUTH_METHODS=oidc` instead. Emits a boot warning; slated for removal in next major release. |
 | `OXICLOUD_OIDC_PROVIDER_NAME` | `SSO` | Label shown on the login button |
 
@@ -63,6 +65,65 @@ successful SSO sign-in, including returning users. A matching group grants the
 Admin role; users without a match receive the User role. Instance owners and
 external accounts are not remapped. Leaving the setting empty preserves manually
 assigned roles on existing accounts.
+
+### Required groups
+
+By default everyone your identity provider authenticates can sign in, and
+gets an account on first sign-in. To admit only some of them, name the
+groups or roles that are allowed:
+
+```bash
+OXICLOUD_OIDC_REQUIRED_GROUPS="cloud-users"
+OXICLOUD_OIDC_ADMIN_GROUPS="cloud-admins"
+```
+
+With this set, a person signs in only if their token carries `cloud-users`
+or `cloud-admins`. Anyone else is sent back to the login page with "Your
+account isn't allowed to use this server", no account is created for them,
+and the refusal is written to the audit log (`event=oidc.callback_rejected`,
+`reason=missing_required_group`).
+
+- One required group is enough; list several separated by commas.
+- An admin group admits on its own, so an administrator cannot be locked
+  out by the list of ordinary users' groups.
+- Required names are compared exactly, including upper and lower case.
+- The rule applies on every SSO sign-in. Someone who loses the group is
+  refused the next time they sign in; their account and files are left as
+  they are. Sessions and app passwords they already hold keep working until
+  they expire or are revoked — deactivate the account, or use your
+  provider's back-channel logout, to end them at once.
+- The rule covers SSO only. Where password or magic-link sign-in is also
+  enabled, those remain separate doors; set `OXICLOUD_AUTH_METHODS=oidc` to
+  make SSO the only one.
+- Both settings can also be changed in **Admin → OIDC**. If a wrong value
+  there locks everyone out, start the server with
+  `OXICLOUD_OIDC_REQUIRED_GROUPS=` (empty): the environment wins over the
+  stored setting and opens sign-in again.
+
+#### Which claim is read
+
+Groups are read from the `groups` claim of the ID token. Set
+`OXICLOUD_OIDC_GROUPS_CLAIM` when your provider puts them elsewhere; a
+dotted name reads a nested claim. The same claim feeds both
+`OXICLOUD_OIDC_REQUIRED_GROUPS` and `OXICLOUD_OIDC_ADMIN_GROUPS`. The claim
+may be a list of names or a single name.
+
+When a required group is set and the ID token carries nothing at that
+claim, the provider's UserInfo endpoint is asked as well before refusing.
+
+Keycloak realm roles, as an example:
+
+```bash
+OXICLOUD_OIDC_GROUPS_CLAIM="realm_access.roles"
+OXICLOUD_OIDC_REQUIRED_GROUPS="cloud-user"
+OXICLOUD_OIDC_ADMIN_GROUPS="cloud-admin"
+```
+
+In Keycloak the role mappers of the `roles` client scope decide which
+tokens carry the roles; turn on **Add to ID token** (or **Add to
+userinfo**) for the realm-roles mapper. For client roles, add a mapper with
+a flat claim name such as `roles` and point `OXICLOUD_OIDC_GROUPS_CLAIM` at
+it — a client ID that contains a dot cannot be reached with a dotted name.
 
 ### Multiple origins
 

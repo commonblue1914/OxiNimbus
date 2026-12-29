@@ -193,6 +193,11 @@ log "Server is ready."
 # process state on the OP. It resets the override itself, but running it
 # after everything else means a failure part-way through cannot hand a
 # later file an identity it did not ask for.
+#
+# `required_groups.hurl` goes after it for the same reason, and for one
+# more: it changes the server's OIDC settings through the admin API. It
+# puts them back, but a failure part-way through would leave sign-in
+# requiring a group for whatever ran next.
 log "Running OIDC Hurl tests..."
 hurl --variables-file "$OIDC_DIR/test.env" \
      --file-root "$REPO_ROOT/tests" \
@@ -203,6 +208,7 @@ hurl --variables-file "$OIDC_DIR/test.env" \
      "$OIDC_DIR/nc_pairing_via_magic_link.hurl" \
      "$OIDC_DIR/password_login_coaching.hurl" \
      "$OIDC_DIR/link_unlink.hurl" \
-     "$OIDC_DIR/avatar_idp_picture_absent.hurl"
+     "$OIDC_DIR/avatar_idp_picture_absent.hurl" \
+     "$OIDC_DIR/required_groups.hurl"
 
 log "OIDC tests passed."
