@@ -107,6 +107,14 @@ enable_video_thumbnails = true
 # searches and reads their files. Each organization turns it on for itself.
 # See docs/config/ai-connector.md.
 # enable_ai_connector = true
+# The built-in AI assistant: whether organizations may set up a model that
+# answers people's questions from the files they can read. Each
+# organization sets its own model up. `ai_assistant_local_addresses`: the
+# addresses on the server's own network where a model may be; without one,
+# only a public host over HTTPS. See docs/config/ai-assistant.md.
+# enable_ai_assistant = true
+# ai_assistant_local_addresses = "http://ollama:11434"
+# ai_assistant_timeout_secs = 180
 # Vault keys: whether people can set up the keys for end-to-end encrypted
 # drives. Off unless set. See docs/architecture/vault-keys.md.
 # enable_vaults = false

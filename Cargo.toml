@@ -443,6 +443,15 @@ path = "src/bin/fake-tika.rs"
 required-features = ["test_utils"]
 
 [[bin]]
+name = "fake-llm"
+path = "src/bin/fake-llm.rs"
+# Test-suite stand-in for a language model server (built-in AI assistant):
+# scripted by the question, speaks chat completions and the Messages
+# exchange, and logs what is sent to it so the tests can prove a protected
+# file's text never leaves. Same no-ship-in-release status as fake-tika.
+required-features = ["test_utils"]
+
+[[bin]]
 name = "load-seed"
 path = "src/bin/load-seed.rs"
 # Test fixture seeder. Gated behind the empty `load_seed_bin` feature so

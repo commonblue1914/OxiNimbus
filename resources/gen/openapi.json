@@ -4553,6 +4553,144 @@
         }
       }
     },
+    "/api/admin/tenant/ai-assistant": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "get_ai_assistant_settings",
+        "responses": {
+          "200": {
+            "description": "The organization's model for the built-in assistant. A stored key is never returned, only whether there is one",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAssistantSettingsDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:ro"
+          ]
+        }
+      },
+      "put": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "set_ai_assistant_settings",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SetAiAssistantSettingsDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Stored. `api_key`: leave out or null to keep the stored key, an empty string to remove it. A stored key is dropped when the address moves to another host and no new key comes with it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAssistantSettingsDto"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "An address this server may not call, or switched on without an address and a model",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          },
+          "422": {
+            "description": "Not this shape"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/admin/tenant/ai-assistant/test": {
+      "post": {
+        "tags": [
+          "admin"
+        ],
+        "description": "Requires the deployment administrator role; enforced by the compiled policy declared on the `/api/admin` nest.",
+        "operationId": "test_ai_assistant",
+        "responses": {
+          "200": {
+            "description": "Whether the stored model answered one fixed sentence. Nothing of the organization is sent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAssistantTestDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Administrator required"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "admin",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
     "/api/admin/tenant/ai-connector": {
       "get": {
         "tags": [
@@ -7623,6 +7761,137 @@
           "role": "admin",
           "scope": [
             "admin:rw"
+          ]
+        }
+      }
+    },
+    "/api/ai-assistant": {
+      "get": {
+        "tags": [
+          "ai-assistant"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "get_ai_assistant",
+        "responses": {
+          "200": {
+            "description": "Whether the caller's organization has an assistant, and the host its questions and file text go to",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AiAssistantDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not for guests"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "files:ro"
+          ]
+        }
+      }
+    },
+    "/api/ai-assistant/ask": {
+      "post": {
+        "tags": [
+          "ai-assistant"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "ask_ai_assistant",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AskAiAssistantDto"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Server-sent events, each one an `AiAssistantEventDto` as JSON: what the assistant is doing (`searching`, `listing`, `reading`), then one `answer` or `error`, after which the stream ends. The conversation is not stored: send it again, with the answer added, to go on",
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Not a conversation that ends with a question, or too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "Not for guests"
+          },
+          "404": {
+            "description": "No assistant here",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The caller's last question is still being answered",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Not this shape"
+          },
+          "429": {
+            "description": "Too many questions in a minute",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "files:ro"
           ]
         }
       }
@@ -28296,6 +28565,275 @@
         },
         "additionalProperties": false
       },
+      "AiAssistantDto": {
+        "type": "object",
+        "description": "`GET /api/ai-assistant`: whether the caller has an assistant here, and\nwhere their questions go.",
+        "required": [
+          "enabled",
+          "model",
+          "host"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "False when the operator or the organization has it off, or nothing\nwas set up."
+          },
+          "host": {
+            "type": "string",
+            "description": "The host the questions, and text of the files that answer them, are\nsent to. Empty while off."
+          },
+          "model": {
+            "type": "string",
+            "description": "The model that answers, as the administrator named it. Empty while\noff."
+          }
+        }
+      },
+      "AiAssistantEventDto": {
+        "oneOf": [
+          {
+            "type": "object",
+            "description": "The model searches the person's files for this.",
+            "required": [
+              "query",
+              "type"
+            ],
+            "properties": {
+              "query": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "searching"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The model looks into a folder.",
+            "required": [
+              "type"
+            ],
+            "properties": {
+              "type": {
+                "type": "string",
+                "enum": [
+                  "listing"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The model read this file.",
+            "required": [
+              "title",
+              "type"
+            ],
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "reading"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The end, when there is an answer.",
+            "required": [
+              "text",
+              "sources",
+              "outcome",
+              "type"
+            ],
+            "properties": {
+              "outcome": {
+                "$ref": "#/components/schemas/AiAssistantOutcome"
+              },
+              "sources": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/AiAssistantSourceDto"
+                }
+              },
+              "text": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "answer"
+                ]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "description": "The end, when there is none. `reason`: one of the test's reasons,\nor `took_too_long`.",
+            "required": [
+              "reason",
+              "type"
+            ],
+            "properties": {
+              "reason": {
+                "type": "string"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "error"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "One event of the answer's stream (`text/event-stream`; each event's\ndata is one of these)."
+      },
+      "AiAssistantMessageDto": {
+        "type": "object",
+        "required": [
+          "role",
+          "text"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AiAssistantRole"
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "AiAssistantOutcome": {
+        "type": "string",
+        "description": "How a question ended.",
+        "enum": [
+          "answered",
+          "refused",
+          "cut_off",
+          "gave_up"
+        ]
+      },
+      "AiAssistantRole": {
+        "type": "string",
+        "enum": [
+          "user",
+          "assistant"
+        ]
+      },
+      "AiAssistantSettingsDto": {
+        "type": "object",
+        "description": "`GET /api/admin/tenant/ai-assistant`.",
+        "required": [
+          "available",
+          "enabled",
+          "api_style",
+          "base_url",
+          "model",
+          "has_api_key",
+          "api_key_unreadable",
+          "protected_files",
+          "local_addresses"
+        ],
+        "properties": {
+          "api_key_unreadable": {
+            "type": "boolean",
+            "description": "A key is stored but this server can no longer open it (its secret\nchanged). It has to be typed in again."
+          },
+          "api_style": {
+            "$ref": "#/components/schemas/ApiStyle"
+          },
+          "available": {
+            "type": "boolean",
+            "description": "False when the operator has the assistant off for the whole server."
+          },
+          "base_url": {
+            "type": "string",
+            "description": "Where the model is. Empty while nothing was set up."
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_api_key": {
+            "type": "boolean",
+            "description": "Whether a key is stored. The key itself is never sent back."
+          },
+          "local_addresses": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Addresses on the server's own network that the operator opened for\nthis organization (`OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES`). Any\nother address has to be a public host over HTTPS."
+          },
+          "model": {
+            "type": "string"
+          },
+          "protected_files": {
+            "$ref": "#/components/schemas/AiProtectedFiles"
+          },
+          "updated_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "updated_by": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          }
+        }
+      },
+      "AiAssistantSourceDto": {
+        "type": "object",
+        "description": "A file the answer was read from.",
+        "required": [
+          "id",
+          "title",
+          "url"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "Opens the file in the web app."
+          }
+        }
+      },
+      "AiAssistantTestDto": {
+        "type": "object",
+        "description": "`POST /api/admin/tenant/ai-assistant/test`: whether the stored model\nanswers.",
+        "required": [
+          "ok"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why not: `not_set_up`, `api_key_unreadable`, `address_not_allowed`,\n`unreachable`, `timed_out`, `unauthorized`, `not_found`,\n`rate_limited`, `rejected`, `failed`, `bad_answer`."
+          }
+        }
+      },
       "AiConnectionDto": {
         "type": "object",
         "description": "An AI app or key that can read the person's files.",
@@ -28586,6 +29124,14 @@
           }
         }
       },
+      "ApiStyle": {
+        "type": "string",
+        "description": "How a model is spoken to. Not who made it: most servers, local and\nhosted, speak the first.",
+        "enum": [
+          "openai",
+          "anthropic"
+        ]
+      },
       "AppPasswordCreatedResponseDto": {
         "type": "object",
         "description": "Response when an app password is created — includes the plain-text password\nthat is shown ONCE to the user.",
@@ -28810,6 +29356,22 @@
             ]
           }
         }
+      },
+      "AskAiAssistantDto": {
+        "type": "object",
+        "description": "`POST /api/ai-assistant/ask`: the conversation so far, as the browser\nkept it, ending with the question. The server keeps none of it.",
+        "required": [
+          "messages"
+        ],
+        "properties": {
+          "messages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AiAssistantMessageDto"
+            }
+          }
+        },
+        "additionalProperties": false
       },
       "AudioMetadataDto": {
         "type": "object",
@@ -32736,9 +33298,14 @@
           "shared_worker_bus",
           "partner_sharing",
           "ai_connector",
+          "ai_assistant",
           "vaults"
         ],
         "properties": {
+          "ai_assistant": {
+            "type": "boolean",
+            "description": "Whether the operator has the built-in AI assistant on. Whether the\ncaller's organization set one up is `GET /api/ai-assistant`. See\n`FeaturesConfig::enable_ai_assistant`."
+          },
           "ai_connector": {
             "type": "boolean",
             "description": "Whether the operator has the AI connector on. Whether the caller's\norganization uses it is `GET /api/ai-connector`. See\n`FeaturesConfig::enable_ai_connector`."
@@ -39134,6 +39701,42 @@
           }
         }
       },
+      "SetAiAssistantSettingsDto": {
+        "type": "object",
+        "description": "`PUT /api/admin/tenant/ai-assistant`.",
+        "required": [
+          "enabled",
+          "api_style",
+          "base_url",
+          "model",
+          "protected_files"
+        ],
+        "properties": {
+          "api_key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Left out or `null`: the stored key stays, unless the address moves\nto another host, which drops it. `\"\"`: no key. Anything else: the\nnew key."
+          },
+          "api_style": {
+            "$ref": "#/components/schemas/ApiStyle"
+          },
+          "base_url": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "model": {
+            "type": "string"
+          },
+          "protected_files": {
+            "$ref": "#/components/schemas/AiProtectedFiles"
+          }
+        },
+        "additionalProperties": false
+      },
       "SetAiConnectorSettingsDto": {
         "type": "object",
         "description": "Body of `PUT /api/admin/tenant/ai-connector`. Replaces the whole\nsetting.",
@@ -41962,6 +42565,10 @@
     {
       "name": "shares",
       "description": "Shared links endpoints"
+    },
+    {
+      "name": "ai-assistant",
+      "description": "The built-in AI assistant: questions about the caller's files, answered by the model the organization's administrator set up"
     },
     {
       "name": "ai-connector",

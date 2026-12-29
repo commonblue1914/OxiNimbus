@@ -585,6 +585,30 @@ it on (`/api/admin/tenant/ai-connector`).
 
 Details: [AI Connector](/architecture/ai-connector). Gate step 86 covers it.
 
+## AI assistant
+
+The built-in assistant (`OXICLOUD_ENABLE_AI_ASSISTANT`, on by default) is
+off on every tenant until that tenant's administrators name a model
+(`/api/admin/tenant/ai-assistant`).
+
+- `storage.tenant_ai_assistant_settings` is tenant-scoped under row-level
+  security: one row per tenant, holding where its model is and the sealed
+  key for it. The key is sealed with the tenant's id as associated data,
+  so a row copied to another tenant does not open.
+- An address on the server's own network is usable only where the operator
+  listed it, and in multi-tenant mode an entry of
+  `OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES` must name the tenant it is for
+  (`<tenant id>=http://host:port`); an entry without one is refused at
+  start. Otherwise any tenant's administrator could point the server at a
+  neighbour's model, or at the platform's own services.
+- A question runs under the asker's tenant context from start to end
+  (`tenant_context::spawn`), so every search and read behind an answer is
+  the asker's tenant's.
+- The limits on questions (one at a time, twenty a minute) are keyed by
+  tenant and person.
+
+Design: [AI Assistant](/architecture/ai-assistant).
+
 ## Last connection, SSO invitations, countries (upstream sync, 2026-12)
 
 What came in with OxiCloud main d6c1f821, and how it sits with tenants:
@@ -664,5 +688,6 @@ at `/api/admin/tenant/link-policy` and their data-protection policy at
 | Network rules: one tenant's rules refuse its own sync clients from outside its range, the other tenant's sync and the first tenant's web app keep working; switching off restores it | `tests/multitenant/98_network_rules.hurl` + audit checks in `run.sh` |
 | Secure view: one tenant's switch lets it grant the role and draw its pages; the other tenant can do neither, and finds nothing of the first's; switching off stops drawing | `tests/multitenant/99_secure_view.hurl` + DB and audit checks in `run.sh` |
 | AI apps: one tenant's switch, keys, waiting sign-ins, codes and tokens unknown on the other's hostname, its files unknown to the other's app, addresses of the hostname asked | `tests/multitenant/86_ai_connector.hurl` + DB and audit checks in `run.sh`; `ai_connector_pg_repository.rs` (`--features integration_tests`) |
+| AI assistant: one tenant's model, key and switch unknown on the other's hostname, an own-network address listed for one tenant refused to the other, the model asked with that tenant's key and files only | `tests/multitenant/87_ai_assistant.hurl` + DB, model-log and audit checks in `run.sh` |
 | Units, unit administrators and groups: two tenants with the same unit and group names; one tenant's unit, person, group and unit administrator unknown (404) on the other's hostname; a unit administrator's reach ends at the tenant; every new row carries its own tenant | `tests/multitenant/82_org_units.hurl` + DB and audit checks in `run.sh`; unit test in `middleware/tenant.rs` |
 | Context rules, routing, hostname parsing, allowlist | unit tests in `tenant_context.rs`, `tenant_routed_blob_backend.rs`, `tenant_ports.rs`, `middleware/tenant.rs` |

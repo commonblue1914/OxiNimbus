@@ -261,6 +261,123 @@ export type AdoptVaultKeyDto = {
 };
 
 /**
+ * `GET /api/ai-assistant`: whether the caller has an assistant here, and
+ * where their questions go.
+ */
+export type AiAssistantDto = {
+    /**
+     * False when the operator or the organization has it off, or nothing
+     * was set up.
+     */
+    enabled: boolean;
+    /**
+     * The host the questions, and text of the files that answer them, are
+     * sent to. Empty while off.
+     */
+    host: string;
+    /**
+     * The model that answers, as the administrator named it. Empty while
+     * off.
+     */
+    model: string;
+};
+
+/**
+ * One event of the answer's stream (`text/event-stream`; each event's
+ * data is one of these).
+ */
+export type AiAssistantEventDto = {
+    query: string;
+    type: 'searching';
+} | {
+    type: 'listing';
+} | {
+    title: string;
+    type: 'reading';
+} | {
+    outcome: AiAssistantOutcome;
+    sources: Array<AiAssistantSourceDto>;
+    text: string;
+    type: 'answer';
+} | {
+    reason: string;
+    type: 'error';
+};
+
+export type AiAssistantMessageDto = {
+    role: AiAssistantRole;
+    text: string;
+};
+
+/**
+ * How a question ended.
+ */
+export type AiAssistantOutcome = 'answered' | 'refused' | 'cut_off' | 'gave_up';
+
+export type AiAssistantRole = 'user' | 'assistant';
+
+/**
+ * `GET /api/admin/tenant/ai-assistant`.
+ */
+export type AiAssistantSettingsDto = {
+    /**
+     * A key is stored but this server can no longer open it (its secret
+     * changed). It has to be typed in again.
+     */
+    api_key_unreadable: boolean;
+    api_style: ApiStyle;
+    /**
+     * False when the operator has the assistant off for the whole server.
+     */
+    available: boolean;
+    /**
+     * Where the model is. Empty while nothing was set up.
+     */
+    base_url: string;
+    enabled: boolean;
+    /**
+     * Whether a key is stored. The key itself is never sent back.
+     */
+    has_api_key: boolean;
+    /**
+     * Addresses on the server's own network that the operator opened for
+     * this organization (`OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES`). Any
+     * other address has to be a public host over HTTPS.
+     */
+    local_addresses: Array<string>;
+    model: string;
+    protected_files: AiProtectedFiles;
+    updated_at?: string | null;
+    updated_by?: string | null;
+};
+
+/**
+ * A file the answer was read from.
+ */
+export type AiAssistantSourceDto = {
+    id: string;
+    title: string;
+    /**
+     * Opens the file in the web app.
+     */
+    url: string;
+};
+
+/**
+ * `POST /api/admin/tenant/ai-assistant/test`: whether the stored model
+ * answers.
+ */
+export type AiAssistantTestDto = {
+    ok: boolean;
+    /**
+     * Why not: `not_set_up`, `api_key_unreadable`, `address_not_allowed`,
+     * `unreachable`, `timed_out`, `unauthorized`, `not_found`,
+     * `rate_limited`, `rejected`, `failed`, `bad_answer`.
+     */
+    reason?: string | null;
+};
+
+/**
  * An AI app or key that can read the person's files.
  */
 export type AiConnectionDto = {
@@ -505,6 +622,12 @@ export type ApiErrorBody = {
 };
 
 /**
+ * How a model is spoken to. Not who made it: most servers, local and
+ * hosted, speak the first.
+ */
+export type ApiStyle = 'openai' | 'anthropic';
+
+/**
  * Response when an app password is created — includes the plain-text password
  * that is shown ONCE to the user.
  */
@@ -643,6 +766,14 @@ export type AppearanceDto = {
     selected_theme_id?: string | null;
     theme_diagnostics: Array<ThemeDiagnosticDto>;
     warning?: string | null;
+};
+
+/**
+ * `POST /api/ai-assistant/ask`: the conversation so far, as the browser
+ * kept it, ending with the question. The server keeps none of it.
+ */
+export type AskAiAssistantDto = {
+    messages: Array<AiAssistantMessageDto>;
 };
 
 export type AudioMetadataDto = {
@@ -3363,6 +3494,12 @@ export type FavoritesResourceItemDto = {
  * "unknown").
  */
 export type FeaturesDto = {
+    /**
+     * Whether the operator has the built-in AI assistant on. Whether the
+     * caller's organization set one up is `GET /api/ai-assistant`. See
+     * `FeaturesConfig::enable_ai_assistant`.
+     */
+    ai_assistant: boolean;
     /**
      * Whether the operator has the AI connector on. Whether the caller's
      * organization uses it is `GET /api/ai-connector`. See
@@ -8211,6 +8348,23 @@ export type SessionsPageDto = {
 };
 
 /**
+ * `PUT /api/admin/tenant/ai-assistant`.
+ */
+export type SetAiAssistantSettingsDto = {
+    /**
+     * Left out or `null`: the stored key stays, unless the address moves
+     * to another host, which drops it. `""`: no key. Anything else: the
+     * new key.
+     */
+    api_key?: string | null;
+    api_style: ApiStyle;
+    base_url: string;
+    enabled: boolean;
+    model: string;
+    protected_files: AiProtectedFiles;
+};
+
+/**
  * Body of `PUT /api/admin/tenant/ai-connector`. Replaces the whole
  * setting.
  */
@@ -12304,6 +12458,97 @@ export type AcquireBackendWriteLockResponses = {
 
 export type AcquireBackendWriteLockResponse = AcquireBackendWriteLockResponses[keyof AcquireBackendWriteLockResponses];
 
+export type GetAiAssistantSettingsData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/ai-assistant';
+};
+
+export type GetAiAssistantSettingsErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type GetAiAssistantSettingsResponses = {
+    /**
+     * The organization's model for the built-in assistant. A stored key is never returned, only whether there is one
+     */
+    200: AiAssistantSettingsDto;
+};
+
+export type GetAiAssistantSettingsResponse = GetAiAssistantSettingsResponses[keyof GetAiAssistantSettingsResponses];
+
+export type SetAiAssistantSettingsData = {
+    body: SetAiAssistantSettingsDto;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/ai-assistant';
+};
+
+export type SetAiAssistantSettingsErrors = {
+    /**
+     * An address this server may not call, or switched on without an address and a model
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+    /**
+     * Not this shape
+     */
+    422: unknown;
+};
+
+export type SetAiAssistantSettingsError = SetAiAssistantSettingsErrors[keyof SetAiAssistantSettingsErrors];
+
+export type SetAiAssistantSettingsResponses = {
+    /**
+     * Stored. `api_key`: leave out or null to keep the stored key, an empty string to remove it. A stored key is dropped when the address moves to another host and no new key comes with it
+     */
+    200: AiAssistantSettingsDto;
+};
+
+export type SetAiAssistantSettingsResponse = SetAiAssistantSettingsResponses[keyof SetAiAssistantSettingsResponses];
+
+export type TestAiAssistantData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/admin/tenant/ai-assistant/test';
+};
+
+export type TestAiAssistantErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Administrator required
+     */
+    403: unknown;
+};
+
+export type TestAiAssistantResponses = {
+    /**
+     * Whether the stored model answered one fixed sentence. Nothing of the organization is sent
+     */
+    200: AiAssistantTestDto;
+};
+
+export type TestAiAssistantResponse = TestAiAssistantResponses[keyof TestAiAssistantResponses];
+
 export type GetAiConnectorSettingsData = {
     body?: never;
     path?: never;
@@ -14002,6 +14247,82 @@ export type SendWebhookTestResponses = {
 };
 
 export type SendWebhookTestResponse = SendWebhookTestResponses[keyof SendWebhookTestResponses];
+
+export type GetAiAssistantData = {
+    body?: never;
+    path?: never;
+    query?: never;
+    url: '/api/ai-assistant';
+};
+
+export type GetAiAssistantErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not for guests
+     */
+    403: unknown;
+};
+
+export type GetAiAssistantResponses = {
+    /**
+     * Whether the caller's organization has an assistant, and the host its questions and file text go to
+     */
+    200: AiAssistantDto;
+};
+
+export type GetAiAssistantResponse = GetAiAssistantResponses[keyof GetAiAssistantResponses];
+
+export type AskAiAssistantData = {
+    body: AskAiAssistantDto;
+    path?: never;
+    query?: never;
+    url: '/api/ai-assistant/ask';
+};
+
+export type AskAiAssistantErrors = {
+    /**
+     * Not a conversation that ends with a question, or too long
+     */
+    400: ApiErrorBody;
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * Not for guests
+     */
+    403: unknown;
+    /**
+     * No assistant here
+     */
+    404: ApiErrorBody;
+    /**
+     * The caller's last question is still being answered
+     */
+    409: ApiErrorBody;
+    /**
+     * Not this shape
+     */
+    422: unknown;
+    /**
+     * Too many questions in a minute
+     */
+    429: ApiErrorBody;
+};
+
+export type AskAiAssistantError = AskAiAssistantErrors[keyof AskAiAssistantErrors];
+
+export type AskAiAssistantResponses = {
+    /**
+     * Server-sent events, each one an `AiAssistantEventDto` as JSON: what the assistant is doing (`searching`, `listing`, `reading`), then one `answer` or `error`, after which the stream ends. The conversation is not stored: send it again, with the answer added, to go on
+     */
+    200: string;
+};
+
+export type AskAiAssistantResponse = AskAiAssistantResponses[keyof AskAiAssistantResponses];
 
 export type GetAiConnectorData = {
     body?: never;

@@ -2806,6 +2806,9 @@ impl FeaturesConfig {
             enable_shared_worker_bus: true,
             enable_ocm: true,
             enable_ai_connector: true,
+            enable_ai_assistant: true,
+            ai_assistant_local_addresses: base.ai_assistant_local_addresses,
+            ai_assistant_timeout_secs: base.ai_assistant_timeout_secs,
             enable_vaults: true,
             ai_connector_client_metadata: base.ai_connector_client_metadata,
             webdav_drive_listing_prefix: base.webdav_drive_listing_prefix,
@@ -3082,6 +3085,32 @@ pub struct FeaturesConfig {
     ///
     /// Env: `OXICLOUD_ENABLE_AI_CONNECTOR` (default `true`).
     pub enable_ai_connector: bool,
+
+    /// The built-in AI assistant: a chat in the web app that answers from
+    /// the files the person asking can read, with a language model the
+    /// organization's administrator points it at (any server that speaks
+    /// chat completions, or the Messages exchange).
+    ///
+    /// On by default, and nothing is sent anywhere yet: each organization
+    /// is off until its administrator sets a model up. Off: the web app
+    /// shows no assistant and `/api/ai-assistant/ask` answers 404 whatever
+    /// an organization chose. See `docs/architecture/ai-assistant.md`.
+    ///
+    /// Env: `OXICLOUD_ENABLE_AI_ASSISTANT` (default `true`).
+    pub enable_ai_assistant: bool,
+
+    /// `OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES`, as written: the addresses
+    /// on the server's own network where an assistant's model may be
+    /// (`http://ollama:11434`). Without an entry, an administrator can
+    /// only name a public host over HTTPS. Parsed strictly when the
+    /// services are built, so a malformed entry stops the boot.
+    pub ai_assistant_local_addresses: String,
+
+    /// How long one request to the assistant's model may take, in
+    /// seconds. A model on a small machine needs minutes for a long text.
+    ///
+    /// Env: `OXICLOUD_AI_ASSISTANT_TIMEOUT_SECS` (default `180`).
+    pub ai_assistant_timeout_secs: u64,
 
     /// Whether people can set up vault keys: the keys their browser makes
     /// and keeps for end-to-end encrypted drives. The server only stores
@@ -3890,6 +3919,11 @@ impl Default for FeaturesConfig {
             // server-to-server endpoints and lets the server call out.
             enable_ocm: false,
             enable_ai_connector: true,
+            // As the connector: on, and nothing happens until an
+            // organization's administrator sets a model up.
+            enable_ai_assistant: true,
+            ai_assistant_local_addresses: String::new(),
+            ai_assistant_timeout_secs: 180,
             // Off until an operator asks for it, like OCR, scanning and DLP.
             enable_vaults: false,
             ai_connector_client_metadata: true,
@@ -5555,6 +5589,10 @@ impl AppConfig {
                 "OXICLOUD_AI_CONNECTOR_CLIENT_METADATA",
                 &mut config.features.ai_connector_client_metadata,
             ),
+            (
+                "OXICLOUD_ENABLE_AI_ASSISTANT",
+                &mut config.features.enable_ai_assistant,
+            ),
             // Vault keys. Strict too: a typo must not leave the feature
             // on for an operator who believes it is off.
             ("OXICLOUD_ENABLE_VAULTS", &mut config.features.enable_vaults),
@@ -5566,6 +5604,19 @@ impl AppConfig {
                     other => panic!("{name} must be true or false, got `{other}`"),
                 };
             }
+        }
+
+        if let Ok(v) = env::var("OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES") {
+            config.features.ai_assistant_local_addresses = v;
+        }
+        if let Ok(v) = env::var("OXICLOUD_AI_ASSISTANT_TIMEOUT_SECS") {
+            config.features.ai_assistant_timeout_secs = match v.trim().parse::<u64>() {
+                Ok(secs) if (5..=3600).contains(&secs) => secs,
+                _ => panic!(
+                    "OXICLOUD_AI_ASSISTANT_TIMEOUT_SECS must be a number of seconds from 5 to \
+                     3600, got `{v}`"
+                ),
+            };
         }
 
         // Partner sharing (Open Cloud Mesh). Strict on purpose: a typo must
@@ -6677,6 +6728,11 @@ impl AppConfig {
         // organization whose address it is used at, and it is off for
         // each organization until an administrator turns it on.
         //
+        // Nor is the AI assistant: its settings are tenant-scoped, it
+        // reads as the person who asks, and an address on the server's
+        // own network is open only to the organization the operator
+        // named for it.
+        //
         // Partner sharing (`enable_ocm`) is NOT in this list: its tables
         // are tenant-scoped, its housekeeping runs once per organization
         // and its doors are opened per hostname by the tenant layer.
@@ -7054,6 +7110,7 @@ mod tests {
         // servers are, so partner sharing stays the operator's choice.
         assert!(config.features.enable_ocm);
         assert!(config.features.enable_ai_connector);
+        assert!(config.features.enable_ai_assistant);
         assert!(config.features.enable_webdav);
         assert!(config.features.enable_nextcloud);
         assert!(config.nextcloud.enabled);

@@ -1,3 +1,4 @@
+pub mod ai_chat_http;
 pub mod ai_client_metadata;
 pub mod ai_connections_cleanup_service;
 pub mod ai_text_reader;

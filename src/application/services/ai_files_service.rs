@@ -95,17 +95,80 @@ pub const DEFAULT_CHARACTERS: usize = 30_000;
 /// Claude's own limit for an answer is about 150,000.
 pub const MAX_CHARACTERS: usize = 100_000;
 
-/// On whose behalf, and through which connection, an app asks.
+/// Which of the two ways a model reads through.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AiDoor {
+    /// An AI app the person connected (`/mcp`), by this connection.
+    App { connection_id: Uuid },
+    /// The built-in assistant: the organization's own choice of model,
+    /// asked from the web app.
+    Assistant,
+}
+
+/// On whose behalf, and through which door, a model asks.
 #[derive(Debug, Clone, Copy)]
 pub struct AiReader {
     pub user_id: Uuid,
-    pub connection_id: Uuid,
+    pub door: AiDoor,
     pub protected_files: AiProtectedFiles,
 }
 
 impl AiReader {
     fn subject(&self) -> Subject {
         Subject::User(self.user_id)
+    }
+
+    /// The audit line for text that went out. Each door has its own event,
+    /// so that "what did AI apps read" and "what did the assistant read"
+    /// are two filters, and the connector's stays what it was.
+    fn note_read(&self, file_id: &str, offset: usize, characters: usize) {
+        match self.door {
+            AiDoor::App { connection_id } => tracing::info!(
+                target: "audit",
+                event = "ai_connector.file_read",
+                user_id = %self.user_id,
+                connection_id = %connection_id,
+                file_id = %file_id,
+                offset,
+                characters,
+                "an AI app read a file",
+            ),
+            AiDoor::Assistant => tracing::info!(
+                target: "audit",
+                event = "ai_assistant.file_read",
+                user_id = %self.user_id,
+                file_id = %file_id,
+                offset,
+                characters,
+                "the AI assistant read a file",
+            ),
+        }
+    }
+
+    fn note_closed_drive(&self, resource_type: &'static str, resource_id: Uuid, drive_id: Uuid) {
+        match self.door {
+            AiDoor::App { connection_id } => tracing::info!(
+                target: "audit",
+                event = "ai_connector.read_refused",
+                reason = "drive_keeps_content_in",
+                user_id = %self.user_id,
+                connection_id = %connection_id,
+                resource_type,
+                resource_id = %resource_id,
+                drive_id = %drive_id,
+                "👮🏻‍♂️ an AI app was refused: the drive's sharing rules keep its content in",
+            ),
+            AiDoor::Assistant => tracing::info!(
+                target: "audit",
+                event = "ai_assistant.read_refused",
+                reason = "drive_keeps_content_in",
+                user_id = %self.user_id,
+                resource_type,
+                resource_id = %resource_id,
+                drive_id = %drive_id,
+                "👮🏻‍♂️ the AI assistant was refused: the drive's sharing rules keep its content in",
+            ),
+        }
     }
 }
 
@@ -120,6 +183,8 @@ pub enum AiRefusal {
     BadCursor,
     ExternalFolder,
     ViewOnly,
+    /// In a vault: only the person's own browser can read it.
+    Encrypted,
     Protected,
     /// Data protection has no verdict yet, or cannot be asked right now.
     NotCheckedYet,
@@ -162,6 +227,10 @@ impl std::fmt::Display for AiRefusal {
             Self::ViewOnly => f.write_str(
                 "This file is shared with this person for viewing only. They can look at it in \
                  OxiNimbus, but AI apps cannot read it.",
+            ),
+            Self::Encrypted => f.write_str(
+                "This is in an encrypted vault. Only the person's own browser can read it; the \
+                 server and AI apps cannot.",
             ),
             Self::Protected => f.write_str(
                 "The organization's data protection rules keep this file inside. AI apps cannot \
@@ -485,17 +554,7 @@ impl AiFilesService {
         if reader.protected_files == AiProtectedFiles::Allow || !rules.keeps_content_in() {
             return None;
         }
-        tracing::info!(
-            target: "audit",
-            event = "ai_connector.read_refused",
-            reason = "drive_keeps_content_in",
-            user_id = %reader.user_id,
-            connection_id = %reader.connection_id,
-            resource_type,
-            resource_id = %resource_id,
-            drive_id = %drive_id,
-            "👮🏻‍♂️ an AI app was refused: the drive's sharing rules keep its content in",
-        );
+        reader.note_closed_drive(resource_type, resource_id, drive_id);
         Some(AiRefusal::DriveKeepsIn)
     }
 
@@ -613,6 +672,11 @@ impl AiFilesService {
             Err(e) if e.kind == ErrorKind::NotFound => return Ok(Err(AiRefusal::UnknownFile)),
             // Known to the person, but not to read.
             Err(e) if e.kind == ErrorKind::AccessDenied => return Ok(Err(AiRefusal::ViewOnly)),
+            // A vault's content is ciphertext to the server: said as what
+            // it is, not as a failure of the server.
+            Err(e) if e.kind == ErrorKind::ClientEncryptedUnsupported => {
+                return Ok(Err(AiRefusal::Encrypted));
+            }
             Err(e) => return Err(e),
         }
         let drive_id = match self.drives.get_drive_id_and_policies_for_file(id).await {
@@ -650,16 +714,7 @@ impl AiFilesService {
         else {
             return Ok(Err(AiRefusal::UnknownFile));
         };
-        tracing::info!(
-            target: "audit",
-            event = "ai_connector.file_read",
-            user_id = %reader.user_id,
-            connection_id = %reader.connection_id,
-            file_id = %id,
-            offset,
-            characters = end - offset,
-            "an AI app read a file",
-        );
+        reader.note_read(&id, offset, end - offset);
         let folder = self.open_folder_of(authorization, reader, &file).await?;
         let path = match &folder {
             Some(folder) => {
@@ -778,6 +833,9 @@ impl AiFilesService {
             Ok(()) => {}
             Err(e) if matches!(e.kind, ErrorKind::NotFound | ErrorKind::AccessDenied) => {
                 return Ok(Err(AiRefusal::UnknownFolder));
+            }
+            Err(e) if e.kind == ErrorKind::ClientEncryptedUnsupported => {
+                return Ok(Err(AiRefusal::Encrypted));
             }
             Err(e) => return Err(e),
         }
@@ -1316,7 +1374,7 @@ mod tests {
         };
         let reader = AiReader {
             user_id: Uuid::nil(),
-            connection_id: Uuid::nil(),
+            door: AiDoor::Assistant,
             protected_files,
         };
         let answer = cleared_text(&guard, &File::saved(contents), &reader, Uuid::nil())
@@ -1499,7 +1557,7 @@ mod tests {
 
         let reader = |protected_files| AiReader {
             user_id: Uuid::nil(),
-            connection_id: Uuid::nil(),
+            door: AiDoor::Assistant,
             protected_files,
         };
         let closed = DrivePolicies {

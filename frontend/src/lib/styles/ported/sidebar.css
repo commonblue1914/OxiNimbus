@@ -390,6 +390,13 @@
 .nav-item[data-section="vault"] .oxi-icon {
     color: var(--color-text-muted);
 }
+/* Assistant - no hue either, for the vault's reason: the family is used up.
+   It is also the one row that is not a place where files are, and reads as
+   such without a colour of its own. */
+.nav-item[data-section="assistant"] i,
+.nav-item[data-section="assistant"] .oxi-icon {
+    color: var(--color-text-muted);
+}
 .nav-item[data-section="shared"] i,
 .nav-item[data-section="shared"] .oxi-icon {
     color: var(--color-cal-7);

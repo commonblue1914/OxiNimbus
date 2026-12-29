@@ -54,9 +54,10 @@ rm -rf "$WORK" && mkdir -p "$WORK/storage"
 # SERVER_PREFIX=/path if one of them is OXICLOUD_BASE_PATH.
 SERVER_PID=
 TIKA_PID=
+LLM_PID=
 CLAMD_PID=
 WOPI_MOCK_PID=
-trap 'kill $SERVER_PID $TIKA_PID $CLAMD_PID $WOPI_MOCK_PID 2>/dev/null || true' EXIT
+trap 'kill $SERVER_PID $TIKA_PID $CLAMD_PID $WOPI_MOCK_PID $LLM_PID 2>/dev/null || true' EXIT
 # It finds its locales relative to the repository root.
 start_server() {
 cd "$ROOT"
@@ -749,6 +750,37 @@ for needle in 'tenancy.ai_connector_set' 'ai_connector.connected' 'ai_connector.
   grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
 done
 echo "   ok: nothing an AI app was given at A opened anything at B"
+
+echo "── 87 AI assistant: each organization's model, key and answers are its own"
+# A stand-in model that logs what it is sent (src/bin/fake-llm.rs). The
+# operator lists its address for A alone.
+LLM_BIN="$ROOT/target/debug/fake-llm"
+test -x "$LLM_BIN" || { echo "build it: cargo build --features dev --bin fake-llm"; exit 1; }
+LLM_PORT=${MT_LLM_PORT:-8198}
+LLM_LOG="$WORK/fake-llm.log"
+FAKE_LLM_PORT=$LLM_PORT FAKE_LLM_LOG="$LLM_LOG" FAKE_LLM_KEY=key-of-tenant-a "$LLM_BIN" >>"$WORK/fake-llm.out" 2>&1 &
+LLM_PID=$!
+for _ in $(seq 1 50); do
+  curl -s -o /dev/null --noproxy 127.0.0.1 "http://127.0.0.1:$LLM_PORT/" && break; sleep 0.2
+done
+kill $SERVER_PID; wait $SERVER_PID 2>/dev/null || true
+start_server OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES="$TENANT_A=http://127.0.0.1:$LLM_PORT"
+hurl --test "${VARS[@]}" --variable "llm_url=http://127.0.0.1:$LLM_PORT" 87_ai_assistant.hurl
+# One row, A's; its key is sealed, not stored as typed.
+db_sql -c "SELECT string_agg(t.slug || ':' || s.enabled, ',' ORDER BY t.slug)
+             FROM storage.tenant_ai_assistant_settings s JOIN auth.tenants t ON t.id = s.tenant_id" \
+  | grep -qx 'tenant-a:true'
+db_sql -c "SELECT count(*) FROM storage.tenant_ai_assistant_settings
+            WHERE api_key_sealed IS NULL OR position('key-of-tenant-a'::bytea in api_key_sealed) > 0" | grep -qx 0
+# The model heard from A, with A's key, and nothing of B's.
+grep -q '^/v1/chat/completions key=key-of-tenant-a ' "$LLM_LOG" || { echo "the model was not asked with A's key"; exit 1; }
+if grep -Eq 'office-b|b\.test' "$LLM_LOG"; then echo "the model was sent something of B's"; exit 1; fi
+for needle in 'tenancy.ai_assistant_set' 'ai_assistant.settings_rejected.*address_not_allowed' \
+              'ai_assistant.rejected.*off' 'ai_assistant.asked'; do
+  grep -Eq "$needle" "$WORK/server.log" || { echo "missing audit line: $needle"; exit 1; }
+done
+kill $LLM_PID; wait $LLM_PID 2>/dev/null || true; LLM_PID=
+echo "   ok: A's model answered A; B had none and could not name A's"
 
 echo "── 83 partner organizations: A and B share through Open Cloud Mesh, L gets nothing (M4)"
 # An organization is known to its partners by `<hostname>:<public port>`,

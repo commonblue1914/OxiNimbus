@@ -1,3 +1,4 @@
+pub mod ai_assistant_ports;
 pub mod ai_connector_ports;
 pub mod antivirus_ports;
 pub mod auth_ports;

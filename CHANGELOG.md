@@ -3,6 +3,23 @@
 What changed in each OxiNimbus release. How the numbers work and how a
 release is cut: [versions and releases](docs/architecture/versioning.md).
 
+## 0.2.0 (in the works)
+
+### Added
+
+- **A built-in AI assistant** (optional, off until an organization's
+  administrator sets it up). People ask a question in the web app and get an
+  answer from the files they can read, with the files it read listed under
+  it. The administrator names the model: one on the organization's own
+  machines (Ollama, LM Studio, llama.cpp, vLLM) or a hosted one (OpenAI,
+  Claude and others). It only reads; files that data protection keeps
+  inside are kept from the model unless the administrator says the model is
+  the organization's own; files shared view-only and files in encrypted
+  vaults are never read. Nothing of a conversation is stored on the server.
+  [Setup](docs/config/ai-assistant.md),
+  [design and known limits](docs/architecture/ai-assistant.md). Tried
+  with one real local model; not yet with the hosted services.
+
 ## 0.1.0 (not released yet)
 
 The first release of OxiNimbus under its own name and its own version

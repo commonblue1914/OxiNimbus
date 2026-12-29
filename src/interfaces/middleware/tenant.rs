@@ -526,6 +526,15 @@ pub fn multi_tenant_route_allowed(method: &Method, path: &str, tenant: TenantId)
         // The AI connector (M4): the caller's own connections and keys,
         // and consenting to an app. See `/mcp` above.
         "/api/ai-connector",
+        // The built-in assistant: whether the tenant has one, and a
+        // question to it. The model, its key and the switch are the
+        // tenant's own row (`storage.tenant_ai_assistant_settings`, under
+        // row-level security; the key sealed to the tenant); a question
+        // runs in the asker's tenant from start to end; its limits are
+        // keyed by tenant and person; and an address on the server's own
+        // network is usable only by the tenant the operator listed it
+        // for. See `docs/architecture/ai-assistant.md`.
+        "/api/ai-assistant",
     ];
     if ALLOWED.iter().any(|p| under(p)) {
         // Content-hash lookups are an existence oracle; kept off.
@@ -810,6 +819,10 @@ mod tests {
             (Method::POST, "/api/ai-connector/requests/abc/approve"),
             (Method::POST, "/api/ai-connector/requests/abc/deny"),
             (Method::PUT, "/api/admin/tenant/ai-connector"),
+            (Method::GET, "/api/ai-assistant"),
+            (Method::POST, "/api/ai-assistant/ask"),
+            (Method::PUT, "/api/admin/tenant/ai-assistant"),
+            (Method::POST, "/api/admin/tenant/ai-assistant/test"),
         ] {
             assert!(multi_tenant_route_allowed(&m, p, other()), "{m} {p}");
         }

@@ -566,6 +566,23 @@ Authorization: Bearer {{bob_access_token}}
 
 HTTP 403
 
+# 11n-quinquies — the built-in AI assistant. Asking has no resource to
+#        check a grant on either, so the gate is the nest's
+#        `MinRole::Internal`: what a guest was shown is not theirs to hand
+#        to a model. The allowed caller succeeding is pinned in
+#        ai_assistant.hurl.
+GET {{base_url}}/api/ai-assistant
+Authorization: Bearer {{bob_access_token}}
+
+HTTP 403
+
+POST {{base_url}}/api/ai-assistant/ask
+Authorization: Bearer {{bob_access_token}}
+Content-Type: application/json
+{ "messages": [ { "role": "user", "text": "list" } ] }
+
+HTTP 403
+
 GET {{base_url}}/api/partners
 Authorization: Bearer {{alice_token}}
 
