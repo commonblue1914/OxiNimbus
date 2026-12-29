@@ -7,7 +7,7 @@ name = "oxicloud"
 # name the release being prepared: keep it equal to the tag on a release
 # commit. Runtime consumers read `env!("OXICLOUD_VERSION")`. Upstream
 # OxiCloud pins this at 0.0.0; see docs/architecture/versioning.md.
-version = "0.1.0"
+version = "0.2.0-dev"
 edition = "2024"
 default-run = "oxicloud"
 
