@@ -350,6 +350,10 @@ pub struct FeaturesDto {
     /// organization uses it is `GET /api/ai-connector`. See
     /// `FeaturesConfig::enable_ai_connector`.
     pub ai_connector: bool,
+    /// Whether the operator has the built-in AI assistant on. Whether the
+    /// caller's organization set one up is `GET /api/ai-assistant`. See
+    /// `FeaturesConfig::enable_ai_assistant`.
+    pub ai_assistant: bool,
     /// Whether the operator has vault keys on (the key and unlock step
     /// of end-to-end encrypted drives). `false`: the web app shows none
     /// of it. See `FeaturesConfig::enable_vaults`.
@@ -484,6 +488,7 @@ pub async fn get_config(State(state): State<Arc<AppState>>) -> Json<ServerConfig
             // (the OpenAPI generator's state) offers nothing.
             partner_sharing: f.enable_ocm && state.partner_service.is_some(),
             ai_connector: f.enable_ai_connector,
+            ai_assistant: f.enable_ai_assistant,
             vaults: f.enable_vaults,
             // Named so the About dialog credits the vendor whose data is
             // ACTUALLY loaded, rather than the one we happen to document.

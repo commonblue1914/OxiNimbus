@@ -230,6 +230,9 @@ WOPI_MOCK_PID=""
 # fake-clamd, for section 9 (virus scan pass).
 CLAMD_PID=""
 
+# fake-llm, the "model" of ai_assistant.hurl.
+LLM_PID=""
+
 # Host directory the external-mount scenarios mount. Still under /tmp (a
 # per-user tmpfs on current systems, so writing there is fine) but a
 # DEDICATED tree, where `external_mounts_rest`/`_webdav` mounted `/tmp`
@@ -310,6 +313,10 @@ cleanup() {
   if [[ -n "$CLAMD_PID" ]]; then
     kill "$CLAMD_PID" 2>/dev/null || true
     wait "$CLAMD_PID" 2>/dev/null || true
+  fi
+  if [[ -n "$LLM_PID" ]]; then
+    kill "$LLM_PID" 2>/dev/null || true
+    wait "$LLM_PID" 2>/dev/null || true
   fi
   if [[ -n "$WOPI_MOCK_PID" ]]; then
     log "Stopping WOPI mock discovery (pid $WOPI_MOCK_PID)..."
@@ -449,6 +456,26 @@ export OXICLOUD_THEMES_PATH="$THEME_FIXTURE_ROOT"
 # scripts/helpers/make-geoip-fixture.py; its contents are pinned by the
 # unit test `the_committed_fixture_holds_what_the_api_scenario_expects`.
 export OXICLOUD_GEOIP_DATABASE_PATH="$REPO_ROOT/tests/fixtures/geoip-country-test.mmdb"
+# The built-in AI assistant's "model" (src/bin/fake-llm.rs), on the
+# server's own network. An address there is closed to every organization
+# unless the operator lists it, so it is listed here; the assistant itself
+# stays off until ai_assistant.hurl turns it on, and nothing else in the
+# suite reaches the fake. The port is also in tests/api/test.env
+# (`fake_llm_url`). The log is read after the main pass.
+LLM_BIN="$REPO_ROOT/target/$BUILD_TARGET/fake-llm"
+if [[ ! -x "$LLM_BIN" ]]; then
+  case "$BUILD_TARGET" in
+    debug)   cargo_build_logged "fake-llm (debug)"             --features dev --bin fake-llm || die "fake-llm build failed" ;;
+    release) cargo_build_logged "fake-llm (release)" --release --features test_utils --bin fake-llm || die "fake-llm build failed" ;;
+  esac
+fi
+LLM_PORT=19997
+LLM_LOG="$(mktemp "${TMPDIR:-/tmp}/fake-llm.XXXXXX")"
+FAKE_LLM_PORT="$LLM_PORT" FAKE_LLM_LOG="$LLM_LOG" FAKE_LLM_KEY="fake-key-for-tests" \
+  "$LLM_BIN" >/tmp/fake-llm.out 2>&1 &
+LLM_PID=$!
+export OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES="http://127.0.0.1:$LLM_PORT"
+
 log "Starting OxiCloud server ($BUILD_TARGET) on port $SERVER_PORT..."
 # `--config` pins the env file the binary reads AND suppresses the default
 # `.env` probe in main.rs, so a developer's repo-root `.env` can never leak
@@ -882,6 +909,10 @@ HURL_FILES=( \
   # M4: an AI app at /mcp. Own users; turns the default tenant's AI
   # connector, secure view and data protection on and off again.
   "$API_DIR/ai_connector.hurl" \
+  # The built-in AI assistant, against fake-llm (started above). Own
+  # users; turns the default tenant's assistant, secure view and data
+  # protection on and off again.
+  "$API_DIR/ai_assistant.hurl" \
   # Vault keys (the operator's switch is on in server.env). Own users,
   # deleted at the end.
   "$API_DIR/vault_keys.hurl" \
@@ -960,6 +991,26 @@ hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test 
   --variable "mount_mtime_file=$MOUNT_FIXTURE_MTIME_FILE" \
   --variable "wopi_mock_url=http://127.0.0.1:$WOPI_MOCK_PORT" \
   "${SELECTED_HURL[@]}"
+
+# What ai_assistant.hurl cannot see from the answers: what was SENT to the
+# model. The first card number belongs to a file that data protection
+# keeps inside, read while the organization's choice was `block`: it must
+# not be anywhere in what the fake received. The second was read after the
+# organization said its model counts as inside, so it must be there, which
+# also proves the log is one that would have shown the first.
+if selected ai_assistant; then
+  if grep -q '4111 1111 1111 1111' "$LLM_LOG"; then
+    die "ai_assistant: a file that data protection keeps inside was sent to the model"
+  fi
+  grep -q '5500 0000 0000 0004' "$LLM_LOG" \
+    || die "ai_assistant: the fake model's log does not show what was sent to it"
+  grep -q '^/v1/messages key=fake-key-for-tests ' "$LLM_LOG" \
+    || die "ai_assistant: the stored key did not reach the model"
+  if grep -q 'brandy' "$LLM_LOG"; then
+    die "ai_assistant: another person's file was sent to the model"
+  fi
+  log "ai_assistant: the model was sent only what it may read."
+fi
 
 #bash "$API_DIR/dedup_bulk_upload.sh"
 
@@ -1142,7 +1193,9 @@ fi
 # Selector name: the scenario's own, `auth_email_verified_required`.
 # The same pass also runs with OXICLOUD_ENABLE_VAULTS=false (the default,
 # which server.env turns on for the main pass): `vault_keys_off`.
-if selected auth_email_verified_required || selected vault_keys_off; then
+# And with OXICLOUD_ENABLE_AI_ASSISTANT=false (the default is true):
+# `ai_assistant_off`.
+if selected auth_email_verified_required || selected vault_keys_off || selected ai_assistant_off; then
   log "Restarting OxiCloud with OXICLOUD_REQUIRE_VERIFIED_EMAIL=true..."
   if [[ -n "$SERVER_PID" ]]; then
     kill "$SERVER_PID" 2>/dev/null || true
@@ -1151,6 +1204,7 @@ if selected auth_email_verified_required || selected vault_keys_off; then
   OXICLOUD_REQUIRE_VERIFIED_EMAIL=true \
   OXICLOUD_AUTH_OPAQUE_MODE=off \
   OXICLOUD_ENABLE_VAULTS=false \
+  OXICLOUD_ENABLE_AI_ASSISTANT=false \
     "$OXICLOUD_BIN" --config "$COMMON/server.env" &
   # Reassign so the EXIT trap kills THIS server. Without it the trap would
   # kill a dead pid and leave the second server holding the port.
@@ -1160,7 +1214,8 @@ if selected auth_email_verified_required || selected vault_keys_off; then
 
   mapfile -t POLICY_PASS < <(filter_scenarios \
     "$API_DIR/auth_email_verified_required.hurl" \
-    "$API_DIR/vault_keys_off.hurl")
+    "$API_DIR/vault_keys_off.hurl" \
+    "$API_DIR/ai_assistant_off.hurl")
   hurl --variables-file "$API_DIR/test.env" --file-root "$REPO_ROOT/tests" --test --jobs 1 \
     "${POLICY_PASS[@]}" \
     || die "verified-email policy pass failed"

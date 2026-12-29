@@ -20,6 +20,7 @@ vi.mock('$lib/api/endpoints/files', () => ({
 vi.mock('$lib/api/endpoints/folders', () => ({ deleteFolder: vi.fn(), moveFolder: vi.fn() }));
 vi.mock('$lib/api/endpoints/batch', () => ({ copyFiles: vi.fn(), copyFolders: vi.fn() }));
 vi.mock('$lib/api/endpoints/favorites', () => ({ addFavorite: vi.fn() }));
+vi.mock('$lib/api/endpoints/aiAssistant', () => ({ fetchAiAssistant: vi.fn() }));
 
 // `AppShell` calls `useNotifications()` on mount, which fetches the bell's
 // first page. Unmocked, that fetch fails in jsdom and the composable logs
@@ -103,6 +104,8 @@ import { logout } from '$lib/api/endpoints/auth';
 import { moveFile } from '$lib/api/endpoints/files';
 import { moveFolder } from '$lib/api/endpoints/folders';
 import { copyFiles, copyFolders } from '$lib/api/endpoints/batch';
+import { fetchAiAssistant } from '$lib/api/endpoints/aiAssistant';
+import { aiAssistant } from '$lib/stores/aiAssistant.svelte';
 import { session } from '$lib/stores/session.svelte';
 import { serverConfig } from '$lib/stores/serverConfig.svelte';
 import { ui } from '$lib/stores/ui.svelte';
@@ -140,6 +143,7 @@ function resetFeatures() {
 		recent_changes: true,
 		partner_sharing: false,
 		ai_connector: false,
+		ai_assistant: false,
 		vaults: false
 	};
 }
@@ -363,6 +367,33 @@ it.each([
 	expect(screen.getByTestId('appshell-nav-profile-app-passwords-link')).toBeTruthy();
 	const link = screen.queryByTestId('appshell-nav-profile-ai-apps-link');
 	expect(link?.getAttribute('href') ?? null).toBe(outcome === 'shows' ? '/profile/ai-apps' : null);
+});
+
+// The assistant is in the sidebar only where there is one to ask: the
+// operator's flag is on for every server by default, so the link also
+// waits for the ORGANIZATION to have set a model up. Never for guests,
+// whom the server refuses.
+it.each([
+	['shows', true, true, false],
+	['hides', false, true, false],
+	['hides', true, false, false],
+	['hides', true, true, true]
+])('%s the assistant (operator %s, organization %s, guest %s)', async (outcome, on, set, guest) => {
+	serverConfig.features = { ...serverConfig.features, ai_assistant: on };
+	session.me = { full: { user: { ...session.user, is_external: guest } } } as never;
+	vi.mocked(fetchAiAssistant).mockResolvedValue({ enabled: set, model: 'm', host: 'h' });
+	aiAssistant.reset();
+	render(AppShell, { props: { children } });
+	if (outcome === 'shows') {
+		const link = await screen.findByTestId('appshell-nav-assistant-link');
+		expect(link.getAttribute('href')).toBe('/assistant');
+	} else {
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(screen.queryByTestId('appshell-nav-assistant-link')).toBeNull();
+		// A guest is not even asked about: the server would answer 403.
+		if (guest || !on) expect(fetchAiAssistant).not.toHaveBeenCalled();
+	}
 });
 
 // The Vault key page is there only where the operator has vault keys on:

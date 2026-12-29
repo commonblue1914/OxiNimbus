@@ -738,6 +738,12 @@ pub fn create_api_routes(app_state: &Arc<AppState>) -> GatedRouter<Arc<AppState>
             "/ai-connector",
             crate::interfaces::api::handlers::ai_connector_handler::routes(),
         )
+        // The built-in AI assistant: questions about the caller's files,
+        // answered by the model the organization set up.
+        .nest(
+            "/ai-assistant",
+            crate::interfaces::api::handlers::ai_assistant_handler::routes(),
+        )
         // Each person's key set for end-to-end encrypted drives. Declares
         // `security` per route: their own credentials, nothing an app
         // password or an AI app carries.

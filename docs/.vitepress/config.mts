@@ -170,6 +170,7 @@ export default defineConfig({
             { text: "Admin Settings", link: "/config/admin-settings" },
             { text: "WOPI (Office Editing)", link: "/config/wopi" },
             { text: "AI Apps (MCP)", link: "/config/ai-connector" },
+            { text: "AI Assistant", link: "/config/ai-assistant" },
           ],
         },
         {

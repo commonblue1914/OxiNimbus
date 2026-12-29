@@ -1,5 +1,6 @@
 pub mod admin_external_mounts;
 pub mod admin_handler;
+pub mod ai_assistant_handler;
 pub mod ai_connector_handler;
 pub mod antivirus_handler;
 pub mod app_password_handler;

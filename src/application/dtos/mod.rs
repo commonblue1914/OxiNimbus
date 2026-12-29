@@ -1,4 +1,5 @@
 pub mod address_book_dto;
+pub mod ai_assistant_dto;
 pub mod ai_connector_dto;
 pub mod antivirus_dto;
 pub mod cursor;

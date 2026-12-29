@@ -13,6 +13,7 @@ OxiCloud is configured entirely via **environment variables** (no config files n
 - [OIDC / SSO](/config/oidc) — single sign-on with Keycloak, Authentik, Authelia, Google, Azure AD
 - [WOPI (Office Editing)](/config/wopi) — Collabora Online / OnlyOffice integration
 - [AI Apps (MCP)](/config/ai-connector) — let Claude, ChatGPT or a local AI app search and read files
+- [AI Assistant](/config/ai-assistant) — an assistant inside OxiNimbus that answers from people's files, with a local or hosted model of your choice
 
 ## Minimal `.env`
 

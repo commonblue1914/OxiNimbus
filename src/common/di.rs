@@ -913,6 +913,7 @@ impl AppServiceFactory {
         ai_connector_service: Arc<
             crate::application::services::ai_connector_service::AiConnectorService,
         >,
+        ai_chat_model: Arc<dyn crate::application::ports::ai_assistant_ports::ChatModelPort>,
         pool: &Arc<PgPool>,
     ) -> ApplicationServices {
         // Upcast the concrete bus once — service builders take the
@@ -1257,11 +1258,30 @@ impl AppServiceFactory {
             ),
         );
 
+        // The built-in AI assistant: reads through the same service as the
+        // connector, as the person who asks. The key that seals an
+        // organization's model key comes from the secret every instance
+        // shares.
+        let ai_assistant_service = Arc::new(
+            crate::application::services::ai_assistant_service::AiAssistantService::new(
+                self.config.features.enable_ai_assistant,
+                Arc::new(
+                    crate::infrastructure::repositories::pg::ai_assistant_pg_repository::AiAssistantSettingsPgRepository::new(
+                        pool.clone(),
+                    ),
+                ),
+                ai_chat_model,
+                ai_files_service.clone(),
+                self.config.auth.jwt_secret.as_bytes(),
+            ),
+        );
+
         tracing::info!("Application services initialized");
 
         ApplicationServices {
             ai_connector_service,
             ai_files_service,
+            ai_assistant_service,
             office_editor_service,
             dlp_service,
             network_rules_service,
@@ -2853,6 +2873,41 @@ impl AppServiceFactory {
             )
         };
 
+        // The client the built-in AI assistant reaches its model with. The
+        // operator's list of addresses on the server's own network is read
+        // here, strictly: a malformed entry stops the boot rather than
+        // leave an address open, or closed, that nobody meant.
+        let ai_chat_model: Arc<dyn crate::application::ports::ai_assistant_ports::ChatModelPort> = {
+            use crate::infrastructure::services::ai_chat_http::{
+                HttpChatModel, parse_local_addresses,
+            };
+            let features = &self.config.features;
+            let local = parse_local_addresses(
+                &features.ai_assistant_local_addresses,
+                crate::common::tenant_context::is_multi_tenant(),
+            )
+            .map_err(|e| {
+                DomainError::internal_error(
+                    "AiAssistant",
+                    format!("OXICLOUD_AI_ASSISTANT_LOCAL_ADDRESSES: {e}"),
+                )
+            })?;
+            Arc::new(
+                HttpChatModel::new(
+                    local,
+                    std::time::Duration::from_secs(features.ai_assistant_timeout_secs),
+                )
+                .map_err(|e| {
+                    DomainError::internal_error(
+                        "AiAssistant",
+                        format!(
+                            "cannot build the client that reaches the AI assistant's model: {e}"
+                        ),
+                    )
+                })?,
+            )
+        };
+
         // 3g. Secure view (M3 phase F): view-only sharing with watermarked
         // pages. Off per organization until its administrators turn it
         // on; the engine asks the same switch before it writes a
@@ -2937,6 +2992,7 @@ impl AppServiceFactory {
             secure_view_service,
             office_editor_service,
             ai_connector_service,
+            ai_chat_model,
             &pool,
         );
 
@@ -3680,6 +3736,11 @@ impl AppServiceFactory {
             // a few times per question.
             ai_call_rate_limiter: Arc::new(
                 crate::interfaces::middleware::rate_limit::WindowLimiter::new(120, 60, 50_000),
+            ),
+            // Questions to the built-in assistant: 20 a minute for each
+            // person. Every one costs the organization's model time.
+            ai_ask_rate_limiter: Arc::new(
+                crate::interfaces::middleware::rate_limit::WindowLimiter::new(20, 60, 50_000),
             ),
             email_sender: None,                   // populated below
             mock_email_sender: None,              // populated below
@@ -5297,6 +5358,10 @@ pub struct ApplicationServices {
         Arc<crate::application::services::ai_connector_service::AiConnectorService>,
     /// What a connected AI app finds and reads.
     pub ai_files_service: Arc<crate::application::services::ai_files_service::AiFilesService>,
+    /// The built-in AI assistant: each organization's model and the
+    /// answering of questions.
+    pub ai_assistant_service:
+        Arc<crate::application::services::ai_assistant_service::AiAssistantService>,
     /// Comments on files (M4). Always built: on per organization unless
     /// its administrators turn them off.
     pub comment_service: Arc<crate::application::services::comment_service::CommentService>,
@@ -5630,6 +5695,8 @@ pub struct AppState {
     pub ai_browser_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
     /// Per connection: the calls an AI app makes to `/mcp`.
     pub ai_call_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
+    /// Questions to the built-in AI assistant, counted per person.
+    pub ai_ask_rate_limiter: Arc<crate::interfaces::middleware::rate_limit::WindowLimiter>,
     /// Outbound transactional email — `None` when `OXICLOUD_SMTP_HOST` is
     /// empty. Endpoints that need email (magic-link invite, login-via-email)
     /// must return 503 when this is `None` rather than silently dropping

@@ -14,6 +14,7 @@ import { seedNonceFromCookie } from '$lib/auth/dpop-proof';
 import { drives } from '$lib/stores/drives.svelte';
 import { secureView } from '$lib/stores/secureView.svelte';
 import { commentsFeature } from '$lib/stores/comments.svelte';
+import { aiAssistant } from '$lib/stores/aiAssistant.svelte';
 import { officeEditors } from '$lib/stores/officeEditors.svelte';
 import { orgAccess } from '$lib/stores/orgAccess.svelte';
 import { vault } from '$lib/stores/vault.svelte';
@@ -231,6 +232,7 @@ class SessionStore {
 		drives.reset();
 		secureView.reset();
 		commentsFeature.reset();
+		aiAssistant.reset();
 		officeEditors.reset();
 		orgAccess.reset();
 		// An opened vault key belongs to the person who is leaving.

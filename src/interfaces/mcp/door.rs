@@ -25,7 +25,7 @@ use super::{
     unavailable,
 };
 use crate::application::services::ai_connector_service::{DoorRefusal, TokenState};
-use crate::application::services::ai_files_service::AiReader;
+use crate::application::services::ai_files_service::{AiDoor, AiReader};
 use crate::application::services::ai_oauth_wire::Addresses;
 use crate::common::di::AppState;
 use crate::interfaces::middleware::rate_limit::{budget_key, too_many_requests};
@@ -191,7 +191,9 @@ async fn answer(state: &AppState, req: Request<Body>) -> Response {
         Call::Tool { name, arguments } => {
             let reader = AiReader {
                 user_id: connection.user_id,
-                connection_id: connection.id,
+                door: AiDoor::App {
+                    connection_id: connection.id,
+                },
                 protected_files: admitted.choice.protected_files,
             };
             let run = tools::run(state, &reader, &here, name, arguments);

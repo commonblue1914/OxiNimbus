@@ -53,6 +53,7 @@
 	import { iconNameFor } from '$lib/utils/display';
 	import { t } from '$lib/i18n/index.svelte';
 	import { serverConfig } from '$lib/stores/serverConfig.svelte';
+	import { aiAssistant } from '$lib/stores/aiAssistant.svelte';
 	import { serverStatus } from '$lib/stores/serverStatus.svelte';
 	import { dialogs } from '$lib/stores/dialogs.svelte';
 	import { files as filesStore } from '$lib/stores/files.svelte';
@@ -203,6 +204,16 @@
 				label: t('nav.vaults', 'Vaults'),
 				icon: 'lock',
 				section: 'vault'
+			});
+		}
+		// The built-in assistant, where the organization set one up. Not
+		// for guests, whom the server refuses.
+		if (serverConfig.features.ai_assistant && aiAssistant.enabled && !session.isExternalUser) {
+			groups[0].links.push({
+				href: '/assistant',
+				label: t('nav.assistant', 'Assistant'),
+				icon: 'comments',
+				section: 'assistant'
 			});
 		}
 		// Pushed unconditionally — the filter below drops empty groups,
@@ -857,6 +868,15 @@
 			/* private mode / quota — the toggle still works this session */
 		}
 	}
+
+	// Whether the organization set an assistant up, for the sidebar. Asked
+	// once the person is known, and again for the next person to sign in
+	// (signing out resets the store).
+	$effect(() => {
+		if (serverConfig.features.ai_assistant && session.me && !session.isExternalUser) {
+			void aiAssistant.refresh();
+		}
+	});
 
 	let sidebarEl = $state<HTMLElement | null>(null);
 	let sidebarReturnFocus: HTMLElement | null = null;

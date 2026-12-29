@@ -71,6 +71,8 @@ const DEFAULT_FEATURES: ServerFeatures = {
 	partner_sharing: false,
 	// The same: a server older than the flag has no AI connector.
 	ai_connector: false,
+	// The same: a server older than the flag has no built-in assistant.
+	ai_assistant: false,
 	// The same: a server older than the flag has no vault keys.
 	vaults: false
 };
