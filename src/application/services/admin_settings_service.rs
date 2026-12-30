@@ -511,17 +511,27 @@ impl AdminSettingsService {
     // ========================================================================
 
     /// Check if public self-registration is enabled.
-    /// Priority: env var `OXICLOUD_DISABLE_REGISTRATION` > DB setting > default (true).
+    /// Priority: env var `OXICLOUD_DISABLE_REGISTRATION` > DB setting > default (false).
+    ///
+    /// Default is OFF: on a fresh install, with neither the env var nor
+    /// a dashboard choice set, a stranger must not be able to mint a
+    /// full internal account. OpenCloud, the parity benchmark, has no
+    /// open sign-up; the initial admin is created through `/api/setup`,
+    /// not registration, so a disabled default never blocks first-run.
+    /// An operator who wants public sign-up sets
+    /// `OXICLOUD_DISABLE_REGISTRATION=false` or flips the dashboard
+    /// toggle. A DB read error also fails closed here (deny-by-default).
     pub async fn get_registration_enabled(&self) -> bool {
-        // Env var override takes priority
-        if let Ok(val) = std::env::var("OXICLOUD_DISABLE_REGISTRATION") {
-            return !matches!(val.to_lowercase().as_str(), "true" | "1" | "yes");
-        }
-        // Check DB setting
-        match self.settings_repo.get("registration_enabled").await {
-            Ok(Some(val)) => val == "true",
-            _ => true, // default: enabled
-        }
+        let env_val = std::env::var("OXICLOUD_DISABLE_REGISTRATION").ok();
+        // A DB read error falls through to the disabled default — same
+        // deny-by-default direction as a missing setting.
+        let db_val = self
+            .settings_repo
+            .get("registration_enabled")
+            .await
+            .ok()
+            .flatten();
+        resolve_registration_enabled(env_val.as_deref(), db_val.as_deref())
     }
 
     /// Enable or disable public self-registration.
@@ -542,10 +552,59 @@ impl AdminSettingsService {
     }
 }
 
+/// Resolve the self-registration flag from its two sources, highest
+/// priority first: the `OXICLOUD_DISABLE_REGISTRATION` env override,
+/// then the stored `admin_settings.registration_enabled`, then the
+/// default.
+///
+/// The default is OFF (`false`). Extracted as a pure function so the
+/// precedence and the default can be pinned without a database or a
+/// process-global env var — see `registration_is_disabled_by_default`.
+fn resolve_registration_enabled(env_val: Option<&str>, db_val: Option<&str>) -> bool {
+    if let Some(v) = env_val {
+        // `DISABLE_REGISTRATION=true|1|yes` disables; any other value
+        // (including the test harness's `false`) enables.
+        return !matches!(v.to_lowercase().as_str(), "true" | "1" | "yes");
+    }
+    match db_val {
+        Some(v) => v == "true",
+        None => false, // default: disabled (deny-by-default)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
+
+    // Regression pin (security check of v0.1.0, hole 3): the released
+    // 0.1.0 defaulted self-registration ON, so a fresh install with
+    // neither `OXICLOUD_DISABLE_REGISTRATION` nor a stored setting let a
+    // stranger mint a full internal account with an unverified email.
+    // The lowest layer that would have caught a revert to default-on is
+    // this precedence function; a Hurl/E2E test needs a whole server and
+    // would not name the invariant as sharply.
+    #[test]
+    fn registration_is_disabled_by_default() {
+        assert!(!resolve_registration_enabled(None, None));
+    }
+
+    #[test]
+    fn stored_setting_decides_when_no_env_override() {
+        assert!(resolve_registration_enabled(None, Some("true")));
+        assert!(!resolve_registration_enabled(None, Some("false")));
+    }
+
+    #[test]
+    fn env_override_wins_over_stored_setting() {
+        // DISABLE=true disables even when the DB says enabled.
+        assert!(!resolve_registration_enabled(Some("true"), Some("true")));
+        // DISABLE=false (what the test harness sets) enables with no
+        // stored value.
+        assert!(resolve_registration_enabled(Some("false"), None));
+        // A non-boolean value is treated as "not disabling" → enabled.
+        assert!(resolve_registration_enabled(Some("off"), None));
+    }
 
     #[derive(Clone)]
     struct SharedBuf(Arc<Mutex<Vec<u8>>>);

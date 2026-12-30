@@ -2631,3 +2631,46 @@ mod upload_conflict_helper_tests {
         assert!(FileHandler::parse_source_mtime_str("1000", uid, "test.mtime").is_err());
     }
 }
+
+/// Regression guard for the serde_json stack-overflow (RUSTSEC-2026-0650).
+///
+/// This handler's `rename`/`move` paths — and every other handler that
+/// reads a request body as `serde_json::Value` (drive policies,
+/// `ui_preferences`, the NextCloud login poll, `rt_ws` frames) — parsed
+/// untrusted JSON with serde_json 1.0.150, which overflowed the stack
+/// (aborting the whole server PROCESS, for every user) on a body of
+/// repeatedly nested `$serde_json::private::RawValue` sentinels. Any
+/// authenticated user could take the instance down with one request;
+/// with the NextCloud compat surface on, no sign-in was needed. The fix
+/// is the dependency bump to serde_json >= 1.0.157, which bounds the
+/// recursion and returns an error instead.
+#[cfg(test)]
+mod serde_json_body_overflow_guard {
+    /// Build the exact payload shape that triggered the overflow: each
+    /// layer wraps the previous one in a RawValue sentinel whose string
+    /// value is 120-deep brackets, so parsing recurses `layers * 120`
+    /// deep. Mirrors the reproduction used in the v0.1.0 security check.
+    fn deep_rawvalue_payload(layers: usize) -> String {
+        let mut nested = String::from("1");
+        for _ in 0..layers {
+            let brackets = format!("{}{nested}{}", "[".repeat(120), "]".repeat(120));
+            let escaped = brackets.replace('\\', "\\u005c").replace('"', "\\u0022");
+            nested = format!("{{\"$serde_json::private::RawValue\":\"{escaped}\"}}");
+        }
+        nested
+    }
+
+    #[test]
+    fn deeply_nested_rawvalue_body_is_rejected_not_a_crash() {
+        // On serde_json 1.0.150 this parse overflowed the stack and
+        // aborted the test binary; on >= 1.0.157 it returns a clean
+        // `Err`. 400 layers is the depth confirmed to crash the server
+        // in the security check — far past the restored recursion limit.
+        let payload = deep_rawvalue_payload(400);
+        let parsed: Result<serde_json::Value, _> = serde_json::from_str(&payload);
+        assert!(
+            parsed.is_err(),
+            "deeply nested RawValue must be a bounded error, never parsed and never a stack overflow"
+        );
+    }
+}

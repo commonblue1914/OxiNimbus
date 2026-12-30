@@ -519,11 +519,26 @@ impl DedupHandler {
             }
         };
 
+        // A blob is arbitrary uploaded bytes and may be a scriptable
+        // document (HTML, SVG, XML). This door used to send no
+        // `Content-Disposition`, so the security-header middleware
+        // (`main.rs` → `interfaces::user_content`) could not tell the
+        // body was user content and left off the sandbox CSP — an
+        // uploaded `.html` then ran its script with the viewer's session
+        // on the app origin (CWE-79, same class as the reported
+        // `?inline=true` hole, a different door). Send a disposition for
+        // every type exactly as the REST download path does: media stays
+        // `inline`, scriptable documents become `attachment`, and either
+        // way the middleware now applies `csp_for(mime)`.
+        let disposition =
+            super::file_handler::build_content_disposition(&hash, &content_type, false);
+
         match dedup.read_blob_stream(&hash).await {
             Ok(stream) => Response::builder()
                 .status(StatusCode::OK)
-                .header(header::CONTENT_TYPE, content_type)
+                .header(header::CONTENT_TYPE, content_type.as_str())
                 .header(header::CONTENT_LENGTH, size.to_string())
+                .header(header::CONTENT_DISPOSITION, disposition)
                 .header("X-Dedup-Hash", &hash)
                 .body(Body::from_stream(stream))
                 .unwrap()
