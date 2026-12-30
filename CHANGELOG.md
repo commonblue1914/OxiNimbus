@@ -20,7 +20,7 @@ release is cut: [versions and releases](docs/architecture/versioning.md).
   [design and known limits](docs/architecture/ai-assistant.md). Tried
   with one real local model; not yet with the hosted services.
 
-## 0.1.0 (not released yet)
+## 0.1.0 (2026-12-30)
 
 The first release of OxiNimbus under its own name and its own version
 numbers. OxiNimbus is a fork of [OxiCloud](https://github.com/AtalayaLabs/OxiCloud):
