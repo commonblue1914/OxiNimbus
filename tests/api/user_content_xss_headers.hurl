@@ -95,6 +95,11 @@ file: file,fixtures/xss-payload.html; text/html
 HTTP 201
 [Captures]
 html_id: jsonpath "$.id"
+# Blob address for the dedup-door check in step 8c. The upload
+# response is a FileDto, which carries `content_hash` (the BLAKE3
+# blob hash); the download route `GET /api/files/{id}` returns the
+# bytes, not JSON, so the hash has to be read here.
+html_hash: jsonpath "$.content_hash"
 
 
 # ─────────────────────────────────────────────────────────────
@@ -203,6 +208,7 @@ file: file,fixtures/blue-image.png; image/png
 HTTP 201
 [Captures]
 png_id: jsonpath "$.id"
+png_hash: jsonpath "$.content_hash"
 
 GET {{base_url}}/api/files/{{png_id}}?inline=true
 Authorization: Bearer {{token}}
@@ -295,6 +301,51 @@ DELETE {{base_url}}/webdav/hurl-xss-probe.png
 Authorization: Bearer {{token}}
 
 HTTP *
+
+
+# ─────────────────────────────────────────────────────────────
+# Step 8c — THE SAME BUG, A THIRD DOOR: the dedup blob stream.
+#
+# `GET /api/dedup/blob/{hash}` returns a blob's raw bytes to any
+# user who owns a file referencing it. It sent `Content-Type:
+# <stored mime>` with NO `Content-Disposition`, so — exactly like
+# the WebDAV door in 8b — the security-header middleware could not
+# tell the body was user content and left off the sandbox CSP. An
+# uploaded .html fetched through this door ran its script with the
+# viewer's session; a fellow shared-drive member, or anyone holding
+# an upload-only link, could plant the file. Found in the v0.1.0
+# security check while confirming the advisory, not in the original
+# report — which is the failure mode this guards: "fixed on the two
+# doors we knew about".
+#
+# The fix routes this door through the same `build_content_disposition`
+# the REST download uses: a scriptable document becomes `attachment`
+# (and is sandboxed), media stays `inline`. The blob is addressed by
+# its BLAKE3 content hash (`html_hash` / `png_hash`, captured from the
+# upload FileDtos above).
+# ─────────────────────────────────────────────────────────────
+GET {{base_url}}/api/dedup/blob/{{html_hash}}
+Authorization: Bearer {{token}}
+
+HTTP 200
+[Asserts]
+header "Content-Disposition" startsWith "attachment"
+header "Content-Security-Policy" contains "sandbox"
+header "Content-Security-Policy" not contains "allow-scripts"
+header "Content-Security-Policy" not contains "allow-same-origin"
+header "X-Content-Type-Options" == "nosniff"
+
+# …and a real image through the same door must STILL render inline
+# and NOT be sandboxed — the half of the fix that keeps preview
+# working. Without it, forcing `attachment` on every blob would pass
+# the assertions above and silently break image preview.
+GET {{base_url}}/api/dedup/blob/{{png_hash}}
+Authorization: Bearer {{token}}
+
+HTTP 200
+[Asserts]
+header "Content-Disposition" startsWith "inline"
+header "Content-Security-Policy" not contains "sandbox"
 
 
 # ─────────────────────────────────────────────────────────────
