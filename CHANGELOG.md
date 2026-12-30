@@ -5,6 +5,15 @@ release is cut: [versions and releases](docs/architecture/versioning.md).
 
 ## 0.2.0 (in the works)
 
+### Changed
+
+- **OxiNimbus is now released under the Apache License 2.0.** The code it
+  takes from OxiCloud stays under OxiCloud's MIT license, with its
+  copyright notice (`NOTICE`, `licenses/OxiCloud-MIT.txt`). Version 0.1.0
+  was released under MIT and stays MIT. The image and the release archive
+  now carry the license files.
+  [What this means](docs/architecture/licensing.md).
+
 ### Added
 
 - **A built-in AI assistant** (optional, off until an organization's

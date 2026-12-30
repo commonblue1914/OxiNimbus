@@ -59,6 +59,10 @@ Please follow the development guidelines in the [CLAUDE.md](CLAUDE.md) file, whi
 - Testing requirements
 - Documentation standards
 
+## License of Contributions
+
+OxiNimbus is released under the [Apache License 2.0](LICENSE). Unless you say otherwise in the pull request, what you contribute is under that license (its section 5), with no other terms. Code that comes from OxiCloud stays under OxiCloud's [MIT license](licenses/OxiCloud-MIT.txt); see [NOTICE](NOTICE).
+
 ## Development Environment Setup
 
 Follow the setup instructions in the [README.md](README.md) to set up your development environment.

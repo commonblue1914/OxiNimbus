@@ -9,6 +9,9 @@ name = "oxicloud"
 # OxiCloud pins this at 0.0.0; see docs/architecture/versioning.md.
 version = "0.2.0-dev"
 edition = "2024"
+# OxiNimbus is Apache-2.0; the code it takes from OxiCloud stays under MIT
+# (NOTICE, licenses/OxiCloud-MIT.txt, docs/architecture/licensing.md).
+license = "Apache-2.0 AND MIT"
 default-run = "oxicloud"
 
 # `cargo binstall oxicloud` — fetches the prebuilt release tarball for the

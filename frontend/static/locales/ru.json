@@ -296,7 +296,7 @@
     },
     "manage_groups": "Управление группами",
     "admin": "Админ",
-    "mit_license": "Лицензия MIT",
+    "apache_license": "Лицензия Apache 2.0",
     "based_on": "Основано на OxiCloud",
     "title": "Меню пользователя"
   },

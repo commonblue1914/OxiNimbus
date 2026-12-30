@@ -65,7 +65,7 @@ The archive lands as a per-version-per-triple directory next to it:
 tar xzf oxicloud-<version>-<triple>.tar.gz
 cd oxicloud-<version>-<triple>/
 ls
-# oxicloud  example.env  LICENSE  README-install.md  README-themes.md  resources/
+# oxicloud  example.env  LICENSE  NOTICE  licenses/  README-install.md  README-themes.md  resources/
 ```
 
 The archive contains:
@@ -77,7 +77,7 @@ The archive contains:
   frontend are all baked in.
 - `example.env` — every OxiCloud environment variable documented with
   defaults. Copy to `.env` and edit as needed.
-- `LICENSE` — the project license.
+- `LICENSE`, `NOTICE`, `licenses/` — the project license (Apache 2.0), and the notice and MIT text for the code taken from OxiCloud.
 - `README-install.md` — a shorter version of this page for offline
   reference.
 

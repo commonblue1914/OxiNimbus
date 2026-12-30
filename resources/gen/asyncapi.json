@@ -1262,8 +1262,8 @@
   "info": {
     "description": "JSON-RPC 2.0 over WebSocket for control + events, Yjs sync protocol for\nCRDT binary frames. The wire is described here for the first-PR MVP\nsurface (folder-live updates); Phase B (comments, presence) and\nPhase C (sync-client push, album live) extend the same channels — see\n`docs/architecture/message-bus-and-notifications.md`.",
     "license": {
-      "name": "MIT",
-      "url": "https://opensource.org/licenses/MIT"
+      "name": "Apache-2.0",
+      "url": "https://www.apache.org/licenses/LICENSE-2.0"
     },
     "title": "OxiNimbus message bus",
     "version": "0.2.0-dev"

@@ -1,0 +1,22 @@
+OxiNimbus
+Copyright 2026 OxiNimbus contributors
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+OxiNimbus is a fork of OxiCloud (https://github.com/AtalayaLabs/OxiCloud)
+and includes software developed by the OxiCloud project:
+
+    Copyright (c) 2025 OxiCloud Contributors
+
+That software is used under the MIT License. Its copyright notice and
+permission notice are reproduced in licenses/OxiCloud-MIT.txt and continue
+to apply to it, including to code merged from OxiCloud after the fork.
+
+OxiCloud is a trademark of the OxiCloud project. OxiNimbus is an
+independent fork and is not affiliated with or endorsed by the OxiCloud
+project.
+
+Third-party components bundled with OxiNimbus keep their own licenses;
+see the credits in the About dialog (frontend/src/lib/credits.ts),
+resources/themes/NOTICE.md and
+src/infrastructure/services/secure_view/fonts/LICENSE-DejaVu.txt.

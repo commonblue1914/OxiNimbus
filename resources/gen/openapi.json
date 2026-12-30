@@ -4,7 +4,8 @@
     "title": "OxiNimbus API",
     "description": "REST API for OxiNimbus — self-hosted cloud storage, calendar & contacts",
     "license": {
-      "name": "MIT"
+      "name": "Apache-2.0",
+      "identifier": "Apache-2.0"
     },
     "version": "0.2.0-dev"
   },

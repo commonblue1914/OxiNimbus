@@ -4,7 +4,7 @@ secure_view/render.rs). Copied from the Debian package fonts-dejavu-core;
 licence text below is the upstream LICENSE from
 https://github.com/dejavu-fonts/dejavu-fonts. It is a permissive font
 licence (Bitstream Vera / Arev terms; DejaVu changes public domain), not
-GPL, and compatible with this project's MIT licence.
+GPL, and compatible with this project's Apache-2.0 licence.
 
 ------------------------------------------------------------------------
 

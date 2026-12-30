@@ -46,8 +46,9 @@
 			</div>
 			<h2 id="about-modal-title" class="about-modal__title">OxiNimbus</h2>
 			<div class="about-modal__version">{appVersion || 'v…'}</div>
-			<!-- OxiNimbus is a fork of OxiCloud (MIT). The credit stays visible
-			     here and in README.md; LICENSE keeps OxiCloud's copyright notice. -->
+			<!-- OxiNimbus (Apache-2.0) is a fork of OxiCloud (MIT). The credit stays
+			     visible here and in README.md; NOTICE and licenses/OxiCloud-MIT.txt
+			     keep OxiCloud's copyright notice and licence text. -->
 			<p class="about-modal__credit" data-testid="appshell-about-upstream">
 				<a href="https://github.com/AtalayaLabs/OxiCloud" target="_blank" rel="noopener">
 					{t('user_menu.based_on', 'Based on OxiCloud')}
@@ -83,7 +84,7 @@
 					data-testid="appshell-about-license-link"
 				>
 					<Icon name="file-alt" />
-					{t('user_menu.mit_license', 'MIT License')}
+					{t('user_menu.apache_license', 'Apache License 2.0')}
 				</a>
 			</div>
 			<!--

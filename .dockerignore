@@ -45,7 +45,6 @@ storage/
 # Documentation
 docs/
 *.md
-LICENSE
 CODEOWNERS
 
 # Project assets and tooling not needed by the build
