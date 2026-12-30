@@ -88,6 +88,10 @@ OxiNimbus publishes an image of its own.
    changelog section as its text. `Cargo.toml` and the tag must agree on
    that commit: a checkout reports the tag, an image build reports
    `Cargo.toml`.
+   A person publishes it, in GitHub's release form: the cloud sessions
+   that prepare a release may not create tags or releases. Choose the
+   commit as the tag's target by hand when `main` has moved on, as it had
+   for 0.1.0, which is tagged on the merge of #36.
 4. Afterwards, set `Cargo.toml` to the next version with `-dev`
    (`0.2.0-dev`), so an image built from `main` between releases does not
    call itself the release.
