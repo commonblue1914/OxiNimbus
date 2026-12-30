@@ -19,7 +19,7 @@ plan and its decisions are in `docs/plan/m3-content-protection.md` § B.
 
 The built-in extractor reads plain text in the server and documents in a
 helper process (below). Tika runs as its own service (Apache-2.0, nothing
-linked into the MIT core) and is reached over HTTP with `reqwest`, which
+linked into the server) and is reached over HTTP with `reqwest`, which
 was already a dependency.
 
 ## Documents are read in a helper process

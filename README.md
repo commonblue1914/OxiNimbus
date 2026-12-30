@@ -33,7 +33,7 @@
   <a href="CHANGELOG.md"><img src="https://img.shields.io/badge/Version-0.1.0-3474bd?style=for-the-badge" alt="Version 0.1.0" /></a>
   <a href="https://www.rust-lang.org/"><img src="https://img.shields.io/badge/Rust-1.93%2B-orange?style=for-the-badge&logo=rust" alt="Rust 1.93+" /></a>
   <a href="https://www.postgresql.org/"><img src="https://img.shields.io/badge/PostgreSQL-13%2B-336791?style=for-the-badge&logo=postgresql&logoColor=white" alt="PostgreSQL 13+" /></a>
-  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg?style=for-the-badge" alt="MIT license" /></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache%202.0-blue.svg?style=for-the-badge" alt="Apache 2.0 license" /></a>
   <a href="https://github.com/AtalayaLabs/OxiCloud"><img src="https://img.shields.io/badge/Fork%20of-OxiCloud-3474bd?style=for-the-badge" alt="Fork of OxiCloud" /></a>
 </p>
 
@@ -331,6 +331,6 @@ Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) before openin
 
 ## Credits and License
 
-OxiNimbus is built on [OxiCloud](https://github.com/AtalayaLabs/OxiCloud) and the work of its [contributors](https://github.com/AtalayaLabs/OxiCloud/graphs/contributors). It is released under the same [MIT license](LICENSE), which keeps OxiCloud's copyright notice.
+OxiNimbus is built on [OxiCloud](https://github.com/AtalayaLabs/OxiCloud) and the work of its [contributors](https://github.com/AtalayaLabs/OxiCloud/graphs/contributors). OxiNimbus is released under the [Apache License 2.0](LICENSE). The code it takes from OxiCloud stays under OxiCloud's [MIT license](licenses/OxiCloud-MIT.txt), with its copyright notice; [NOTICE](NOTICE) says which is which. Version 0.1.0 was released under the MIT license and stays that way.
 
 **OxiCloud** is a trademark of the OxiCloud project. OxiNimbus is an independent fork and is not affiliated with or endorsed by the OxiCloud project. All other trademarks are the property of their respective owners.

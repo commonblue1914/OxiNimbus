@@ -7,7 +7,9 @@ This file provides guidance to coding agents (Claude Code, Codex, Cursor, Aider,
 Read this before designing anything. Most "should we…" questions are answered by
 the scale target rather than by taste.
 
-- **Open source, and it stays that way.** MIT (`LICENSE`). This is a constraint on
+- **Open source, and it stays that way.** Apache 2.0 (`LICENSE`) from 0.2.0;
+  the code taken from OxiCloud stays MIT (`NOTICE`, `licenses/OxiCloud-MIT.txt`,
+  `docs/architecture/licensing.md`). This is a constraint on
   what you may add, not a footnote: dependencies must be license-compatible — a
   GPL/AGPL crate or npm package would force the whole project to relicense, and
   that is not on the table. No feature may be gated behind a licence key or an
@@ -97,8 +99,10 @@ lighter #5a99d9 at night) and friends in `resources/themes/tokens.css`;
 the logo gradient there is locked by `scripts/check-brand-drift.mjs`.
 The optional Basalt and Slate themes keep their own palettes.
 
-Credit is not optional: `LICENSE` keeps OxiCloud's copyright notice, and
-the About dialog (`user_menu.based_on`) and README say OxiNimbus is based
+Credit is not optional: `NOTICE` and `licenses/OxiCloud-MIT.txt` keep
+OxiCloud's copyright notice and MIT text (upstream's `LICENSE`, moved; if
+upstream ever changes its `LICENSE`, the change goes there and ours stays
+Apache 2.0), and the About dialog (`user_menu.based_on`) and README say OxiNimbus is based
 on OxiCloud, which is a trademark of the OxiCloud project.
 
 After pulling from upstream, rename the new strings a person reads:

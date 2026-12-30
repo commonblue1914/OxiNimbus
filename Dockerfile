@@ -195,7 +195,7 @@ LABEL org.opencontainers.image.title="OxiNimbus" \
       org.opencontainers.image.url="https://github.com/commonblue1914/OxiNimbus" \
       org.opencontainers.image.source="https://github.com/commonblue1914/OxiNimbus" \
       org.opencontainers.image.version="${OXICLOUD_VERSION}" \
-      org.opencontainers.image.licenses="MIT"
+      org.opencontainers.image.licenses="Apache-2.0 AND MIT"
 
 # Install only necessary runtime dependencies and update packages
 # su-exec is needed by the entrypoint to drop privileges after fixing volume permissions.
@@ -220,6 +220,11 @@ RUN apk --no-cache upgrade && \
 # compat preserved. See docs/plan/bundled-binary.md § 1b.
 COPY --from=app --chmod=755 /app/release/oxicloud /usr/local/bin/
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
+# The licence travels with the image: Apache 2.0 for OxiNimbus, plus the
+# notice and MIT text that the code taken from OxiCloud requires in every
+# copy (docs/architecture/licensing.md).
+COPY LICENSE NOTICE /usr/share/licenses/oxinimbus/
+COPY licenses /usr/share/licenses/oxinimbus/licenses
 RUN sed -i 's/\r//' /usr/local/bin/entrypoint.sh && \
     chmod 755 /usr/local/bin/entrypoint.sh
 

@@ -84,8 +84,8 @@ Phase C (sync-client push, album live) extend the same channels — see
 "#.trim(),
             // Must match the top-level LICENSE file (SPDX identifier).
             "license": {
-                "name": "MIT",
-                "url": "https://opensource.org/licenses/MIT",
+                "name": "Apache-2.0",
+                "url": "https://www.apache.org/licenses/LICENSE-2.0",
             },
         },
         // Applied to every message that doesn't set its own — the JSON-RPC

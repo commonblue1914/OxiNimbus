@@ -1127,7 +1127,7 @@ use crate::interfaces::middleware::server_status::{HeaderPayload, ProgressHeader
         title = "OxiNimbus API",
         version = env!("OXICLOUD_TAG"),
         description = "REST API for OxiNimbus — self-hosted cloud storage, calendar & contacts",
-        license(name = "MIT")
+        license(name = "Apache-2.0", identifier = "Apache-2.0")
     )
 )]
 pub struct ApiDoc;
