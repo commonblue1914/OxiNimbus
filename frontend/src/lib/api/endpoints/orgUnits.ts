@@ -12,6 +12,7 @@ import { getCsrfHeaders } from '$lib/api/csrf';
 import type {
 	CreateOrgUnitDto,
 	CreateOrgUnitUserDto,
+	CreatedOrgUnitUserDto,
 	OrgAccessDto,
 	OrgUnitAdminDto,
 	OrgUnitDto,
@@ -24,6 +25,7 @@ import type {
 export type {
 	CreateOrgUnitDto,
 	CreateOrgUnitUserDto,
+	CreatedOrgUnitUserDto,
 	OrgAccessDto,
 	OrgUnitAdminDto,
 	OrgUnitDto,
@@ -138,8 +140,11 @@ export function listOrgUsers(query: OrgUserQuery = {}): Promise<OrgUnitUserPageD
 	return apiJson<OrgUnitUserPageDto>(`${BASE}/users?${params}`, { credentials: 'same-origin' });
 }
 
-export function createOrgUser(unitId: string, dto: CreateOrgUnitUserDto): Promise<OrgUnitUserDto> {
-	return send<OrgUnitUserDto>(`${BASE}/${enc(unitId)}/users`, 'POST', dto);
+export function createOrgUser(
+	unitId: string,
+	dto: CreateOrgUnitUserDto
+): Promise<CreatedOrgUnitUserDto> {
+	return send<CreatedOrgUnitUserDto>(`${BASE}/${enc(unitId)}/users`, 'POST', dto);
 }
 
 /** Put a person in a unit; `null` takes them out of every unit. */
@@ -172,6 +177,11 @@ export function setOrgUserQuota(userId: string, quotaBytes: number): Promise<Org
 /** Sign a person out of every browser and device. */
 export function signOutOrgUser(userId: string): Promise<void> {
 	return sendEmpty(`${BASE}/users/${enc(userId)}/sign-out`, 'POST');
+}
+
+/** Confirm an account a unit administrator created. Organization administrators only. */
+export function confirmOrgUser(userId: string): Promise<OrgUnitUserDto> {
+	return send<OrgUnitUserDto>(`${BASE}/users/${enc(userId)}/confirm`, 'POST');
 }
 
 /** Attach a group to a unit; `null` makes it organization-wide. */

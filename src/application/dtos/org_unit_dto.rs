@@ -198,6 +198,11 @@ pub struct OrgUnitUserDto {
     pub org_unit_id: Option<Uuid>,
     /// Units they administer.
     pub administers: Vec<Uuid>,
+    /// Created by a unit administrator and not yet confirmed by an
+    /// organization administrator. Until then no unit administrator can
+    /// add them to a group, hand them someone's files or make them an
+    /// administrator.
+    pub awaiting_confirmation: bool,
     /// May the caller turn this account off and on, set its storage, move
     /// it between units and sign it out?
     pub can_manage: bool,
@@ -220,9 +225,34 @@ impl OrgUnitUserDto {
             last_login_at: r.last_login_at,
             org_unit_id: r.org_unit_id,
             administers: r.administers,
+            awaiting_confirmation: r.awaiting_confirmation,
             can_manage,
         }
     }
+}
+
+/// What happened to the invitation email of a new account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountInvitationDto {
+    /// Sent to the person's address.
+    Sent,
+    /// The mail server refused it. They can ask for a sign-in link on the
+    /// sign-in page.
+    Failed,
+    /// This server sends no sign-in emails, so the person cannot sign in
+    /// until an organization administrator sets a password.
+    Unavailable,
+    /// None is needed: the account has a password, or uses single sign-on.
+    NotNeeded,
+}
+
+/// A new account, and whether its invitation went out.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CreatedOrgUnitUserDto {
+    #[serde(flatten)]
+    pub user: OrgUnitUserDto,
+    pub invitation: AccountInvitationDto,
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -257,9 +287,11 @@ pub struct CreateOrgUnitUserDto {
     /// creation.
     #[serde(default)]
     pub email: Option<String>,
-    /// A first password. The person must choose their own at first
-    /// sign-in when a unit administrator creates them. Leave empty with
-    /// `sso_pending` to invite for single sign-on instead.
+    /// A first password, used ONLY when a tenant administrator creates the
+    /// account. A unit (delegated) administrator may not set it — the
+    /// service refuses a non-empty value from them, and the person is
+    /// emailed a sign-in link instead. Leave empty with `sso_pending` to
+    /// invite for single sign-on instead.
     #[serde(default)]
     pub password: String,
     #[serde(default)]

@@ -92,6 +92,8 @@ pub struct UnitUserRow {
     pub org_unit_id: Option<Uuid>,
     /// Units this person administers.
     pub administers: Vec<Uuid>,
+    /// Created by a unit administrator and not confirmed yet.
+    pub awaiting_confirmation: bool,
 }
 
 /// Which people a listing covers.
@@ -117,6 +119,9 @@ pub struct UserPlacement {
     pub unit_path: Option<Vec<Uuid>>,
     /// For each unit they administer, its path (self first).
     pub admin_paths: Vec<Vec<Uuid>>,
+    /// Created by a unit administrator and not yet confirmed by an
+    /// administrator of the organization.
+    pub awaiting_confirmation: bool,
 }
 
 /// Why a structural change was refused.
@@ -205,6 +210,13 @@ pub trait OrgUnitRepository: Send + Sync {
         unit: Option<Uuid>,
         by: Uuid,
     ) -> Result<Option<Uuid>, DomainError>;
+
+    /// Record that an account waits for an organization administrator's
+    /// confirmation. `by` is the unit administrator who created it.
+    async fn mark_awaiting_confirmation(&self, user_id: Uuid, by: Uuid) -> Result<(), DomainError>;
+
+    /// Confirm an account. `false` when it was not waiting.
+    async fn confirm_user(&self, user_id: Uuid) -> Result<bool, DomainError>;
 
     /// One page of people, newest first, and the total.
     async fn list_users(

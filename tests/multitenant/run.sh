@@ -678,11 +678,15 @@ db_sql -c "SELECT count(*) FROM auth.org_unit_groups g
 db_sql -c "SELECT count(*) FROM auth.subject_group_members m
              JOIN auth.subject_groups s ON s.id = m.group_id
             WHERE m.tenant_id <> s.tenant_id" | grep -qx 0
-# The person A's unit administrator created is A's alone, and must
-# replace the first password.
+# The person A's unit administrator created is A's alone, has no password
+# from them, and waits in A for confirmation.
 db_sql -c "SELECT count(*) FROM auth.users
             WHERE username = 'ou-hire' AND tenant_id = '$TENANT_A'
-              AND force_password_change_at_next_login" | grep -qx 1
+              AND password_hash IS NULL" | grep -qx 1
+db_sql -c "SELECT count(*) FROM auth.org_unit_unconfirmed_users w
+             JOIN auth.users u ON u.id = w.user_id
+            WHERE u.username = 'ou-hire' AND w.tenant_id = '$TENANT_A'
+              AND u.tenant_id = w.tenant_id" | grep -qx 1
 db_sql -c "SELECT count(*) FROM auth.users
             WHERE username = 'ou-hire' AND tenant_id <> '$TENANT_A'" | grep -qx 0
 for needle in 'org_unit.created' 'org_unit.admin_added' \

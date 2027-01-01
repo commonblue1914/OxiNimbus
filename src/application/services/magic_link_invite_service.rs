@@ -679,6 +679,77 @@ impl MagicLinkInviteService {
         Ok(())
     }
 
+    /// Email a new account its first sign-in link. For an account created
+    /// without a password by someone who may not choose one (a unit
+    /// administrator), where nothing has been shared yet, so
+    /// [`Self::issue_invitation`]'s "X shared a folder" does not apply.
+    ///
+    /// The token names no resource, so it is a LOGIN token and redeems
+    /// only while sign-in by email is allowed; the caller checks that
+    /// first. It lives as long as an invitation and is not bound to a
+    /// browser, because its recipient did not ask for it.
+    ///
+    /// Unlike the other senders, a mail failure is returned: the
+    /// administrator waiting for the answer is the one who can act on it.
+    pub async fn issue_account_invitation(
+        &self,
+        recipient_id: uuid::Uuid,
+        inviter_id: uuid::Uuid,
+    ) -> Result<(), DomainError> {
+        let recipient = UserRepository::get_user_by_id(&*self.user_storage, recipient_id).await?;
+        let inviter = UserRepository::get_user_by_id(&*self.user_storage, inviter_id).await?;
+
+        let token = MagicLinkToken::new(
+            recipient.id(),
+            chrono::Duration::hours(self.magic_link_cfg.invite_ttl_hours as i64),
+            None,
+            None,
+        );
+        self.magic_link_repo.create(&token).await?;
+
+        let link = format!(
+            "{}/magic/v1/{}",
+            self.public_base_url.trim_end_matches('/'),
+            token.token(),
+        );
+        let locale = self.locale_for(&recipient);
+        let ttl_hours = self.magic_link_cfg.invite_ttl_hours.to_string();
+        let inviter_short = inviter.display_full(false);
+        let inviter_full = inviter.display_full(true);
+        let args: Vec<(&str, &str)> = vec![
+            ("inviter", inviter_short.as_str()),
+            ("inviter_full", inviter_full.as_str()),
+            ("link", &link),
+            ("ttl_hours", &ttl_hours),
+        ];
+        let subject = self
+            .i18n_or("server.magic_link.email.account.subject", &locale, &args)
+            .await;
+        let text_body = self
+            .render_bilingual("server.magic_link.email.account.body", &locale, &args)
+            .await;
+        let outcome = self
+            .email_sender
+            .send(EmailMessage {
+                to: recipient.email().to_string(),
+                subject,
+                text_body,
+                html_body: None,
+            })
+            .await?;
+        tracing::info!(
+            target: "audit",
+            event = "magic_link.invitation_sent",
+            recipient_user_id = %recipient.id(),
+            recipient_email = %recipient.email(),
+            resource = "account",
+            caller_id = %inviter.id(),
+            smtp_code = outcome.code,
+            smtp_message = %outcome.message,
+        );
+        Ok(())
+    }
+
     /// Mint + email a magic-link for **email verification**, called
     /// only after another authentication factor has already proven the
     /// caller's identity (currently: the login handler after a

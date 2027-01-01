@@ -16,10 +16,10 @@ use axum::http::StatusCode;
 use uuid::Uuid;
 
 use crate::application::dtos::org_unit_dto::{
-    AddOrgUnitAdminDto, CreateOrgUnitDto, CreateOrgUnitUserDto, ListOrgUnitUsersQuery,
-    MoveOrgUnitDto, MoveOrgUnitUserDto, OrgAccessDto, OrgUnitAdminDto, OrgUnitDto, OrgUnitTreeDto,
-    OrgUnitUserDto, OrgUnitUserPageDto, SetOrgUnitUserActiveDto, SetOrgUnitUserQuotaDto,
-    UpdateOrgUnitDto,
+    AddOrgUnitAdminDto, CreateOrgUnitDto, CreateOrgUnitUserDto, CreatedOrgUnitUserDto,
+    ListOrgUnitUsersQuery, MoveOrgUnitDto, MoveOrgUnitUserDto, OrgAccessDto, OrgUnitAdminDto,
+    OrgUnitDto, OrgUnitTreeDto, OrgUnitUserDto, OrgUnitUserPageDto, SetOrgUnitUserActiveDto,
+    SetOrgUnitUserQuotaDto, UpdateOrgUnitDto,
 };
 use crate::application::services::org_unit_service::OrgUnitService;
 use crate::common::di::AppState;
@@ -40,6 +40,7 @@ pub fn org_unit_routes() -> GatedRouter<Arc<AppState>> {
         .route("/users/{id}/active", put(set_user_active))
         .route("/users/{id}/quota", put(set_user_quota))
         .route("/users/{id}/sign-out", post(sign_out_user))
+        .route("/users/{id}/confirm", post(confirm_user))
         .route("/{id}", get(get_unit))
         .route("/{id}", patch(update_unit))
         .route("/{id}", delete(delete_unit))
@@ -306,10 +307,10 @@ pub async fn list_users(
     params(("id" = Uuid, Path, description = "Unit to create the person in")),
     request_body = CreateOrgUnitUserDto,
     responses(
-        (status = 201, body = OrgUnitUserDto, description = "Created and placed in the unit. A person a unit administrator creates with a password must choose their own at first sign-in"),
+        (status = 201, body = CreatedOrgUnitUserDto, description = "Created and placed in the unit. An account a unit administrator creates has no password: its person is emailed a sign-in link (see `invitation`), and it waits for an organization administrator's confirmation"),
         (status = 400, description = "Bad username, address or password, or (unit administrators) storage above the unit's cap", body = crate::interfaces::errors::ApiErrorBody),
         (status = 401, description = "Authentication required"),
-        (status = 403, description = "The caller administers no unit", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "The caller administers no unit, or is a unit administrator who sent a password", body = crate::interfaces::errors::ApiErrorBody),
         (status = 404, description = "No such unit within the caller's reach", body = crate::interfaces::errors::ApiErrorBody),
         (status = 409, description = "The username or address is taken", body = crate::interfaces::errors::ApiErrorBody),
     ),
@@ -320,7 +321,7 @@ pub async fn create_user(
     auth_user: AuthUser,
     Path(id): Path<Uuid>,
     Json(dto): Json<CreateOrgUnitUserDto>,
-) -> Result<(StatusCode, Json<OrgUnitUserDto>), AppError> {
+) -> Result<(StatusCode, Json<CreatedOrgUnitUserDto>), AppError> {
     let user = service(&state)?.create_user(auth_user.id, id, dto).await?;
     Ok((StatusCode::CREATED, Json(user)))
 }
@@ -425,4 +426,24 @@ pub async fn sign_out_user(
 ) -> Result<StatusCode, AppError> {
     service(&state)?.sign_out_user(auth_user.id, id).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/org-units/users/{id}/confirm",
+    params(("id" = Uuid, Path, description = "Person")),
+    responses(
+        (status = 200, body = OrgUnitUserDto, description = "Confirmed (also when it already was)"),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "The caller is not an organization administrator", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 404, description = "No such person within the caller's reach", body = crate::interfaces::errors::ApiErrorBody),
+    ),
+    tag = "org-units",
+)]
+pub async fn confirm_user(
+    State(state): State<Arc<AppState>>,
+    auth_user: AuthUser,
+    Path(id): Path<Uuid>,
+) -> Result<Json<OrgUnitUserDto>, AppError> {
+    Ok(Json(service(&state)?.confirm_user(auth_user.id, id).await?))
 }

@@ -8750,7 +8750,17 @@
             }
           },
           "401": {
-            "description": "Not authenticated or current password incorrect",
+            "description": "Not authenticated",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Current password incorrect, or the account has no password and this session was not opened by an emailed sign-in link",
             "content": {
               "application/json": {
                 "schema": {
@@ -19728,6 +19738,74 @@
         }
       }
     },
+    "/api/org-units/users/{id}/confirm": {
+      "post": {
+        "tags": [
+          "org-units"
+        ],
+        "description": "Requires an INTERNAL user. An external (grant-only) account is refused: it is a guest invited to specific resources, and this surface aggregates more than that invitation implied.",
+        "operationId": "confirm_user",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Person",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Confirmed (also when it already was)",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrgUnitUserDto"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Authentication required"
+          },
+          "403": {
+            "description": "The caller is not an organization administrator",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such person within the caller's reach",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ApiErrorBody"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ],
+        "x-oxicloud-policy": {
+          "principal": "user",
+          "role": "internal",
+          "scope": [
+            "admin:rw"
+          ]
+        }
+      }
+    },
     "/api/org-units/users/{id}/quota": {
       "put": {
         "tags": [
@@ -20538,11 +20616,11 @@
         },
         "responses": {
           "201": {
-            "description": "Created and placed in the unit. A person a unit administrator creates with a password must choose their own at first sign-in",
+            "description": "Created and placed in the unit. An account a unit administrator creates has no password: its person is emailed a sign-in link (see `invitation`), and it waits for an organization administrator's confirmation",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/OrgUnitUserDto"
+                  "$ref": "#/components/schemas/CreatedOrgUnitUserDto"
                 }
               }
             }
@@ -20561,7 +20639,7 @@
             "description": "Authentication required"
           },
           "403": {
-            "description": "The caller administers no unit",
+            "description": "The caller administers no unit, or is a unit administrator who sent a password",
             "content": {
               "application/json": {
                 "schema": {
@@ -28141,6 +28219,16 @@
           "group"
         ]
       },
+      "AccountInvitationDto": {
+        "type": "string",
+        "description": "What happened to the invitation email of a new account.",
+        "enum": [
+          "sent",
+          "failed",
+          "unavailable",
+          "not_needed"
+        ]
+      },
       "AcquireExternalLockDto": {
         "type": "object",
         "description": "Request body for `POST /api/admin/storage/write-lock` — the\noperator asks the server to engage the External lock variant on\ntheir behalf.",
@@ -30045,7 +30133,8 @@
         ],
         "properties": {
           "current_password": {
-            "type": "string"
+            "type": "string",
+            "description": "Empty when the account has no password yet; such an account must be\nsigned in from a link sent to its email address."
           },
           "new_password": {
             "type": "string"
@@ -31019,7 +31108,7 @@
           },
           "password": {
             "type": "string",
-            "description": "A first password. The person must choose their own at first\nsign-in when a unit administrator creates them. Leave empty with\n`sso_pending` to invite for single sign-on instead."
+            "description": "A first password, used ONLY when a tenant administrator creates the\naccount. A unit (delegated) administrator may not set it — the\nservice refuses a non-empty value from them, and the person is\nemailed a sign-in link instead. Leave empty with `sso_pending` to\ninvite for single sign-on instead."
           },
           "quota_bytes": {
             "type": [
@@ -31395,6 +31484,25 @@
             "description": "Goes into the app's `Authorization: Bearer …` header."
           }
         }
+      },
+      "CreatedOrgUnitUserDto": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/OrgUnitUserDto"
+          },
+          {
+            "type": "object",
+            "required": [
+              "invitation"
+            ],
+            "properties": {
+              "invitation": {
+                "$ref": "#/components/schemas/AccountInvitationDto"
+              }
+            }
+          }
+        ],
+        "description": "A new account, and whether its invitation went out."
       },
       "CredentialScopesDto": {
         "type": "object",
@@ -36526,6 +36634,7 @@
           "storage_used_bytes",
           "created_at",
           "administers",
+          "awaiting_confirmation",
           "can_manage"
         ],
         "properties": {
@@ -36539,6 +36648,10 @@
               "format": "uuid"
             },
             "description": "Units they administer."
+          },
+          "awaiting_confirmation": {
+            "type": "boolean",
+            "description": "Created by a unit administrator and not yet confirmed by an\norganization administrator. Until then no unit administrator can\nadd them to a group, hand them someone's files or make them an\nadministrator."
           },
           "can_manage": {
             "type": "boolean",

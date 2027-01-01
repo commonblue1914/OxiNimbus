@@ -16,6 +16,7 @@
 	 * behind it (`docs/architecture/ui-conventions.md`).
 	 */
 	import {
+		confirmOrgUser,
 		createOrgUser,
 		listOrgUsers,
 		moveOrgUser,
@@ -23,6 +24,7 @@
 		setOrgUserQuota,
 		signOutOrgUser,
 		unitPathLabel,
+		type CreatedOrgUnitUserDto,
 		type OrgUnitDto,
 		type OrgUnitUserDto
 	} from '$lib/api/endpoints/orgUnits';
@@ -135,7 +137,16 @@
 	// ── Row menu ────────────────────────────────────────────────────────
 
 	function actionsFor(p: OrgUnitUserDto): ActionMenuItem[] {
-		const items: ActionMenuItem[] = [
+		const items: ActionMenuItem[] = [];
+		if (isTenantAdmin && p.awaiting_confirmation) {
+			items.push({
+				key: 'confirm',
+				label: t('organization.person_confirm', 'Confirm account'),
+				icon: 'check-circle',
+				run: () => void confirmAccount(p)
+			});
+		}
+		items.push(
 			{
 				key: 'move',
 				label: t('organization.person_move', 'Move to another unit'),
@@ -154,7 +165,7 @@
 				icon: 'sign-out-alt',
 				run: () => void confirmSignOut(p)
 			}
-		];
+		);
 		if (p.active) {
 			items.push({
 				key: 'off',
@@ -189,6 +200,26 @@
 				await signOutOrgUser(p.id);
 				ui.notify(
 					t('organization.signed_out', { name: personLabel(p) }, '{{name}} was signed out.'),
+					'success'
+				);
+			}
+		});
+	}
+
+	/** Organization administrators only: vouch for the person and address. */
+	async function confirmAccount(p: OrgUnitUserDto) {
+		await confirmDialog({
+			title: t('organization.confirm_title', 'Confirm account'),
+			message: t(
+				'organization.confirm_message',
+				{ name: personLabel(p), email: p.email },
+				'Confirm that {{name}} is a real member of your organization and that {{email}} is their own address. Unit administrators can then add them to groups, which can give access to files.'
+			),
+			confirmText: t('organization.confirm_confirm', 'Confirm'),
+			action: async () => {
+				replace(await confirmOrgUser(p.id));
+				ui.notify(
+					t('organization.person_confirmed', { name: personLabel(p) }, '{{name}} was confirmed.'),
 					'success'
 				);
 			}
@@ -336,6 +367,38 @@
 		createOpen = true;
 	}
 
+	/** Say what really happened to the invitation, not what was planned. */
+	function notifyInvitation(created: CreatedOrgUnitUserDto) {
+		const email = created.email;
+		if (created.invitation === 'sent') {
+			ui.notify(
+				t(
+					'organization.invitation_sent',
+					{ email },
+					'Account created. A sign-in link was sent to {{email}}.'
+				),
+				'success'
+			);
+		} else if (created.invitation === 'failed') {
+			ui.notify(
+				t(
+					'organization.invitation_failed',
+					{ email },
+					'Account created, but the email to {{email}} could not be sent. They can ask for a sign-in link on the sign-in page.'
+				),
+				'error'
+			);
+		} else if (created.invitation === 'unavailable') {
+			ui.notify(
+				t(
+					'organization.invitation_unavailable',
+					'Account created, but this server does not offer sign-in by email. An organization administrator has to set a password before they can sign in.'
+				),
+				'error'
+			);
+		}
+	}
+
 	async function submitCreate(e: Event) {
 		e.preventDefault();
 		const target = unit;
@@ -345,12 +408,15 @@
 			if (gb !== null && (!Number.isFinite(gb) || gb < 0)) {
 				throw new Error(t('organization.storage_invalid', 'Enter storage as a number of GB.'));
 			}
-			await createOrgUser(target.id, {
+			const created = await createOrgUser(target.id, {
 				username: draft.username.trim(),
 				email: draft.email.trim() || null,
-				password: draft.password,
+				// A unit administrator may not set the password: the server
+				// refuses it and emails the person a sign-in link.
+				password: isTenantAdmin ? draft.password : '',
 				quota_bytes: gb === null ? null : Math.round(gb * GB)
 			});
+			notifyInvitation(created);
 		});
 		if (ok) {
 			createOpen = false;
@@ -434,6 +500,16 @@
 			<span class="section-chip section-chip--{p.active ? 'active' : 'inactive'}">
 				{p.active ? t('admin.active', 'Active') : t('admin.inactive', 'Inactive')}
 			</span>
+			{#if p.awaiting_confirmation}
+				<span
+					class="section-chip section-chip--inactive"
+					data-testid={`org-person-unconfirmed-${p.id}`}
+					title={t(
+						'organization.awaiting_confirmation_hint',
+						'Created by a unit administrator. An organization administrator has to confirm this account before unit administrators can add it to a group.'
+					)}>{t('organization.awaiting_confirmation_badge', 'Not confirmed')}</span
+				>
+			{/if}
 		{/snippet}
 
 		{#snippet unitCell(p: OrgUnitUserDto)}
@@ -542,9 +618,14 @@
 			/>
 		</label>
 		<label>
-			<span>{t('admin.email', 'Email')} ({t('common.optional', 'optional')})</span>
+			<span
+				>{t('admin.email', 'Email')}{isTenantAdmin
+					? ` (${t('common.optional', 'optional')})`
+					: ''}</span
+			>
 			<input
 				type="email"
+				required={!isTenantAdmin}
 				autocomplete="off"
 				bind:value={draft.email}
 				disabled={createAction.busy}
@@ -552,26 +633,32 @@
 				oninput={createAction.clearError}
 			/>
 		</label>
-		<label>
-			<span>{t('organization.first_password', 'First password')}</span>
-			<input
-				type="password"
-				required
-				autocomplete="new-password"
-				bind:value={draft.password}
-				disabled={createAction.busy}
-				data-testid="org-person-create-password"
-				oninput={createAction.clearError}
-			/>
-			{#if !isTenantAdmin}
-				<span class="muted"
-					>{t(
-						'organization.first_password_hint',
-						'They choose their own password the first time they sign in.'
-					)}</span
-				>
-			{/if}
-		</label>
+		{#if isTenantAdmin}
+			<!-- A full (tenant) administrator may set a first password. A unit
+			     administrator may not — the server refuses it — so the field is
+			     hidden for them and the person is invited to set their own, which
+			     keeps the administrator from holding a credential into the
+			     account (0.1.0 security-check fix). -->
+			<label>
+				<span>{t('organization.first_password', 'First password')}</span>
+				<input
+					type="password"
+					required
+					autocomplete="new-password"
+					bind:value={draft.password}
+					disabled={createAction.busy}
+					data-testid="org-person-create-password"
+					oninput={createAction.clearError}
+				/>
+			</label>
+		{:else}
+			<p class="muted" data-testid="org-person-create-invite-note">
+				{t(
+					'organization.create_sets_own_password',
+					'They are emailed a link to sign in and can then set their own password. An organization administrator confirms the account before it can join groups.'
+				)}
+			</p>
+		{/if}
 		<label>
 			<span
 				>{t('organization.storage_gb', 'Storage (GB)')} ({t('common.optional', 'optional')})</span

@@ -815,7 +815,8 @@ pub struct UpdateUserImageDto {
     responses(
         (status = 200, body = Object, description = "Password changed successfully"),
         (status = 400, description = "New password does not meet requirements", body = crate::interfaces::errors::ApiErrorBody),
-        (status = 401, description = "Not authenticated or current password incorrect", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 401, description = "Not authenticated", body = crate::interfaces::errors::ApiErrorBody),
+        (status = 403, description = "Current password incorrect, or the account has no password and this session was not opened by an emailed sign-in link", body = crate::interfaces::errors::ApiErrorBody),
     ),
     tag = "auth"
 )]
@@ -845,12 +846,12 @@ pub async fn change_password(
     // falls back to `None` → the service revokes ALL sessions, same
     // as the pre-refactor behaviour. That's the safer default when we
     // can't identify "this" session.
-    let keep_session_id: Option<Uuid> = {
+    let session: Option<crate::domain::entities::session::Session> = {
         let refresh_tok = cookie_auth::extract_cookie_value(&headers, cookie_auth::REFRESH_COOKIE);
         match refresh_tok {
             Some(tok) => auth_service
                 .auth_application_service
-                .get_session_id_by_refresh_token(&tok)
+                .find_session_by_refresh_token(&tok)
                 .await
                 .ok()
                 .flatten(),
@@ -860,7 +861,7 @@ pub async fn change_password(
 
     match auth_service
         .auth_application_service
-        .change_password(user_id, dto, keep_session_id)
+        .change_password(user_id, dto, session.as_ref())
         .await
     {
         Ok(()) => {

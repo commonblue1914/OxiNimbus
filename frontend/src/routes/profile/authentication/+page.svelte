@@ -51,9 +51,18 @@
 	// password) are a legitimate posture and MUST be able to rotate
 	// their local credential; the new gate lets them, and the backend
 	// refusal covers the pure-SSO case where has_password is false.
-	const showPasswordCard = $derived(
-		(session.me?.full.has_password ?? false) && passwordLoginEnabled
+	const hasPassword = $derived(session.me?.full.has_password ?? false);
+	// An internal account that signs in by emailed link and has no password
+	// yet sets its first one here. The backend also wants the session to
+	// come from such a link; a refusal is explained in `savePassword`.
+	const setsFirstPassword = $derived(
+		session.me != null &&
+			!hasPassword &&
+			!session.me.full.federation_kind &&
+			!session.me.full.sso_pending &&
+			!session.user?.is_external
 	);
+	const showPasswordCard = $derived(passwordLoginEnabled && (hasPassword || setsFirstPassword));
 
 	// SSO card gates — see docs/plan/oidc-account-linking.md.
 	// Connect: only when OIDC is enabled AND the user isn't already linked.
@@ -120,7 +129,7 @@
 			);
 			return;
 		}
-		if (newPw === currentPw) {
+		if (hasPassword && newPw === currentPw) {
 			// Fast client-side reject — the backend also enforces this
 			// (400 `PasswordUnchanged`) but the SPA can save the round-
 			// trip. Load-bearing in mandatory mode: silently accepting
@@ -133,8 +142,9 @@
 			return;
 		}
 		savingPassword = true;
+		const first = setsFirstPassword;
 		try {
-			await changePassword(currentPw, newPw);
+			await changePassword(first ? '' : currentPw, newPw);
 			currentPw = newPw = confirmPw = '';
 			ui.notify(t('profile.password_updated', 'Password updated'), 'success');
 
@@ -145,6 +155,11 @@
 			// matters: goto() before the session refresh would race
 			// the layout's `mustChangePassword` derived and re-redirect
 			// us right back to /profile.
+			if (first && !mandatoryMode) {
+				// The card turns into "Change password" from here on.
+				const me = await fetchMe().catch(() => null);
+				if (me) session.setUser(me);
+			}
 			if (mandatoryMode) {
 				try {
 					const me = await fetchMe();
@@ -162,7 +177,16 @@
 			// specific, translatable message — the generic errorToast
 			// would show the raw server string. Every other error
 			// path still flows through errorToast.
-			if (err instanceof ApiError && err.errorType === 'PasswordUnchanged') {
+			if (first && err instanceof Error && err.message.endsWith(': 403')) {
+				// Signed in some other way than by an emailed link.
+				ui.notify(
+					t(
+						'profile.set_first_password_refused',
+						'To set a password, sign in with a link sent to your email address first.'
+					),
+					'error'
+				);
+			} else if (err instanceof ApiError && err.errorType === 'PasswordUnchanged') {
 				ui.notify(
 					t('profile.password_unchanged', 'New password must differ from the current one.'),
 					'error'
@@ -361,16 +385,26 @@
 		<!-- Change password -->
 		{#if showPasswordCard}
 			<form class="card password-card" data-testid="profile-password-form" onsubmit={savePassword}>
-				<h2><Icon name="key" /> {t('profile.change_password', 'Change Password')}</h2>
-				<label>
-					<span>{t('profile.current_password', 'Current Password')}</span>
-					<input
-						type="password"
-						data-testid="profile-current-password-input"
-						bind:value={currentPw}
-						autocomplete="current-password"
-					/>
-				</label>
+				{#if setsFirstPassword}
+					<h2><Icon name="key" /> {t('profile.set_first_password', 'Set a password')}</h2>
+					<p class="muted">
+						{t(
+							'profile.set_first_password_hint',
+							'You sign in with links sent to your email. Set a password to sign in with it instead.'
+						)}
+					</p>
+				{:else}
+					<h2><Icon name="key" /> {t('profile.change_password', 'Change Password')}</h2>
+					<label>
+						<span>{t('profile.current_password', 'Current Password')}</span>
+						<input
+							type="password"
+							data-testid="profile-current-password-input"
+							bind:value={currentPw}
+							autocomplete="current-password"
+						/>
+					</label>
+				{/if}
 				<label>
 					<span>{t('profile.new_password', 'New Password')}</span>
 					<input

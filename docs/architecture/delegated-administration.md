@@ -19,7 +19,7 @@ Where things live:
 
 | What | Where |
 |---|---|
-| Tables | `migrations/20261227000000_org_units.sql` |
+| Tables | `migrations/20261227000000_org_units.sql`, `20270106000000_org_unit_confirmations.sql` |
 | The rules, as pure functions with tests | `src/application/services/org_unit_rules.rs` |
 | Every decision (the grant layer) | `src/application/services/org_unit_service.rs` |
 | Store | `src/infrastructure/repositories/pg/org_unit_pg_repository.rs` |
@@ -34,6 +34,7 @@ auth.org_units          a unit: name, optional parent, storage default and cap
 auth.org_unit_users     which unit a person is in        (at most one)
 auth.org_unit_groups    which unit a group belongs to    (at most one)
 auth.org_unit_admins    who administers which unit       (any number)
+auth.org_unit_unconfirmed_users   accounts waiting for confirmation
 ```
 
 - A person is in **at most one** unit; a person in none is *unassigned*
@@ -118,7 +119,8 @@ On people they may manage, a unit administrator can:
 - **set storage**, within the cap in force;
 - **sign them out** of every browser and device (sessions revoked and the
   token cutoff stamped, so access tokens stop on the next request);
-- **create** a regular, internal account in a unit within reach.
+- **create** a regular, internal account in a unit within reach, which an
+  organization administrator then [confirms](#confirming-new-accounts).
 
 Organization administrators doing the same things through
 `/api/org-units` go through the same gates as in the admin panel
@@ -145,11 +147,15 @@ The proof that the check ran is a value the compiler tracks.
   the successor defaults to the acting administrator. A unit
   administrator must **name** one: someone else, within their reach.
   Never themselves, never by default.
-- **Keep a way into an account they created.** A person a unit
-  administrator creates with a password is flagged to replace it at first
-  sign-in (`force_password_change`); until then the account reaches
-  nothing but the change-password screen. The write of that flag is
-  fatal on failure, not best-effort.
+- **Set the password of an account they create.** The delegated create
+  refuses one and stores none (`create_user_gated`,
+  `auth_application_service.rs`); see
+  [Inviting the person](#inviting-the-person). A forced password change at
+  next sign-in would not do, because the administrator would still know
+  the first password.
+- **Vouch for an account they created.** It waits for an organization
+  administrator; see
+  [Confirming new accounts](#confirming-new-accounts).
 - **Reset passwords or delete accounts.** Organization administrators
   only. Both are a route to the person's files or an irreversible loss,
   and Nextcloud's group administrators having them is the part of that
@@ -161,9 +167,50 @@ The proof that the check ran is a value the compiler tracks.
   anything outside their units.
 - **Add themselves to a group**, since membership can carry file access.
 
-A known limit: until the person signs in and replaces it, the unit
-administrator who typed a first password knows it. Inviting for single
-sign-on (`sso_pending`) avoids a password altogether.
+### Confirming new accounts
+
+A unit administrator types the name and the address of an account they
+create, and the server cannot tell whose address it is. So the account
+starts *unconfirmed* (a row in `auth.org_unit_unconfirmed_users`), however
+it will sign in, and only an organization administrator can confirm it
+(`POST /api/org-units/users/{id}/confirm`, or **Confirm account** on the
+organization page). They should check that the person and the address are
+real: that check is the whole point.
+
+Meanwhile the person can sign in and use their own files. What waits is
+any standing a unit administrator could give them that carries access to
+other people's files (`403`, audit reason `target_not_confirmed`):
+
+- membership of a group;
+- custody of the files of an account being turned off;
+- a unit to administer.
+
+An organization administrator is not held back by it. Every new delegated
+action of that kind must call `OrgUnitService::require_confirmed`.
+
+Moving someone, or taking them out of their unit, does not confirm them.
+On upgrade, everyone whose unit was last set by someone who is not an
+organization administrator starts unconfirmed, because who created an
+account was not recorded before. Group memberships they already have are
+left alone, so an organization administrator should look through the
+unconfirmed accounts once after upgrading.
+
+### Inviting the person
+
+When a unit administrator creates an account, the person is emailed a
+sign-in link (`MagicLinkInviteService::issue_account_invitation`). It
+works once and lasts `OXICLOUD_MAGIC_LINK_INVITE_TTL_HOURS`; after that
+they ask for a new link on the sign-in page. Signed in from such a link,
+they can set a first password on their profile page: `change_password`
+accepts an account without a password only from a session that an emailed
+link opened (audit `auth.first_password_rejected` otherwise).
+
+The answer to the create says what happened to the email (`invitation`:
+`sent`, `failed`, `unavailable` or `not_needed`), and the page shows it.
+It is `unavailable` without SMTP or without `magic_link` in
+`OXICLOUD_AUTH_METHODS`; an organization administrator then sets the first
+password. An account invited for single sign-on (`sso_pending`) gets no
+email.
 
 ## Storage limits inherit
 

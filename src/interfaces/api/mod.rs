@@ -510,6 +510,7 @@ use crate::interfaces::middleware::server_status::{HeaderPayload, ProgressHeader
         handlers::org_unit_handler::set_user_active,
         handlers::org_unit_handler::set_user_quota,
         handlers::org_unit_handler::sign_out_user,
+        handlers::org_unit_handler::confirm_user,
         // Sharing with partner organizations (M4).
         handlers::partner_handler::list_partners,
         handlers::partner_handler::set_partner_address,

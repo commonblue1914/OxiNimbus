@@ -624,6 +624,8 @@ pub struct AuthResponseDto {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ChangePasswordDto {
+    /// Empty when the account has no password yet; such an account must be
+    /// signed in from a link sent to its email address.
     pub current_password: String,
     pub new_password: String,
 }

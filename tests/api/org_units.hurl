@@ -656,10 +656,25 @@ jsonpath "$.units[?(@.name=='ou-Boston')].effective_max_quota_bytes" == 21474836
 
 # ── 6. Creating a person ─────────────────────────────────────────────
 
+# A unit administrator may NOT choose the new account's password.
+# REGRESSION (found in the 0.1.0 security review): a unit administrator who
+# could set the password of an account they created would hold a credential
+# into it. The create refuses any password from a unit administrator; the
+# person is emailed a sign-in link. The branch this guards is the delegated
+# gate in create_user_gated (auth_application_service.rs).
 POST {{base_url}}/api/org-units/{{boston_id}}/users
 Authorization: Bearer {{ana_token}}
 Content-Type: application/json
 { "username": "ou-gus", "password": "OuGusPassword1!", "email": "ou-gus@example.com" }
+HTTP 403
+
+# With no password and a real email it is allowed: the person is emailed a
+# sign-in link, and the account waits for confirmation (§ 9b). (The allowed-caller half of the gate pin: a gate that
+# refused everyone would pass the refusal above on its own.)
+POST {{base_url}}/api/org-units/{{boston_id}}/users
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "username": "ou-gus", "email": "ou-gus@example.com" }
 HTTP 201
 [Captures]
 gus_id: jsonpath "$.id"
@@ -671,36 +686,82 @@ jsonpath "$.active" == true
 # No amount named: the unit's default in force.
 jsonpath "$.storage_quota_bytes" == 1073741824
 jsonpath "$.can_manage" == true
+jsonpath "$.awaiting_confirmation" == true
+jsonpath "$.invitation" == "sent"
 
-# The first password is temporary: gus must choose his own before he can
-# do anything, so ana keeps no way into the account or its files.
-POST {{base_url}}/api/auth/login
-Content-Type: application/json
-{ "username": "ou-gus", "password": "OuGusPassword1!" }
-HTTP 200
-[Captures]
-gus_token: jsonpath "$.access_token"
-[Asserts]
-jsonpath "$.force_password_change" == true
-
-GET {{base_url}}/api/folders
-Authorization: Bearer {{gus_token}}
-HTTP 403
-[Asserts]
-jsonpath "$.error_type" == "PasswordChangeRequired"
-
-# More than the cap, or "unlimited" (0) under a cap, is refused at
-# creation and afterwards; the cap itself is allowed.
+# An email is required, since there must be somewhere to send the invite.
 POST {{base_url}}/api/org-units/{{boston_id}}/users
 Authorization: Bearer {{ana_token}}
 Content-Type: application/json
-{ "username": "ou-hal", "password": "OuHalPassword1!", "quota_bytes": 3221225472 }
+{ "username": "ou-gus2" }
+HTTP 400
+
+# REGRESSION: the form and the docs promised an invitation that nothing
+# sent, and an account without a password could not set one. The email goes
+# out at creation, its link signs the person in, and that session sets the
+# first password. (Read before the refused sign-in below, which mails
+# another link of its own.)
+GET {{base_url}}/api/admin/smtp/test/captured?to=ou-gus@example.com
+Authorization: Bearer {{admin_token}}
+HTTP 200
+[Captures]
+gus_link_token: jsonpath "$.text_body" regex "/magic/v1/([^\\s]+)"
+[Asserts]
+jsonpath "$.subject" contains "created an OxiNimbus account for you"
+
+# The account carries no password: a full administrator sees
+# `has_password == false`, and a password sign-in as the person fails.
+GET {{base_url}}/api/admin/users/{{gus_id}}
+Authorization: Bearer {{admin_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.has_password" == false
+
+POST {{base_url}}/api/auth/login
+Content-Type: application/json
+{ "username": "ou-gus", "password": "OuGusPassword1!" }
+HTTP 403
+[Asserts]
+jsonpath "$.error_type" == "AccessDenied"
+
+GET {{base_url}}/magic/v1/{{gus_link_token}}
+HTTP 302
+[Captures]
+gus_token: cookie "oxicloud_access"
+
+PUT {{base_url}}/api/auth/change-password
+Authorization: Bearer {{gus_token}}
+Content-Type: application/json
+{ "current_password": "", "new_password": "OuGusOwnPass1!" }
+HTTP 200
+
+POST {{base_url}}/api/auth/login
+Content-Type: application/json
+{ "username": "ou-gus", "password": "OuGusOwnPass1!" }
+HTTP 200
+[Captures]
+gus_token: jsonpath "$.access_token"
+
+# From now on it takes the current password, like anyone else's.
+PUT {{base_url}}/api/auth/change-password
+Authorization: Bearer {{gus_token}}
+Content-Type: application/json
+{ "current_password": "", "new_password": "OuGusOtherPass1!" }
+HTTP 403
+
+# More than the cap, or "unlimited" (0) under a cap, is refused at
+# creation and afterwards; the cap itself is allowed. (No password: a unit
+# administrator may not set one — see the gate pin above.)
+POST {{base_url}}/api/org-units/{{boston_id}}/users
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "username": "ou-hal", "email": "ou-hal@example.com", "quota_bytes": 3221225472 }
 HTTP 400
 
 POST {{base_url}}/api/org-units/{{boston_id}}/users
 Authorization: Bearer {{ana_token}}
 Content-Type: application/json
-{ "username": "ou-hal", "password": "OuHalPassword1!", "quota_bytes": 0 }
+{ "username": "ou-hal", "email": "ou-hal@example.com", "quota_bytes": 0 }
 HTTP 400
 
 PUT {{base_url}}/api/org-units/users/{{gus_id}}/quota
@@ -736,7 +797,7 @@ jsonpath "$.storage_quota_bytes" == 3221225472
 POST {{base_url}}/api/org-units/{{eng_id}}/users
 Authorization: Bearer {{ana_token}}
 Content-Type: application/json
-{ "username": "ou-hal", "password": "OuHalPassword1!" }
+{ "username": "ou-hal", "email": "ou-hal@example.com" }
 HTTP 404
 
 # Nothing was created by the refused attempts.
@@ -1292,6 +1353,93 @@ Authorization: Bearer {{admin_token}}
 Content-Type: application/json
 { "org_unit_id": "{{east_id}}" }
 HTTP 200
+
+
+# ── 9b. Accounts a unit administrator created wait for confirmation ──
+#
+# REGRESSION (found in the 0.1.0 security review): an account a unit
+# administrator created had at once the same standing as one the
+# organization knows. Until an organization administrator confirms it, a
+# unit administrator cannot give it group membership, custody of someone's
+# files, or a unit to administer. Each door is pinned on its own: the check
+# is called per door (`OrgUnitService::require_confirmed`).
+POST {{base_url}}/api/org-units/{{boston_id}}/users
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "username": "ou-ivy", "email": "ou-ivy@example.com" }
+HTTP 201
+[Captures]
+ivy_id: jsonpath "$.id"
+
+POST {{base_url}}/api/groups/{{east_group}}/members
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "user_id": "{{ivy_id}}" }
+HTTP 403
+
+PUT {{base_url}}/api/org-units/users/{{cho_id}}/active
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "active": false, "successor_id": "{{ivy_id}}" }
+HTTP 403
+
+POST {{base_url}}/api/org-units/{{boston_id}}/admins
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "user_id": "{{ivy_id}}" }
+HTTP 403
+
+# She cannot confirm it herself; someone who administers nothing cannot
+# either.
+POST {{base_url}}/api/org-units/users/{{ivy_id}}/confirm
+Authorization: Bearer {{ana_token}}
+HTTP 403
+
+POST {{base_url}}/api/org-units/users/{{ivy_id}}/confirm
+Authorization: Bearer {{dee_token}}
+HTTP 403
+
+# Taking someone out of their unit and back does not confirm them.
+PUT {{base_url}}/api/org-units/users/{{ivy_id}}/unit
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "org_unit_id": null }
+HTTP 200
+[Asserts]
+jsonpath "$.awaiting_confirmation" == true
+
+PUT {{base_url}}/api/org-units/users/{{ivy_id}}/unit
+Authorization: Bearer {{admin_token}}
+Content-Type: application/json
+{ "org_unit_id": "{{boston_id}}" }
+HTTP 200
+[Asserts]
+jsonpath "$.awaiting_confirmation" == true
+
+# Confirmed by an organization administrator (twice changes nothing), the
+# account is like any other she manages.
+POST {{base_url}}/api/org-units/users/{{ivy_id}}/confirm
+Authorization: Bearer {{admin_token}}
+HTTP 200
+[Asserts]
+jsonpath "$.awaiting_confirmation" == false
+
+POST {{base_url}}/api/org-units/users/{{ivy_id}}/confirm
+Authorization: Bearer {{admin_token}}
+HTTP 200
+
+POST {{base_url}}/api/groups/{{east_group}}/members
+Authorization: Bearer {{ana_token}}
+Content-Type: application/json
+{ "user_id": "{{ivy_id}}" }
+HTTP 201
+
+DELETE {{base_url}}/api/admin/users/{{ivy_id}}
+Authorization: Bearer {{admin_token}}
+HTTP 200
+
+
+# ── 9c. Deleting the group; the share picker ──
 
 DELETE {{base_url}}/api/groups/{{east_group}}
 Authorization: Bearer {{ana_token}}

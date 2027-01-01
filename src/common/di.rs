@@ -3925,27 +3925,6 @@ impl AppServiceFactory {
             ));
         }
 
-        // Organizational units and delegated administration (M4). Needs
-        // the auth service (accounts) and the group service (unit
-        // groups), so it is wired here, once both exist.
-        if let (Some(auth_svc), Some(groups), Some(db_pool)) = (
-            app_state.auth_service.as_ref(),
-            app_state.subject_group_service.clone(),
-            app_state.db_pool.as_ref(),
-        ) {
-            app_state.org_unit_service = Some(Arc::new(
-                crate::application::services::org_unit_service::OrgUnitService::new(
-                    Arc::new(
-                        crate::infrastructure::repositories::pg::org_unit_pg_repository::OrgUnitPgRepository::new(
-                            db_pool.clone(),
-                        ),
-                    ),
-                    auth_svc.auth_application_service.clone(),
-                    groups,
-                ),
-            ));
-        }
-
         // Magic-link invite orchestrator: only when SMTP wired AND the
         // user-lifecycle dispatcher exists (i.e. auth is enabled).
         if let (Some(email_sender), Some(lifecycle)) = (
@@ -4028,6 +4007,28 @@ impl AppServiceFactory {
                     ),
                 ));
             }
+        }
+
+        // Organizational units and delegated administration (M4). Needs
+        // the auth service (accounts), the group service (unit groups) and,
+        // where the server sends email, the invite service built above.
+        if let (Some(auth_svc), Some(groups), Some(db_pool)) = (
+            app_state.auth_service.as_ref(),
+            app_state.subject_group_service.clone(),
+            app_state.db_pool.as_ref(),
+        ) {
+            app_state.org_unit_service = Some(Arc::new(
+                crate::application::services::org_unit_service::OrgUnitService::new(
+                    Arc::new(
+                        crate::infrastructure::repositories::pg::org_unit_pg_repository::OrgUnitPgRepository::new(
+                            db_pool.clone(),
+                        ),
+                    ),
+                    auth_svc.auth_application_service.clone(),
+                    groups,
+                    app_state.magic_link_invite_service.clone(),
+                ),
+            ));
         }
 
         if app_state.auth_service.is_some() {
