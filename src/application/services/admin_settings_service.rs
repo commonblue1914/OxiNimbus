@@ -511,7 +511,9 @@ impl AdminSettingsService {
     // ========================================================================
 
     /// Check if public self-registration is enabled.
-    /// Priority: env var `OXICLOUD_DISABLE_REGISTRATION` > DB setting > default (false).
+    /// `OXICLOUD_DISABLE_REGISTRATION=true` closes it for good; otherwise the
+    /// administrator's choice decides; see [`resolve_registration_enabled`]
+    /// for what applies when neither was made.
     ///
     /// Default is OFF: on a fresh install, with neither the env var nor
     /// a dashboard choice set, a stranger must not be able to mint a
@@ -552,23 +554,25 @@ impl AdminSettingsService {
     }
 }
 
-/// Resolve the self-registration flag from its two sources, highest
-/// priority first: the `OXICLOUD_DISABLE_REGISTRATION` env override,
-/// then the stored `admin_settings.registration_enabled`, then the
-/// default.
+/// Resolve the self-registration flag from its two sources.
 ///
-/// The default is OFF (`false`). Extracted as a pure function so the
+/// 1. `OXICLOUD_DISABLE_REGISTRATION=true` closes it, whatever is stored.
+/// 2. Otherwise the stored `admin_settings.registration_enabled` decides.
+/// 3. With nothing stored, `OXICLOUD_DISABLE_REGISTRATION=false` opens it
+///    and an unset variable leaves it closed.
+///
+/// So either side can close sign-up, and an administrator who closes it is
+/// never overruled by a variable that only said "not disabled". Extracted as a pure function so the
 /// precedence and the default can be pinned without a database or a
 /// process-global env var — see `registration_is_disabled_by_default`.
 fn resolve_registration_enabled(env_val: Option<&str>, db_val: Option<&str>) -> bool {
-    if let Some(v) = env_val {
-        // `DISABLE_REGISTRATION=true|1|yes` disables; any other value
-        // (including the test harness's `false`) enables.
-        return !matches!(v.to_lowercase().as_str(), "true" | "1" | "yes");
-    }
-    match db_val {
-        Some(v) => v == "true",
-        None => false, // default: disabled (deny-by-default)
+    let disabled_by_env =
+        env_val.map(|v| matches!(v.to_lowercase().as_str(), "true" | "1" | "yes"));
+    match (disabled_by_env, db_val) {
+        (Some(true), _) => false,
+        (_, Some(stored)) => stored == "true",
+        (Some(false), None) => true,
+        (None, None) => false, // default: disabled (deny-by-default)
     }
 }
 
@@ -596,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn env_override_wins_over_stored_setting() {
+    fn disabling_by_env_wins_over_stored_setting() {
         // DISABLE=true disables even when the DB says enabled.
         assert!(!resolve_registration_enabled(Some("true"), Some("true")));
         // DISABLE=false (what the test harness sets) enables with no
@@ -604,6 +608,16 @@ mod tests {
         assert!(resolve_registration_enabled(Some("false"), None));
         // A non-boolean value is treated as "not disabling" → enabled.
         assert!(resolve_registration_enabled(Some("off"), None));
+    }
+
+    // REGRESSION: with `OXICLOUD_DISABLE_REGISTRATION=false`, which is how
+    // sign-up is opened now that it is closed by default, an administrator
+    // who switched it off was told it was off while strangers could still
+    // sign up. `auth_upgrade_to_internal.hurl` caught it end to end.
+    #[test]
+    fn an_administrator_can_close_what_the_env_only_left_open() {
+        assert!(!resolve_registration_enabled(Some("false"), Some("false")));
+        assert!(resolve_registration_enabled(Some("false"), Some("true")));
     }
 
     #[derive(Clone)]
