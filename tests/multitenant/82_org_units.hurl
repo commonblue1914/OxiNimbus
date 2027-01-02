@@ -261,16 +261,26 @@ jsonpath "$.admin_count" == 0
 
 # ── 4. A unit administrator creates a person in their own organization ──
 
+# A unit administrator may not choose the account's password (0.1.0
+# security-check fix): no password, a real email, and the person is invited
+# to sign in and set their own. The account waits in A for confirmation by
+# A's administrator; B's cannot give it.
 POST {{base_url}}/api/org-units/{{a_east}}/users
 Host: {{a_host}}
 Authorization: Bearer {{a_lead_token}}
 Content-Type: application/json
-{ "username": "ou-hire", "password": "UnitHirePassA1!", "email": "ou-hire@a.test" }
+{ "username": "ou-hire", "email": "ou-hire@a.test" }
 HTTP 201
 [Captures]
 a_hire: jsonpath "$.id"
 [Asserts]
 jsonpath "$.org_unit_id" == "{{a_east}}"
+jsonpath "$.awaiting_confirmation" == true
+
+POST {{base_url}}/api/org-units/users/{{a_hire}}/confirm
+Host: {{b_host}}
+Authorization: Bearer {{b_token}}
+HTTP 404
 
 GET {{base_url}}/api/org-units/users?q=ou-hire
 Host: {{b_host}}

@@ -1643,7 +1643,7 @@ pub async fn get_dashboard_stats(
             if let Some(svc) = state.admin_settings_service.as_ref() {
                 svc.get_registration_enabled().await
             } else {
-                true // default: enabled
+                false // default: disabled
             }
         },
         // Backend cache recommendation. Fires only when BOTH:
@@ -2443,13 +2443,13 @@ pub async fn set_registration_setting(
     // `auth.registration.enabled`; `compute_server_status_version`
     // folds this axis into the hash input, so the version string
     // actually changes and FE clients don't skip the refetch as a
-    // no-op diff. Env-override case (`OXICLOUD_DISABLE_REGISTRATION`
-    // set) is unaffected — the service kept the DB value in sync
-    // either way, and the atomic is the single effective source of
-    // truth at read time.
+    // no-op diff. The EFFECTIVE value goes in, not the requested one:
+    // with `OXICLOUD_DISABLE_REGISTRATION=true` the sign-up gate stays
+    // closed, and `/api/config` must not offer a form it refuses.
+    let effective = svc.get_registration_enabled().await;
     state
         .registration_enabled
-        .store(enabled, std::sync::atomic::Ordering::Relaxed);
+        .store(effective, std::sync::atomic::Ordering::Relaxed);
     broadcast_server_status_change(&state);
 
     Ok((

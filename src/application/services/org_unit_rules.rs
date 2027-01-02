@@ -228,6 +228,7 @@ mod tests {
             active: true,
             unit_path: unit.map(path),
             admin_paths: admin_of.iter().map(|p| path(p)).collect(),
+            awaiting_confirmation: false,
         }
     }
 

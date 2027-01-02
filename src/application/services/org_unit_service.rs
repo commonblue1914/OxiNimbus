@@ -16,8 +16,11 @@
 //! Administration is separate from file access: nothing here grants
 //! anyone a file. A unit administrator who deactivates someone must name
 //! a successor other than themselves, and a person a unit administrator
-//! creates with a password must replace it at first sign-in, so the
-//! administrator never ends up holding a way into anyone's files.
+//! creates has no administrator-chosen password at all: they sign in from
+//! an emailed invitation and set their own. Such an account also waits for
+//! an organization administrator's confirmation before a unit administrator
+//! can give it any standing that carries file access
+//! ([`OrgUnitService::require_confirmed`]).
 //!
 //! Design: `docs/architecture/delegated-administration.md`.
 
@@ -27,8 +30,9 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::application::dtos::org_unit_dto::{
-    CreateOrgUnitDto, CreateOrgUnitUserDto, ListOrgUnitUsersQuery, OrgAccessDto, OrgUnitAdminDto,
-    OrgUnitDto, OrgUnitTreeDto, OrgUnitUserDto, OrgUnitUserPageDto, UpdateOrgUnitDto,
+    AccountInvitationDto, CreateOrgUnitDto, CreateOrgUnitUserDto, CreatedOrgUnitUserDto,
+    ListOrgUnitUsersQuery, OrgAccessDto, OrgUnitAdminDto, OrgUnitDto, OrgUnitTreeDto,
+    OrgUnitUserDto, OrgUnitUserPageDto, UpdateOrgUnitDto,
 };
 use crate::application::dtos::settings_dto::AdminCreateUserDto;
 use crate::application::ports::org_unit_ports::{
@@ -36,6 +40,7 @@ use crate::application::ports::org_unit_ports::{
     UserPlacement, UserScope,
 };
 use crate::application::services::auth_application_service::AuthApplicationService;
+use crate::application::services::magic_link_invite_service::MagicLinkInviteService;
 use crate::application::services::org_unit_rules::{
     UserRefusal, check_delegated_quota, decide_user_action, effective_limits, is_strictly_below,
     is_within, validate_unit_description, validate_unit_name,
@@ -163,6 +168,8 @@ pub struct OrgUnitService {
     repo: Arc<dyn OrgUnitRepository>,
     auth: Arc<AuthApplicationService>,
     groups: Arc<SubjectGroupService>,
+    /// `None` on a server that sends no email.
+    invites: Option<Arc<MagicLinkInviteService>>,
 }
 
 impl OrgUnitService {
@@ -170,8 +177,14 @@ impl OrgUnitService {
         repo: Arc<dyn OrgUnitRepository>,
         auth: Arc<AuthApplicationService>,
         groups: Arc<SubjectGroupService>,
+        invites: Option<Arc<MagicLinkInviteService>>,
     ) -> Self {
-        Self { repo, auth, groups }
+        Self {
+            repo,
+            auth,
+            groups,
+            invites,
+        }
     }
 
     // ── Authority ──────────────────────────────────────────────────────
@@ -339,6 +352,31 @@ impl OrgUnitService {
                 }
             }
         }
+    }
+
+    /// Refuse a unit administrator who wants to give an unconfirmed
+    /// account standing that carries access to other people's files: group
+    /// membership, custody of a switched-off account, or a unit to
+    /// administer. A unit administrator vouches for nobody: an account one
+    /// of them created waits until an organization administrator has
+    /// confirmed it. Any new delegated action of that kind must call this.
+    fn require_confirmed(
+        a: &Authority,
+        target_id: Uuid,
+        target: &UserPlacement,
+        action: &'static str,
+    ) -> Result<(), DomainError> {
+        if a.is_tenant() || !target.awaiting_confirmation {
+            return Ok(());
+        }
+        Err(Self::refuse(
+            a,
+            action,
+            "target_not_confirmed",
+            Some(target_id),
+            ErrorKind::AccessDenied,
+            "An organization administrator has to confirm this account first.",
+        ))
     }
 
     fn grant(a: &Authority, target_id: Uuid) -> DelegatedUserGrant {
@@ -723,6 +761,7 @@ impl OrgUnitService {
         let a = self.authority(caller_id, Door::OrgUnits, ACTION).await?;
         self.manage_unit_from_above(&a, unit_id, ACTION).await?;
         let target = self.reach_user(&a, user_id, ACTION).await?;
+        Self::require_confirmed(&a, user_id, &target, ACTION)?;
         // Externals are guests; they administer nothing. (A unit
         // administrator's `reach_user` already refused them.)
         if target.is_external {
@@ -893,6 +932,7 @@ impl OrgUnitService {
                                 .iter()
                                 .filter_map(|u| paths.get(u).cloned())
                                 .collect(),
+                            awaiting_confirmation: r.awaiting_confirmation,
                         };
                         decide_user_action(*caller_id, roots, r.id, &placement).is_ok()
                     })
@@ -920,14 +960,17 @@ impl OrgUnitService {
     /// Create a regular account in a unit. A tenant administrator's
     /// creation goes through the admin panel's rank gate; a unit
     /// administrator's through a grant, which `AuthApplicationService`
-    /// limits to regular internal accounts that must replace their first
-    /// password.
+    /// limits to regular internal accounts created with NO
+    /// administrator-chosen password (`create_user_gated`, delegated
+    /// gate). Such an account waits for confirmation
+    /// ([`Self::require_confirmed`]), and its person is emailed a sign-in
+    /// link.
     pub async fn create_user(
         &self,
         caller_id: Uuid,
         unit_id: Uuid,
         dto: CreateOrgUnitUserDto,
-    ) -> Result<OrgUnitUserDto, DomainError> {
+    ) -> Result<CreatedOrgUnitUserDto, DomainError> {
         const ACTION: &str = "create_user";
         let a = self.authority(caller_id, Door::OrgUnits, ACTION).await?;
         self.reach_unit(&a, unit_id, ACTION).await?;
@@ -954,6 +997,7 @@ impl OrgUnitService {
                 }))
             }
         };
+        let invite = !a.is_tenant() && !dto.sso_pending;
         let create = AdminCreateUserDto {
             username: dto.username,
             password: dto.password,
@@ -975,11 +1019,21 @@ impl OrgUnitService {
             DomainError::internal_error("OrgUnit", format!("created user id unreadable: {e}"))
         })?;
 
-        if let Err(e) = self
-            .repo
-            .set_user_unit(user_id, Some(unit_id), caller_id)
-            .await
-        {
+        // Marked before it is placed: until it is in a unit, no unit
+        // administrator can reach it, so a failure in between leaves
+        // nothing open.
+        let placed = async {
+            if !a.is_tenant() {
+                self.repo
+                    .mark_awaiting_confirmation(user_id, caller_id)
+                    .await?;
+            }
+            self.repo
+                .set_user_unit(user_id, Some(unit_id), caller_id)
+                .await
+        }
+        .await;
+        if let Err(e) = placed {
             // The account exists but is in no unit, so a unit
             // administrator can no longer see it. Loud, for the operator
             // to place by hand.
@@ -1002,9 +1056,85 @@ impl OrgUnitService {
             user_id = %user_id,
             unit_id = %unit_id,
             quota_bytes = ?quota,
+            awaiting_confirmation = !a.is_tenant(),
             caller_id = %caller_id,
             acting_as = a.acting_as(),
         );
+        let invitation = if invite {
+            self.invite(caller_id, user_id).await
+        } else {
+            AccountInvitationDto::NotNeeded
+        };
+        Ok(CreatedOrgUnitUserDto {
+            user: self.user_dto(&a, user_id).await?,
+            invitation,
+        })
+    }
+
+    /// Email a new account its sign-in link. Never fails the creation: the
+    /// account exists by now, and the answer says what happened.
+    async fn invite(&self, caller_id: Uuid, user_id: Uuid) -> AccountInvitationDto {
+        let service = match &self.invites {
+            Some(s) if self.auth.is_magic_link_login_allowed() => s,
+            _ => {
+                tracing::info!(
+                    target: "audit",
+                    event = "magic_link.invitation_suppressed",
+                    reason = "sign_in_email_unavailable",
+                    user_id = %user_id,
+                    caller_id = %caller_id,
+                    "📭 no account invitation: this server does not offer sign-in by email",
+                );
+                return AccountInvitationDto::Unavailable;
+            }
+        };
+        match service.issue_account_invitation(user_id, caller_id).await {
+            Ok(()) => AccountInvitationDto::Sent,
+            Err(e) => {
+                tracing::warn!(
+                    target: "audit",
+                    event = "magic_link.invitation_failed",
+                    user_id = %user_id,
+                    caller_id = %caller_id,
+                    error = %e,
+                    "📭 account created, but its invitation email could not be sent",
+                );
+                AccountInvitationDto::Failed
+            }
+        }
+    }
+
+    /// Confirm an account a unit administrator created: the person and the
+    /// address are who they should be. Organization administrators only,
+    /// for the reason [`Self::require_confirmed`] gives. Confirming twice
+    /// changes nothing.
+    pub async fn confirm_user(
+        &self,
+        caller_id: Uuid,
+        user_id: Uuid,
+    ) -> Result<OrgUnitUserDto, DomainError> {
+        const ACTION: &str = "confirm_user";
+        let a = self.authority(caller_id, Door::OrgUnits, ACTION).await?;
+        self.reach_user(&a, user_id, ACTION).await?;
+        if !a.is_tenant() {
+            return Err(Self::refuse(
+                &a,
+                ACTION,
+                "confirm_tenant_admin_only",
+                Some(user_id),
+                ErrorKind::AccessDenied,
+                "Only an organization administrator can confirm an account.",
+            ));
+        }
+        if self.repo.confirm_user(user_id).await? {
+            tracing::info!(
+                target: "audit",
+                event = "org_unit.user_confirmed",
+                user_id = %user_id,
+                caller_id = %caller_id,
+                acting_as = a.acting_as(),
+            );
+        }
         self.user_dto(&a, user_id).await
     }
 
@@ -1097,13 +1227,12 @@ impl OrgUnitService {
                             "Choose someone other than yourself to look after this person's files.",
                         ));
                     }
-                    let reachable = self
-                        .repo
-                        .placement(successor)
-                        .await?
-                        .and_then(|p| p.unit_path)
-                        .is_some_and(|path| is_within(&path, roots));
-                    if !reachable {
+                    let reachable = self.repo.placement(successor).await?.filter(|p| {
+                        p.unit_path
+                            .as_ref()
+                            .is_some_and(|path| is_within(path, roots))
+                    });
+                    let Some(placement) = reachable else {
                         return Err(Self::refuse(
                             &a,
                             ACTION,
@@ -1112,7 +1241,8 @@ impl OrgUnitService {
                             ErrorKind::NotFound,
                             "Successor not found",
                         ));
-                    }
+                    };
+                    Self::require_confirmed(&a, successor, &placement, ACTION)?;
                 }
                 let grant = Self::grant(&a, user_id);
                 self.auth
@@ -1433,7 +1563,8 @@ impl OrgUnitService {
         self.reach_group(&a, group_id, ACTION).await?;
         match (&a, member) {
             (Authority::Unit { .. }, GroupMember::User(user_id)) => {
-                self.reach_user(&a, user_id, ACTION).await?;
+                let target = self.reach_user(&a, user_id, ACTION).await?;
+                Self::require_confirmed(&a, user_id, &target, ACTION)?;
             }
             (Authority::Unit { .. }, GroupMember::Group(child)) => {
                 self.reach_group(&a, child, ACTION).await?;
@@ -1640,5 +1771,39 @@ mod tests {
         assert_eq!(clamp_to_cap(20, Some(10)), 10);
         assert_eq!(clamp_to_cap(5, Some(10)), 5);
         assert_eq!(clamp_to_cap(0, None), 0);
+    }
+
+    /// REGRESSION (found in the 0.1.0 security review): an account a unit
+    /// administrator created counted at once like one the organization
+    /// knows. Group membership, custody and appointments all go through
+    /// this check; `tests/api/org_units.hurl` § 6b pins each of the three
+    /// doors calling it.
+    #[test]
+    fn only_an_organization_administrator_acts_on_an_unconfirmed_account() {
+        let target = |awaiting_confirmation| UserPlacement {
+            role: "user".to_string(),
+            is_external: false,
+            active: true,
+            unit_path: Some(vec![Uuid::from_u128(1)]),
+            admin_paths: Vec::new(),
+            awaiting_confirmation,
+        };
+        let unit_admin = Authority::Unit {
+            caller_id: Uuid::from_u128(9),
+            roots: [Uuid::from_u128(1)].into_iter().collect(),
+        };
+        let tenant_admin = Authority::Tenant {
+            caller_id: Uuid::from_u128(8),
+        };
+        let id = Uuid::from_u128(7);
+        let check = |a: &Authority, waiting| {
+            OrgUnitService::require_confirmed(a, id, &target(waiting), "test")
+        };
+        assert_eq!(
+            check(&unit_admin, true).unwrap_err().kind,
+            ErrorKind::AccessDenied
+        );
+        assert!(check(&unit_admin, false).is_ok());
+        assert!(check(&tenant_admin, true).is_ok());
     }
 }

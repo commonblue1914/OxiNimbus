@@ -63,7 +63,11 @@
         },
         "kind_file": "file",
         "kind_folder": "folder",
-        "english_fallback_divider": "--- English version below ---"
+        "english_fallback_divider": "--- English version below ---",
+        "account": {
+          "subject": "{{inviter}} created an OxiNimbus account for you",
+          "body": "Hello,\n\n{{inviter_full}} created an OxiNimbus account for you.\n\nSign in with the link below:\n{{link}}\n\nThe link works once and expires in {{ttl_hours}} hours. If it has expired, ask for a new one on the sign-in page with this email address. Once signed in, you can set a password on your profile page.\n\nIf you didn't expect this, you can safely ignore this message.\n\n— OxiNimbus"
+        }
       }
     },
     "notification": {
@@ -2264,7 +2268,10 @@
       "dates": "Set up on {{created}}. Passphrase or recovery phrase last changed on {{updated}}.",
       "lock": "Lock now",
       "new_phrase_open": "New recovery phrase"
-    }
+    },
+    "set_first_password": "Set a password",
+    "set_first_password_hint": "You sign in with links sent to your email. Set a password to sign in with it instead.",
+    "set_first_password_refused": "To set a password, sign in with a link sent to your email address first."
   },
   "upload": {
     "uploading": "Uploading...",
@@ -2929,6 +2936,7 @@
     "empty_title": "No units yet",
     "first_password": "First password",
     "first_password_hint": "They choose their own password the first time they sign in.",
+    "create_sets_own_password": "They are emailed a link to sign in and can then set their own password. An organization administrator confirms the account before it can join groups.",
     "forbidden_hint": "This page is for administrators of the organization or of one of its units.",
     "forbidden_title": "Nothing to manage here",
     "from_above_hint": "Decided one level up from a unit you administer.",
@@ -3017,7 +3025,17 @@
     "unlimited": "Unlimited",
     "whole_organization": "Whole organization",
     "yours": "Yours",
-    "yours_title": "You are an administrator of this unit"
+    "yours_title": "You are an administrator of this unit",
+    "awaiting_confirmation_badge": "Not confirmed",
+    "awaiting_confirmation_hint": "Created by a unit administrator. An organization administrator has to confirm this account before unit administrators can add it to a group.",
+    "person_confirm": "Confirm account",
+    "confirm_title": "Confirm account",
+    "confirm_message": "Confirm that {{name}} is a real member of your organization and that {{email}} is their own address. Unit administrators can then add them to groups, which can give access to files.",
+    "confirm_confirm": "Confirm",
+    "person_confirmed": "{{name}} was confirmed.",
+    "invitation_sent": "Account created. A sign-in link was sent to {{email}}.",
+    "invitation_failed": "Account created, but the email to {{email}} could not be sent. They can ask for a sign-in link on the sign-in page.",
+    "invitation_unavailable": "Account created, but this server does not offer sign-in by email. An organization administrator has to set a password before they can sign in."
   },
   "partners": {
     "accept": "Accept",

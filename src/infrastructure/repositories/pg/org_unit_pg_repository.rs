@@ -104,6 +104,7 @@ struct UserRow {
     last_login_at: Option<DateTime<Utc>>,
     org_unit_id: Option<Uuid>,
     administers: Vec<Uuid>,
+    awaiting_confirmation: bool,
 }
 
 impl From<UserRow> for UnitUserRow {
@@ -124,6 +125,7 @@ impl From<UserRow> for UnitUserRow {
             last_login_at: r.last_login_at,
             org_unit_id: r.org_unit_id,
             administers: r.administers,
+            awaiting_confirmation: r.awaiting_confirmation,
         }
     }
 }
@@ -134,7 +136,9 @@ const USER_COLUMNS: &str = "
     u.storage_quota_bytes, u.storage_used_bytes, u.created_at, u.last_login_at,
     ou.org_unit_id,
     ARRAY(SELECT a.org_unit_id FROM auth.org_unit_admins a
-           WHERE a.user_id = u.id ORDER BY a.org_unit_id) AS administers";
+           WHERE a.user_id = u.id ORDER BY a.org_unit_id) AS administers,
+    EXISTS(SELECT 1 FROM auth.org_unit_unconfirmed_users w
+            WHERE w.user_id = u.id) AS awaiting_confirmation";
 
 pub struct OrgUnitPgRepository {
     pool: Arc<PgPool>,
@@ -566,9 +570,10 @@ impl OrgUnitRepository for OrgUnitPgRepository {
     }
 
     async fn placement(&self, user_id: Uuid) -> Result<Option<UserPlacement>, DomainError> {
-        let row: Option<(String, bool, bool, Option<Uuid>, Vec<Uuid>)> = sqlx::query_as(
+        let row: Option<(String, bool, bool, Option<Uuid>, Vec<Uuid>, bool)> = sqlx::query_as(
             "SELECT u.role::text, u.is_external, u.active, ou.org_unit_id,
-                    ARRAY(SELECT a.org_unit_id FROM auth.org_unit_admins a WHERE a.user_id = u.id)
+                    ARRAY(SELECT a.org_unit_id FROM auth.org_unit_admins a WHERE a.user_id = u.id),
+                    EXISTS(SELECT 1 FROM auth.org_unit_unconfirmed_users w WHERE w.user_id = u.id)
                FROM auth.users u
                LEFT JOIN auth.org_unit_users ou ON ou.user_id = u.id
               WHERE u.id = $1",
@@ -577,7 +582,8 @@ impl OrgUnitRepository for OrgUnitPgRepository {
         .fetch_optional(self.pool.as_ref())
         .await
         .map_err(|e| map_err("placement", e))?;
-        let Some((role, is_external, active, unit, admin_units)) = row else {
+        let Some((role, is_external, active, unit, admin_units, awaiting_confirmation)) = row
+        else {
             return Ok(None);
         };
         let mut wanted: Vec<Uuid> = admin_units.clone();
@@ -594,6 +600,7 @@ impl OrgUnitRepository for OrgUnitPgRepository {
                 .iter()
                 .filter_map(|u| paths.get(u).cloned())
                 .collect(),
+            awaiting_confirmation,
         }))
     }
 
@@ -641,6 +648,29 @@ impl OrgUnitRepository for OrgUnitPgRepository {
         }
         tx.commit().await.map_err(|e| map_err("commit", e))?;
         Ok(previous.map(|(u,)| u))
+    }
+
+    async fn mark_awaiting_confirmation(&self, user_id: Uuid, by: Uuid) -> Result<(), DomainError> {
+        sqlx::query(
+            "INSERT INTO auth.org_unit_unconfirmed_users (user_id, created_by)
+             VALUES ($1, $2)
+             ON CONFLICT (user_id) DO NOTHING",
+        )
+        .bind(user_id)
+        .bind(by)
+        .execute(self.pool.as_ref())
+        .await
+        .map_err(|e| map_err("mark awaiting confirmation", e))?;
+        Ok(())
+    }
+
+    async fn confirm_user(&self, user_id: Uuid) -> Result<bool, DomainError> {
+        let r = sqlx::query("DELETE FROM auth.org_unit_unconfirmed_users WHERE user_id = $1")
+            .bind(user_id)
+            .execute(self.pool.as_ref())
+            .await
+            .map_err(|e| map_err("confirm user", e))?;
+        Ok(r.rows_affected() == 1)
     }
 
     async fn list_users(

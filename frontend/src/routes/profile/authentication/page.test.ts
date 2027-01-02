@@ -48,6 +48,7 @@ vi.mock('$lib/api/endpoints/profile', () => ({
 	updateProfile: vi.fn()
 }));
 
+import { fetchMe } from '$lib/api/endpoints/auth';
 import * as profile from '$lib/api/endpoints/profile';
 import ProfilePage from './+page.svelte';
 
@@ -94,4 +95,44 @@ it('changes the password when the confirmation matches', async () => {
 	});
 	await fireEvent.click(screen.getByTestId('profile-update-password-btn'));
 	await waitFor(() => expect(profile.changePassword).toHaveBeenCalled());
+});
+
+// An account created by invitation has no password, and the card that could
+// set one was hidden for exactly those accounts.
+it('lets an account without a password set its first one', async () => {
+	const me = buildSelfMe();
+	me.full.has_password = false;
+	session.me = me;
+	m(profile.changePassword).mockResolvedValue(undefined);
+	m(fetchMe).mockResolvedValue(null);
+	render(ProfilePage);
+	await screen.findByTestId('profile-password-form');
+	expect(screen.queryByTestId('profile-current-password-input')).toBeNull();
+	for (const field of ['new', 'confirm']) {
+		await fireEvent.input(screen.getByTestId(`profile-${field}-password-input`), {
+			target: { value: 'FirstPassword1!' }
+		});
+	}
+	await fireEvent.click(screen.getByTestId('profile-update-password-btn'));
+	await waitFor(() => expect(profile.changePassword).toHaveBeenCalledWith('', 'FirstPassword1!'));
+});
+
+// A guest or a single sign-on account has no password by design.
+it('offers no first password to guests and single sign-on accounts', async () => {
+	const guest = buildSelfMe();
+	guest.full.has_password = false;
+	guest.full.user.is_external = true;
+	session.me = guest;
+	session.user = guest.full.user;
+	const view = render(ProfilePage);
+	expect(screen.queryByTestId('profile-password-form')).toBeNull();
+	view.unmount();
+
+	const sso = buildSelfMe();
+	sso.full.has_password = false;
+	Object.assign(sso.full, { federation_kind: 'oidc' });
+	session.me = sso;
+	session.user = sso.full.user;
+	render(ProfilePage);
+	expect(screen.queryByTestId('profile-password-form')).toBeNull();
 });

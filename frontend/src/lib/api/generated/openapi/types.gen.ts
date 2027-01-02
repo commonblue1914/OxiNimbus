@@ -54,6 +54,11 @@ export type AccessSourceSubjectDto = {
 export type AccessSourceSubjectKind = 'user' | 'group';
 
 /**
+ * What happened to the invitation email of a new account.
+ */
+export type AccountInvitationDto = 'sent' | 'failed' | 'unavailable' | 'not_needed';
+
+/**
  * Request body for `POST /api/admin/storage/write-lock` — the
  * operator asks the server to engage the External lock variant on
  * their behalf.
@@ -1142,6 +1147,10 @@ export type CalendarResponse = {
 };
 
 export type ChangePasswordDto = {
+    /**
+     * Empty when the account has no password yet; such an account must be
+     * signed in from a link sent to its email address.
+     */
     current_password: string;
     new_password: string;
 };
@@ -1640,9 +1649,11 @@ export type CreateOrgUnitUserDto = {
      */
     email?: string | null;
     /**
-     * A first password. The person must choose their own at first
-     * sign-in when a unit administrator creates them. Leave empty with
-     * `sso_pending` to invite for single sign-on instead.
+     * A first password, used ONLY when a tenant administrator creates the
+     * account. A unit (delegated) administrator may not set it — the
+     * service refuses a non-empty value from them, and the person is
+     * emailed a sign-in link instead. Leave empty with `sso_pending` to
+     * invite for single sign-on instead.
      */
     password?: string;
     /**
@@ -1821,6 +1832,13 @@ export type CreatedAiKeyDto = {
      * Goes into the app's `Authorization: Bearer …` header.
      */
     key: string;
+};
+
+/**
+ * A new account, and whether its invitation went out.
+ */
+export type CreatedOrgUnitUserDto = OrgUnitUserDto & {
+    invitation: AccountInvitationDto;
 };
 
 /**
@@ -6040,6 +6058,13 @@ export type OrgUnitUserDto = {
      * Units they administer.
      */
     administers: Array<string>;
+    /**
+     * Created by a unit administrator and not yet confirmed by an
+     * organization administrator. Until then no unit administrator can
+     * add them to a group, hand them someone's files or make them an
+     * administrator.
+     */
+    awaiting_confirmation: boolean;
     /**
      * May the caller turn this account off and on, set its storage, move
      * it between units and sign it out?
@@ -14776,9 +14801,13 @@ export type ChangePasswordErrors = {
      */
     400: ApiErrorBody;
     /**
-     * Not authenticated or current password incorrect
+     * Not authenticated
      */
     401: ApiErrorBody;
+    /**
+     * Current password incorrect, or the account has no password and this session was not opened by an emailed sign-in link
+     */
+    403: ApiErrorBody;
 };
 
 export type ChangePasswordError = ChangePasswordErrors[keyof ChangePasswordErrors];
@@ -20360,6 +20389,44 @@ export type SetUserActiveResponses = {
 
 export type SetUserActiveResponse = SetUserActiveResponses[keyof SetUserActiveResponses];
 
+export type ConfirmUserData = {
+    body?: never;
+    path: {
+        /**
+         * Person
+         */
+        id: string;
+    };
+    query?: never;
+    url: '/api/org-units/users/{id}/confirm';
+};
+
+export type ConfirmUserErrors = {
+    /**
+     * Authentication required
+     */
+    401: unknown;
+    /**
+     * The caller is not an organization administrator
+     */
+    403: ApiErrorBody;
+    /**
+     * No such person within the caller's reach
+     */
+    404: ApiErrorBody;
+};
+
+export type ConfirmUserError = ConfirmUserErrors[keyof ConfirmUserErrors];
+
+export type ConfirmUserResponses = {
+    /**
+     * Confirmed (also when it already was)
+     */
+    200: OrgUnitUserDto;
+};
+
+export type ConfirmUserResponse = ConfirmUserResponses[keyof ConfirmUserResponses];
+
 export type SetUserQuotaData = {
     body: SetOrgUnitUserQuotaDto;
     path: {
@@ -20790,7 +20857,7 @@ export type CreateUser2Errors = {
      */
     401: unknown;
     /**
-     * The caller administers no unit
+     * The caller administers no unit, or is a unit administrator who sent a password
      */
     403: ApiErrorBody;
     /**
@@ -20807,9 +20874,9 @@ export type CreateUser2Error = CreateUser2Errors[keyof CreateUser2Errors];
 
 export type CreateUser2Responses = {
     /**
-     * Created and placed in the unit. A person a unit administrator creates with a password must choose their own at first sign-in
+     * Created and placed in the unit. An account a unit administrator creates has no password: its person is emailed a sign-in link (see `invitation`), and it waits for an organization administrator's confirmation
      */
-    201: OrgUnitUserDto;
+    201: CreatedOrgUnitUserDto;
 };
 
 export type CreateUser2Response = CreateUser2Responses[keyof CreateUser2Responses];

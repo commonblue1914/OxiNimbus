@@ -13,6 +13,17 @@ release is cut: [versions and releases](docs/architecture/versioning.md).
   was released under MIT and stays MIT. The image and the release archive
   now carry the license files.
   [What this means](docs/architecture/licensing.md).
+- **Accounts created by a unit administrator are confirmed by an
+  organization administrator.** The unit administrator no longer sets the
+  password: the person is emailed a sign-in link and can set their own.
+  Until the account is confirmed, unit administrators cannot add it to a
+  group, give it someone's files or make it a unit administrator. After
+  upgrading, look through the accounts marked "Not confirmed" on the
+  organization page.
+  [How it works](docs/architecture/delegated-administration.md#confirming-new-accounts).
+- **Sign-up closed in the admin panel stays closed.**
+  `OXICLOUD_DISABLE_REGISTRATION=false` now only sets what applies until an
+  administrator uses the switch; `true` still closes sign-up for good.
 
 ### Added
 

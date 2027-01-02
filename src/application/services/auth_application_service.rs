@@ -13,7 +13,7 @@ use crate::common::config::{AuthMethod, AuthPolicy, DefaultQuotas, OidcConfig};
 use crate::common::errors::{DomainError, ErrorKind};
 use crate::domain::entities::admitted_caller::AdmittedCaller;
 use crate::domain::entities::magic_link_token::{MagicLinkResourceKind, MagicLinkStatus};
-use crate::domain::entities::session::Session;
+use crate::domain::entities::session::{Session, SessionOrigin};
 use crate::domain::entities::user::{User, UserFlags, UserRole};
 use crate::domain::repositories::magic_link_token_repository::MagicLinkTokenRepository;
 use crate::infrastructure::repositories::pg::SessionPgRepository;
@@ -533,6 +533,62 @@ mod account_admission_tests {
         .expect("fixture user")
     }
 
+    /// An account created without a password had no way to set one:
+    /// `change_password` demanded a current password that does not exist.
+    /// The way in is a session opened by a link sent to the account's own
+    /// address, and nothing else.
+    #[test]
+    fn a_first_password_needs_a_session_from_an_emailed_link() {
+        use super::AuthApplicationService;
+        use crate::domain::entities::admitted_caller::AdmittedCaller;
+        use crate::domain::entities::session::{Session, SessionOrigin};
+        let owner = user(UserRole::User);
+        let session = |of: &User, origin| {
+            Session::new(
+                &AdmittedCaller::admitted_for_test(of.clone()),
+                "refresh".to_string(),
+                None,
+                None,
+                1,
+                uuid::Uuid::new_v4(),
+                origin,
+            )
+        };
+        let refusal = AuthApplicationService::first_password_refusal;
+        let mut by_link = session(&owner, SessionOrigin::MagicLink);
+
+        assert_eq!(refusal(&owner, false, Some(&by_link)), None);
+        assert_eq!(refusal(&owner, false, None), Some("no_session"));
+        assert_eq!(
+            refusal(&owner, true, Some(&by_link)),
+            Some("single_sign_on_account")
+        );
+        assert_eq!(
+            refusal(&standin(), false, Some(&by_link)),
+            Some("external_account")
+        );
+        assert_eq!(
+            refusal(&user(UserRole::User), false, Some(&by_link)),
+            Some("session_of_another_account")
+        );
+        for origin in [
+            SessionOrigin::Password,
+            SessionOrigin::Oidc,
+            SessionOrigin::Device,
+            SessionOrigin::Unknown,
+        ] {
+            assert_eq!(
+                refusal(&owner, false, Some(&session(&owner, origin))),
+                Some("not_signed_in_by_email")
+            );
+        }
+        by_link.revoke();
+        assert_eq!(
+            refusal(&owner, false, Some(&by_link)),
+            Some("session_ended")
+        );
+    }
+
     #[test]
     fn an_active_user_passes() {
         assert!(check_user_is_active(&user(UserRole::User), "test").is_ok());
@@ -860,6 +916,16 @@ struct OidcState {
 enum CreateGate<'a> {
     Rank(Uuid),
     Delegated(&'a crate::application::services::org_unit_service::DelegatedCreateGrant),
+}
+
+impl CreateGate<'_> {
+    /// The id of the administrator making the request, whichever gate.
+    fn caller(&self) -> Uuid {
+        match self {
+            CreateGate::Rank(caller_id) => *caller_id,
+            CreateGate::Delegated(grant) => grant.caller_id(),
+        }
+    }
 }
 
 pub struct AuthApplicationService {
@@ -3867,8 +3933,58 @@ impl AuthApplicationService {
         Ok(PublicUserDto::new(updated, false))
     }
 
-    /// `keep_session_id` — when `Some`, revoke every OTHER session for
-    /// this user but leave the identified one alive. Classic
+    /// May this account, which has no password, set its first one? Only an
+    /// internal account, and only from a session opened by a link sent to
+    /// its address: that link is what the account signs in with, so it
+    /// stands in for the current password.
+    fn first_password_refusal(
+        user: &User,
+        sso_pending: bool,
+        session: Option<&Session>,
+    ) -> Option<&'static str> {
+        if user.is_external() {
+            return Some("external_account");
+        }
+        if sso_pending {
+            return Some("single_sign_on_account");
+        }
+        match session {
+            None => Some("no_session"),
+            Some(s) if s.user_id() != user.id() => Some("session_of_another_account"),
+            Some(s) if s.is_revoked() || s.is_expired() => Some("session_ended"),
+            Some(s) if s.origin() != SessionOrigin::MagicLink => Some("not_signed_in_by_email"),
+            Some(_) => None,
+        }
+    }
+
+    async fn require_first_password_session(
+        &self,
+        user: &User,
+        session: Option<&Session>,
+    ) -> Result<(), DomainError> {
+        let sso_pending = self.user_storage.is_sso_pending(user.id()).await?;
+        let Some(reason) = Self::first_password_refusal(user, sso_pending, session) else {
+            return Ok(());
+        };
+        tracing::info!(
+            target: "audit",
+            event = "auth.first_password_rejected",
+            reason,
+            user_id = %user.id(),
+            username = %user.display_for_audit(),
+            "👮🏻‍♂️ first password refused for '{}': {}",
+            user.display_for_audit(),
+            reason,
+        );
+        Err(DomainError::new(
+            ErrorKind::AccessDenied,
+            "Auth",
+            "This account has no password yet. Sign in with a link sent to its email address to set one.",
+        ))
+    }
+
+    /// `session` is the caller's current one. When `Some`, revoke every
+    /// OTHER session for this user but leave it alive. Classic
     /// "password change" pattern: log the user out from other devices
     /// but keep the current one authenticated so the SPA can complete
     /// follow-up work (OPAQUE envelope re-registration) without
@@ -3876,16 +3992,20 @@ impl AuthApplicationService {
     /// (preserves the original behaviour for callers without session
     /// context).
     ///
-    /// Handler-layer callers should extract the current session_id
-    /// from the request's refresh-token cookie and pass it in; other
+    /// It also decides whether an account without a password may set its
+    /// first one: see [`Self::first_password_refusal`].
+    ///
+    /// Handler-layer callers should look the session up from the
+    /// request's refresh-token cookie and pass it in; other
     /// callers (CLI, tests, admin flows that don't have a specific
     /// current session) leave it `None`.
     pub async fn change_password(
         &self,
         user_id: Uuid,
         dto: ChangePasswordDto,
-        keep_session_id: Option<Uuid>,
+        session: Option<&Session>,
     ) -> Result<(), DomainError> {
+        let keep_session_id = session.map(Session::id);
         // Get user
         let mut user = self.user_storage.get_user_by_id(user_id).await?;
 
@@ -3925,25 +4045,23 @@ impl AuthApplicationService {
             ));
         }
 
-        // Verify current password using the injected hasher
-        let Some(hash) = user.password_hash() else {
-            return Err(DomainError::new(
-                ErrorKind::AccessDenied,
-                "Auth",
-                "Current password is incorrect",
-            ));
-        };
-        let is_valid = self
-            .password_hasher
-            .verify_password(&dto.current_password, hash)
-            .await?;
-
-        if !is_valid {
-            return Err(DomainError::new(
-                ErrorKind::AccessDenied,
-                "Auth",
-                "Current password is incorrect",
-            ));
+        // Verify the current password, or, for an account that never had
+        // one, that this session came from a link sent to its address.
+        match user.password_hash() {
+            Some(hash) => {
+                let is_valid = self
+                    .password_hasher
+                    .verify_password(&dto.current_password, hash)
+                    .await?;
+                if !is_valid {
+                    return Err(DomainError::new(
+                        ErrorKind::AccessDenied,
+                        "Auth",
+                        "Current password is incorrect",
+                    ));
+                }
+            }
+            None => self.require_first_password_session(&user, session).await?,
         }
 
         // Validate new password
@@ -3958,10 +4076,14 @@ impl AuthApplicationService {
         // rather than string-comparing plaintexts, so length / case
         // typos on the caller's part still fail cleanly. Handler
         // layer remaps the message to `error_type: "PasswordUnchanged"`.
-        let same_as_current = self
-            .password_hasher
-            .verify_password(&dto.new_password, hash)
-            .await?;
+        let same_as_current = match user.password_hash() {
+            Some(hash) => {
+                self.password_hasher
+                    .verify_password(&dto.new_password, hash)
+                    .await?
+            }
+            None => false,
+        };
         if same_as_current {
             return Err(DomainError::new(
                 ErrorKind::InvalidInput,
@@ -4202,12 +4324,24 @@ impl AuthApplicationService {
         &self,
         refresh_token: &str,
     ) -> Result<Option<Uuid>, DomainError> {
+        Ok(self
+            .find_session_by_refresh_token(refresh_token)
+            .await?
+            .map(|session| session.id()))
+    }
+
+    /// The whole session behind a refresh token, `None` when there is
+    /// none. It may be revoked or expired; the caller checks.
+    pub async fn find_session_by_refresh_token(
+        &self,
+        refresh_token: &str,
+    ) -> Result<Option<Session>, DomainError> {
         match self
             .session_storage
             .get_session_by_refresh_token(refresh_token)
             .await
         {
-            Ok(session) => Ok(Some(session.id())),
+            Ok(session) => Ok(Some(session)),
             Err(e) if e.kind == ErrorKind::NotFound => Ok(None),
             Err(e) => Err(e),
         }
@@ -5398,6 +5532,57 @@ impl AuthApplicationService {
                 "SSO users require an email",
             ));
         }
+
+        // A unit administrator (delegated gate) may NOT choose the password
+        // of an account they create: a delegated administrator has no file
+        // access of their own, so they must not hold a credential into someone
+        // else's account. The account is created with no password; its person
+        // is emailed a sign-in link (`OrgUnitService::create_user`) and can
+        // set a password from that session (`change_password`). (A
+        // server-forced password change at first sign-in does not suffice:
+        // the administrator would still know the first password.) So a real
+        // email is required. Whose address it is, this cannot tell: that is
+        // what `OrgUnitService::require_confirmed` is for. A full
+        // administrator may still reset the password.
+        // SSO pre-provisioning keeps its own no-password path below.
+        let delegated = matches!(gate, CreateGate::Delegated(_));
+        if delegated && !dto.sso_pending {
+            if !dto.password.is_empty() {
+                tracing::info!(
+                    target: "audit",
+                    event = "user.admin_create_rejected",
+                    reason = "unit_admin_sets_no_password",
+                    caller_id = %gate.caller(),
+                    "👮🏻‍♂️ user creation refused: a unit administrator may not set the account's password; the person sets their own by invitation",
+                );
+                return Err(DomainError::new(
+                    ErrorKind::AccessDenied,
+                    "User",
+                    "A unit administrator cannot set a new account's password. \
+                     Leave it empty; the person sets their own by invitation.",
+                ));
+            }
+            if dto
+                .email
+                .as_ref()
+                .is_none_or(|email| email.trim().is_empty())
+            {
+                tracing::info!(
+                    target: "audit",
+                    event = "user.admin_create_rejected",
+                    reason = "unit_admin_create_requires_email",
+                    caller_id = %gate.caller(),
+                    "👮🏻‍♂️ user creation refused: a unit administrator must give the person's email so they can be invited to set a password",
+                );
+                return Err(DomainError::new(
+                    ErrorKind::InvalidInput,
+                    "User",
+                    "A unit administrator must give the person's email so they \
+                     can be invited to set their own password.",
+                ));
+            }
+        }
+
         // Normalise the username up-front — trim + lowercase — and use
         // the canonical form for every downstream check + generated
         // value below. `User::new` also normalises internally, but the
@@ -5439,8 +5624,10 @@ impl AuthApplicationService {
             ));
         }
 
-        // Validate password
-        if !dto.sso_pending {
+        // Validate password. A delegated create carries no password (the
+        // person sets their own by invitation — see the gate guard above),
+        // so there is nothing to length-check.
+        if !dto.sso_pending && !delegated {
             self.require_password_length(&dto.password)?;
         }
 
@@ -5549,7 +5736,10 @@ impl AuthApplicationService {
             dto.quota_bytes.unwrap_or_else(|| self.capped_quota(&role))
         };
 
-        let password_hash = if dto.sso_pending {
+        // No stored credential for an SSO pre-provisioned account, nor for a
+        // delegated (unit-admin) create — the person sets their own password
+        // by invitation, so the administrator never holds one.
+        let password_hash = if dto.sso_pending || delegated {
             None
         } else {
             Some(self.password_hasher.hash_password(&dto.password).await?)
@@ -5617,17 +5807,14 @@ impl AuthApplicationService {
                 .await?;
         }
 
-        // A unit administrator's first password is a temporary one: the
-        // person replaces it at first sign-in, so the administrator keeps
-        // no standing way into the account (and so into the files the
-        // person will own). Fatal here, unlike the warn-only write in
-        // `admin_reset_password`: an account created without the flag
-        // would silently hand the administrator a working credential.
-        if matches!(gate, CreateGate::Delegated(_)) && !dto.sso_pending {
-            self.user_storage
-                .set_force_password_change(created.id())
-                .await?;
-        }
+        // A unit administrator's account carries no password at all (set
+        // above): the person establishes their own by invitation, so the
+        // administrator never holds a credential into the account — and so
+        // into the files the person will own. (The earlier approach — an
+        // administrator-chosen first password plus a forced change at next
+        // sign-in — left the administrator knowing that first password, which
+        // is the escalation this now closes. There is no password to
+        // force-change here.)
 
         // Lifecycle: PersonalDriveLifecycleHook handles the home-folder
         // provisioning (idempotent + short-circuits on is_external).

@@ -107,7 +107,7 @@ The response body is uniform across success, email collision, and username colli
 
 ### `OXICLOUD_DISABLE_REGISTRATION`
 
-Turns the endpoint off entirely (returns 403 `RegistrationDisabled`).
+`true` turns the endpoint off entirely (returns 403 `RegistrationDisabled`), whatever the admin panel says. `false` opens sign-up until an administrator switches it off in the admin panel. Unset, sign-up is closed until an administrator switches it on.
 
 ### `OXICLOUD_REGISTRATION_ALLOWED_EMAIL_DOMAINS`
 
